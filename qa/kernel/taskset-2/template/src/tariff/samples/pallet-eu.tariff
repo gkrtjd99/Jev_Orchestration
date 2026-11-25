@@ -1,0 +1,27 @@
+# Pallets to the neighbouring countries. Maintained by the road desk.
+sheet "Pallet EU" precision 2
+
+input pallets: number
+input weight: number                  # kg, all pallets together
+input country: text                   # two letters
+input distance: number                # km, door to door
+input tail_lift: bool = false
+input adr: bool = false               # dangerous goods
+
+require pallets >= 1 and pallets mod 1 == 0 else "PALLETS_MUST_BE_WHOLE"
+require pallets <= 33 else "FULL_TRUCK_ON_REQUEST"
+require len(country) == 2 else "COUNTRY_CODE"
+
+let cc = upper(country)
+let per_pallet = weight / pallets
+let base = band pallets { upto 1: 95, upto 4: 82, upto 10: 71, upto 20: 64, above: 58 }
+let km_rate = band distance { upto 300: 0.92, upto 800: 0.81, above: 0.74 }
+let toll = if cc in ["AT", "CH", "FR", "IT"] then 0.035 * distance else 0
+
+charge linehaul = pallets * base + distance * km_rate
+charge heavy_handling = pallets * 9.5 when per_pallet > 600
+charge toll_fee = toll when toll > 0
+charge tail = 35 when tail_lift
+# A charge that was not made counts as 0 here.
+charge dangerous = max((linehaul + toll_fee) * 15%, 60) when adr
+charge diesel = (linehaul + heavy_handling) * 8.75%

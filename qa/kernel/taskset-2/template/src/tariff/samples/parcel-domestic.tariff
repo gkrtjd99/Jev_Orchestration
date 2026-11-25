@@ -1,0 +1,37 @@
+# Parcels within the country, priced per shipment. Maintained by the parcel desk.
+sheet "Parcel domestic" precision 2
+
+input weight: number                  # kg, as weighed
+input length: number                  # cm
+input width: number                   # cm
+input height: number                  # cm
+input zone: text                      # delivery zone of the postcode
+input express: bool = false
+input extras: list of text = []       # "COD", "SIGNATURE", "SATURDAY"
+input declared: number = 0            # declared value, for the insurance
+
+require weight > 0 else "NO_WEIGHT"
+require weight <= 31.5 else "OVER_MAX_WEIGHT"
+
+let z = upper(trim(zone))
+require z in ["A", "B", "C", "D"] else "UNKNOWN_ZONE"
+
+# The greater of the weight and the volumetric weight, charged in steps of half a kilogram.
+let volumetric = length * width * height / 5000
+let chargeable = step(max(weight, volumetric), 0.5)
+let rate = band chargeable {
+  upto 2: 2.10,
+  upto 5: 1.90,
+  upto 10: 1.60,
+  upto 20: 1.45,
+  above: 1.30
+}
+let zone_factor = if z == "A" then 1 else if z == "B" then 1.15 else if z == "C" then 1.35 else 1.6
+
+charge freight = max(4.20 + chargeable * rate * zone_factor, 6.50)
+charge fuel = freight * 12.5%
+charge express_fee = max(freight * 40%, 7.5) when express
+charge cod = 3.9 when "COD" in extras
+charge signature = 1.5 when "SIGNATURE" in extras
+charge saturday = 12 when "SATURDAY" in extras and express
+charge insurance = max(declared * 0.8%, 2.5) when declared > 100

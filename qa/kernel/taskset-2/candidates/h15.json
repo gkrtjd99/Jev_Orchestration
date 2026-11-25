@@ -1,0 +1,13 @@
+{
+  "id": "h15",
+  "lang": "en",
+  "kind": "conformance",
+  "area": "weburl",
+  "text": "We are moving src/weburl/ onto the embedded JavaScript runtime of the gateway firmware. It is a normal modern runtime except that it has no global URL class, no global URLSearchParams and no node:url module (nor the web APIs built on them: URLPattern, fetch, Request, Response, WebSocket, EventSource). Today the subsystem uses all three. Please make it independent of them: after your change nothing under src/weburl/ may use URL or URLSearchParams or import url / node:url, directly or through another built-in, and whatever replaces them lives inside src/weburl/. Nothing may change for callers: everything src/weburl/index.mjs exports keeps its name and signature and returns and throws exactly what it does on Node today (same values, same error types and codes), whatever it is called with: valid and invalid addresses of any scheme, relative references, hosts and IP addresses in any notation, file addresses, queries, field changes, arguments of the wrong type. The one exception: you may ignore text that contains non-ASCII characters and host names that need IDNA processing (labels starting with xn--, percent-escapes of non-ASCII bytes in a host); results that are not ASCII still count. On your machine the built-ins still exist, so you can compare with them while you work, but the finished code has to run without them. Keep the tests in test/weburl-*.test.mjs passing, extend them as you see fit, and do not touch other subsystems.",
+  "allowedPaths": [
+    "src/weburl/",
+    "test/weburl-address.test.mjs",
+    "test/weburl-query.test.mjs",
+    "test/weburl-links.test.mjs"
+  ]
+}
