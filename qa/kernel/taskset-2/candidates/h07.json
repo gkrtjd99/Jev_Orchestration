@@ -1,0 +1,11 @@
+{
+  "id": "h07",
+  "lang": "en",
+  "kind": "bugfix",
+  "area": "routes",
+  "text": "Dispatch keeps sending us complaints about the route planner in src/routes/ and I would like them dealt with in one go. The public functions are buildNetwork(roads) in network.mjs, earliestArrival(network, from, to, departAt, vehicle) in travel.mjs and planRoute(network, request) in planner.mjs. What was reported: (1) Kettle Bridge is closed every night from 22:00 to 05:00, yet a van that got there at 23:10 was sent straight across. (2) A swing bridge is closed from 01:00 to 04:00; a run that left the depot at 23:30 was routed over it at 01:20 the next morning. (3) A 7500 kg truck is refused on roads posted with maxWeightKg 7500, although the posting names the heaviest vehicle that is still allowed. (4) Listing the same stops in a different order in the request can give a different plan, even though both plans are back at the depot at the same minute. (5) On the larger district maps a leg is now and then not the fastest way: the vehicle is sent a slower way round although a quicker way is open and allowed for it. We never managed to reproduce that on a small map. (6) After a plan for the 18 t truck, a plan for a small van on the same map was sent the truck's detour, and in some plans the arrival time of a leg is not what earliestArrival gives for that leg at that departure time. The comment at the top of each file in src/routes/ states the rules the planner is meant to follow. Those rules are right and they are what dispatch relies on: wherever the code does something else it is the code that is wrong, also in places nobody has complained about yet. Please find the causes instead of patching the reported cases, and fix each cause wherever it occurs. Keep the shape of what the functions return and the errors they throw as they are now: ValidationError with the codes INVALID_NETWORK, INVALID_ROAD, DUPLICATE_ROAD, UNKNOWN_NODE, INVALID_TIME, INVALID_VEHICLE, INVALID_REQUEST, INVALID_STOP and DUPLICATE_STOP, ConflictError with code NO_FEASIBLE_ROUTE when no order of the stops keeps the rules, and null from earliestArrival when the vehicle cannot get there. The tests in test/routes.test.mjs pass today and have to keep passing.",
+  "allowedPaths": [
+    "src/routes/",
+    "test/routes.test.mjs"
+  ]
+}
