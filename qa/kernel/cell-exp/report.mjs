@@ -24,7 +24,7 @@
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BENCHMARK_VERSION, COST_RULES, COUNTED, LEDGER_FILE, READING_RULES, STATUSES, loadCells, micro, parseArgs, ratioOf, readLedger, tasksOf } from './lib.mjs';
+import { BENCHMARK_VERSION, COST_RULES, COUNTED, LEDGER_FILE, READING_RULES, RECORDED_FINGERPRINT, STATUSES, loadCells, micro, parseArgs, ratioOf, readLedger, tasksOf } from './lib.mjs';
 import { check as freezeCheck, frozenRecord } from './freeze.mjs';
 
 export { COST_RULES };
@@ -67,7 +67,7 @@ const slim = (line, review) => {
   const status = cleared ? (line.timedOut ? 'timeout' : line.pass ? 'passed' : 'failed') : line.status === 'needs-review' && review?.decision === 'contaminated' ? 'contaminated' : line.status;
   const t = line.tokens ?? {};
   return {
-    status, reviewed: review?.decision ?? null, statusDetail: line.statusDetail ?? null, infraReason: line.infraReason ?? null, timedOut: line.timedOut === true, wallSeconds: line.wallSeconds ?? null,
+    status, reviewed: review?.decision ?? null, reviewBlind: review ? review.verdictVisibleToReviewer === false : null, statusDetail: line.statusDetail ?? null, infraReason: line.infraReason ?? null, timedOut: line.timedOut === true, wallSeconds: line.wallSeconds ?? null,
     passed: typeof line.pass === 'boolean' ? line.pass : null, failedChecks: line.failedChecks ?? null, unattributedChanges: line.unattributedChanges ?? null,
     lowerUsd: line.cost?.lowerUsd ?? null, upperUsd: line.cost?.upperUsd ?? null, costNotes: line.cost?.notes ?? [],
     outputTokens: t.output ?? null, granularity: t.granularity ?? null, compactions: line.compactions ?? null,
@@ -76,6 +76,9 @@ const slim = (line, review) => {
     maxRequestInputTokens: line.maxRequestInputTokens ?? null, modelOk: line.verification?.modelOk ?? null, effortOk: line.verification?.effortOk ?? null, effortBasis: line.verification?.effortBasis ?? null,
     builtinPlugins: Array.isArray(line.verification?.builtinPlugins) ? [...line.verification.builtinPlugins].sort() : null, otherModels: line.verification?.otherModels ?? null,
     problems: line.verification?.problems ?? [], warnings: line.verification?.warnings ?? [], audit: line.audit?.verdict ?? null, auditCategories: Object.keys({ ...line.audit?.contaminated, ...line.audit?.unclassified }),
+    // what the audit verdict rests on: the reading of the tool calls alone, or (Claude) that reading with the read
+    // restriction the OS enforced, which narrows what a reviewer has to rule out and never clears a finding
+    auditBasis: line.audit?.basis ?? 'pattern', auditNarrowed: line.audit?.narrowedByEnforcement ?? {}, deniedAttempts: line.audit?.deniedAttempts ?? null,
     model: line.model, effort: line.effort, cli: line.cli, size: line.size ?? null, taskSet: line.taskSet ?? null, timeoutMinutes: line.timeoutMinutes ?? null, attempt: line.attempt ?? 1, rerunOfUncounted: line.rerunOfUncounted === true,
     cliVersion: line.cliVersion ?? null, harnessVersion: line.harnessVersion ?? null, priceVersion: line.priceVersion ?? null,
     date: typeof line.startedAt === 'string' ? line.startedAt.slice(0, 10) : null, runId: line.runId ?? null,
@@ -372,22 +375,29 @@ export function buildReport(lines, cells = loadCells(), { freeze = null } = {}) 
     const check = (f) => (f.cli === 'claude' ? (f.usageCheck.outputSource === 'result event' ? `output from the result event, input side ${f.usageCheck.inputSideMatchesResult ? 'ok' : 'differs'}` : f.usageCheck.outputSource === 'not known' ? 'output tokens not known' : f.usageCheck.outputGap === null ? 'output total not checked' : `output gap ${f.usageCheck.outputGap}`)
       : `rollout sum ${f.usageCheck.rolloutSumMatchesTotal === null ? 'not checked' : f.usageCheck.rolloutSumMatchesTotal ? 'ok' : 'differs'}, stream ${f.usageCheck.rolloutMatchesStream === null ? 'not checked' : f.usageCheck.rolloutMatchesStream ? 'ok' : 'differs'}`);
     const smoke = records.filter((r) => r.smoke).map((r) => ({ cell: r.cell, task: r.task, attempts: r.attempts, status: r.final.status, statusDetail: r.final.statusDetail, infraReason: r.final.infraReason,
-      modelOk: r.final.modelOk, effortOk: r.final.effortOk, effortBasis: r.final.effortBasis, problems: r.final.problems, warnings: r.final.warnings, audit: r.final.audit, auditCategories: r.final.auditCategories,
+      modelOk: r.final.modelOk, effortOk: r.final.effortOk, effortBasis: r.final.effortBasis, problems: r.final.problems, warnings: r.final.warnings, audit: r.final.audit, auditCategories: r.final.auditCategories, auditBasis: r.final.auditBasis, auditNarrowed: r.final.auditNarrowed, deniedAttempts: r.final.deniedAttempts, reviewed: r.final.reviewed, reviewBlind: r.final.reviewBlind,
       costReadable: r.final.lowerUsd !== null, costExact: r.final.lowerUsd !== null && r.final.lowerUsd === r.final.upperUsd, costNotes: r.final.costNotes, usageCheck: check(r.final), granularity: r.final.granularity, passed: r.final.passed, cliVersion: r.final.cliVersion }));
     const notCounted = counted.filter((r) => !COUNTED.includes(r.final.status)).map((r) => ({ cell: r.cell, task: r.task, rep: r.rep, attempts: r.attempts, status: r.final.status,
       reason: r.final.infraReason ?? r.final.statusDetail ?? (r.final.auditCategories.join(', ') || null), problems: r.final.problems, runId: r.final.runId }));
     const repeated = counted.filter((r) => r.infraAttempts > 0).map((r) => ({ cell: r.cell, task: r.task, rep: r.rep, infraAttempts: r.infraAttempts, finalStatus: r.final.status }));
-    const reviewed = counted.filter((r) => r.final.reviewed).map((r) => ({ cell: r.cell, task: r.task, rep: r.rep, decision: r.final.reviewed, status: r.final.status }));
+    // Every run a person decided on, stage 0 included: a decision changes the status shown, so it is never silent.
+    const reviewed = records.filter((r) => r.final.reviewed).map((r) => ({ cell: r.cell, task: r.task, rep: r.rep, decision: r.final.reviewed, status: r.final.status, blind: r.final.reviewBlind === true, smoke: r.smoke }));
+    // Counted runs in whose audit the enforced read restriction narrowed findings: counted because a person cleared them.
+    const enforced = counted.filter((r) => COUNTED.includes(r.final.status) && r.final.auditBasis === 'enforced-read-restriction').map((r) => ({ cell: r.cell, task: r.task, rep: r.rep, status: r.final.status, narrowed: r.final.auditNarrowed, deniedAttempts: r.final.deniedAttempts }));
     // Deviations from "one run per cell and task": a line after a settled one (ignored), a run after an attempt that was not counted (used).
     const reruns = counted.filter((r) => r.rerunsIgnored.length > 0 || r.earlierUncounted.length > 0).map((r) => ({ cell: r.cell, task: r.task, rep: r.rep, usedAttempt: r.final.attempt, usedStatus: r.final.status,
       ignored: r.rerunsIgnored.map((x) => `attempt ${x.attempt} ${x.status}`), after: r.earlierUncounted }));
     const cliErrors = counted.filter((r) => COUNTED.includes(r.final.status) && r.final.statusDetail === 'cli-error').map((r) => ({ cell: r.cell, task: r.task, rep: r.rep, status: r.final.status }));
     const noCost = counted.filter((r) => COUNTED.includes(r.final.status) && (r.final.lowerUsd === null || r.final.upperUsd === null)).map((r) => ({ cell: r.cell, task: r.task, rep: r.rep, notes: r.final.costNotes }));
     const distinct = (field) => firstSeen(records.map((r) => r.final[field]).filter((v) => v !== null)).sort();
-    return { benchmarkVersion: version, benchmarkFingerprint: records[0]?.benchmarkFingerprint ?? null, current, runs: records.length, sizes, tasks,
+    const fingerprint = records[0]?.benchmarkFingerprint ?? null;
+    return { benchmarkVersion: version, benchmarkFingerprint: fingerprint, current, runs: records.length, sizes, tasks,
+      // The ledger carries the current version NAME with a fingerprint version.json does not record: its lines were
+      // made before what is measured changed. They are shown, and never belong in one ledger with runs made now.
+      fingerprintIsRecorded: !current || fingerprint === null || fingerprint === RECORDED_FINGERPRINT,
       denominators: current ? 'cells.json' : recorded ? 'the task-set sizes recorded in the ledger lines' : 'not recorded: only the tasks seen in the ledger, nothing is called complete',
       harnessVersions: distinct('harnessVersion'), priceVersions: distinct('priceVersion'), dates: distinct('date'),
-      smoke, cells: cellRows, notCounted, repeatedForInfrastructure: repeated, reviewed, reruns, cliErrors, countedWithoutCost: noCost,
+      smoke, cells: cellRows, notCounted, repeatedForInfrastructure: repeated, reviewed, auditOnEnforcement: enforced, reruns, cliErrors, countedWithoutCost: noCost,
       hypotheses: current ? evaluateHypotheses(records, cells, freeze ? freeze.hypotheses : null) : null, stage3: current ? stage3Plan(records, cells) : null };
   });
   return { schema: 3, note: 'List prices, not billed amounts. Claude and Codex runs use different agent harnesses and system prompts: cost comparisons across the two are descriptive only. The effort of a Codex run is the one its session recorded; the Claude CLI reports no effort, so the effort of a Claude run is the one requested on the command line (established, not observed). Every verdict is the output of the deterministic checker; no model graded anything. A verdict that rests on the cost ratio of one replicate is one observation, not an estimate: one task can move the total of ten by about the size of the threshold.',
@@ -406,11 +416,17 @@ const freezeText = (freeze) => (freeze === null ? 'not checked by this call' : `
 const effortText = (s) => (s.effortOk === null && s.effortBasis === 'requested-not-observable' ? 'requested, not observable' : orNa(s.effortOk));
 const smokeStatus = (s) => (s.infraReason ? `${s.status} (${s.infraReason})` : s.statusDetail ? `${s.status} (${s.statusDetail})` : s.status);
 
+const narrowedText = (narrowed) => Object.entries(narrowed ?? {}).map(([kind, n]) => `${kind} ${n}`).join(', ') || '-';
+/** What the audit of a run rests on beyond the reading alone, and how many reads of a guarded root were refused. Narrowed findings stay findings. */
+const auditBasisText = (s) => (s.auditBasis === 'enforced-read-restriction' ? `; enforced read restriction (guarded roots ruled out for: ${narrowedText(s.auditNarrowed)})` : '') + (s.deniedAttempts ? `; denied attempts ${s.deniedAttempts}` : '');
+/** The decision of a person about a run, and whether it was made without the outcome in view. */
+const reviewText = (s) => (s.reviewed ? `${s.reviewed} (${s.reviewBlind === true ? 'blind' : 'NOT blind'})` : '-');
+const staleFingerprint = (section) => (section.fingerprintIsRecorded === false ? ' - NOT the fingerprint version.json records for this version: these lines were made before what is measured changed; they stand as recorded and never share a ledger with runs made now' : '');
 /** The tables of a report as rows of cells, shared by the text and the Markdown form. `t` translates headings. */
 function tablesOf(section, report, t) {
   const tables = [];
-  if (section.smoke.length) tables.push({ title: t('Stage 0 (smoke, never counted)'), rows: [['cell', 'task', 'status', 'model ok', 'effort ok', 'cost readable', 'usage unit', 'usage check', 'audit', 'passed', 'CLI version', 'problems / warnings'].map(t),
-    ...section.smoke.map((s) => [s.cell, s.task, smokeStatus(s), orNa(s.modelOk), effortText(s), s.costReadable ? (s.costExact ? 'yes' : 'bounds') : 'no', orNa(s.granularity), s.usageCheck, orNa(s.audit) + (s.auditCategories.length ? ` (${s.auditCategories.join(', ')})` : ''), orNa(s.passed), orNa(s.cliVersion), [...s.problems, ...s.warnings, ...s.costNotes].join('; ') || '-'])] });
+  if (section.smoke.length) tables.push({ title: t('Stage 0 (smoke, never counted)'), rows: [['cell', 'task', 'status', 'review', 'model ok', 'effort ok', 'cost readable', 'usage unit', 'usage check', 'audit', 'passed', 'CLI version', 'problems / warnings'].map(t),
+    ...section.smoke.map((s) => [s.cell, s.task, smokeStatus(s), reviewText(s), orNa(s.modelOk), effortText(s), s.costReadable ? (s.costExact ? 'yes' : 'bounds') : 'no', orNa(s.granularity), s.usageCheck, orNa(s.audit) + (s.auditCategories.length ? ` (${s.auditCategories.join(', ')})` : '') + auditBasisText(s), orNa(s.passed), orNa(s.cliVersion), [...s.problems, ...s.warnings, ...s.costNotes].join('; ') || '-'])] });
   for (const name of Object.keys({ all: 1, ...section.sizes })) {
     const ids = name === 'all' ? section.tasks : section.sizes[name];
     tables.push({ title: `${t(name === 'all' ? 'All tasks, replicate 1' : `${name} tasks`)} (${ids.length}${name === 'all' ? '' : `: ${ids.join(' ')}`})`,
@@ -420,7 +436,9 @@ function tablesOf(section, report, t) {
   const second = section.cells.filter((c) => c.replicate2);
   if (second.length) tables.push({ title: t('Replicate 2 (stage 3)'), rows: [['cell', 'passed', 'counted', 'cost'].map(t), ...second.map((c) => [c.cell, c.replicate2.passed, c.replicate2.counted, usd(c.replicate2.cost)])] });
   if (section.notCounted.length) tables.push({ title: t('Runs that are not counted'), rows: [['cell', 'task', 'rep', 'attempts', 'status', 'reason', 'run id'].map(t), ...section.notCounted.map((n) => [n.cell, n.task, n.rep, n.attempts, n.status, n.reason ?? (n.problems.join('; ') || '-'), orNa(n.runId)])] });
-  if (section.reviewed.length) tables.push({ title: t('Runs a person reviewed'), rows: [['cell', 'task', 'rep', 'decision', 'status'].map(t), ...section.reviewed.map((n) => [n.cell, n.task, n.rep, n.decision, n.status])] });
+  if (section.reviewed.length) tables.push({ title: t('Runs a person reviewed'), rows: [['cell', 'task', 'rep', 'stage 0', 'decision', 'status', 'blind review'].map(t), ...section.reviewed.map((n) => [n.cell, n.task, n.rep, n.smoke ? 'yes' : 'no', n.decision, n.status, n.blind ? 'yes' : 'NO: decided with the outcome in view'])] });
+  if (section.auditOnEnforcement?.length) tables.push({ title: t('Counted runs whose review was narrowed by the enforced read restriction'), rows: [['cell', 'task', 'rep', 'status', 'narrowed', 'denied attempts'].map(t),
+    ...section.auditOnEnforcement.map((n) => [n.cell, n.task, n.rep, n.status, narrowedText(n.narrowed), orNa(n.deniedAttempts)])] });
   if (section.reruns.length) tables.push({ title: t('Reruns (a deviation from one run per cell and task)'), rows: [['cell', 'task', 'rep', 'attempt used', 'status used', 'later lines, not used', 'earlier attempts that were not counted'].map(t),
     ...section.reruns.map((n) => [n.cell, n.task, n.rep, n.usedAttempt, n.usedStatus, n.ignored.join('; ') || '-', n.after.join('; ') || '-'])] });
   if (section.cliErrors.length) tables.push({ title: t('Counted runs whose CLI ended with an error (scored as they stood)'), rows: [['cell', 'task', 'rep', 'status'].map(t), ...section.cliErrors.map((n) => [n.cell, n.task, n.rep, n.status])] });
@@ -446,7 +464,7 @@ export function formatReport(report) {
   const lines = ['Cell experiment report', report.note, `Freeze record: ${freezeText(report.freeze)}`];
   for (const section of report.versions) {
     lines.push('', `=== benchmark ${section.benchmarkVersion}${section.current ? ' (current)' : ' (another benchmark version: shown apart, never in one table with the current one)'} ===`,
-      `fingerprint ${orNa(section.benchmarkFingerprint?.slice(0, 12))}, ${section.runs} run record(s), denominators from ${section.denominators}, harness ${section.harnessVersions.join(', ') || 'n/a'}, prices ${section.priceVersions.join(', ') || 'n/a'}, dates ${span(section.dates)}`);
+      `fingerprint ${orNa(section.benchmarkFingerprint?.slice(0, 12))}${staleFingerprint(section)}, ${section.runs} run record(s), denominators from ${section.denominators}, harness ${section.harnessVersions.join(', ') || 'n/a'}, prices ${section.priceVersions.join(', ') || 'n/a'}, dates ${span(section.dates)}`);
     for (const table of tablesOf(section, report, (text) => text)) {
       lines.push('', table.note ? `${table.title} (${table.note})` : table.title);
       const widths = table.rows[0].map((_, i) => Math.max(...table.rows.map((row) => String(row[i]).length)));
@@ -461,10 +479,11 @@ export function formatReport(report) {
 
 const KO = {
   'Stage 0 (smoke, never counted)': '0단계 (연기 시험, 결과에 넣지 않음)', 'All tasks, replicate 1': '전체 과제, 1회차', 'small tasks': '작은 과제', 'medium tasks': '중간 과제', 'large tasks': '큰 과제',
-  'Replicate 2 (stage 3)': '2회차 (3단계)', 'Runs that are not counted': '결과에 넣지 않은 실행', 'Runs a person reviewed': '사람이 검토한 실행', 'Runs with an infrastructure failure': '인프라 사유로 실패한 적이 있는 실행', Hypotheses: '가설 판정',
+  'Replicate 2 (stage 3)': '2회차 (3단계)', 'Runs that are not counted': '결과에 넣지 않은 실행', 'Runs a person reviewed': '검토한 실행', 'Runs with an infrastructure failure': '인프라 사유로 실패한 적이 있는 실행', Hypotheses: '가설 판정',
   cell: '칸', task: '과제', status: '상태', 'model ok': '모델 확인', 'effort ok': 'effort 확인', 'cost readable': '비용 읽기', 'usage unit': '사용량 단위', audit: '유출 감사', passed: '통과', 'CLI version': 'CLI 버전',
   'problems / warnings': '문제와 경고', model: '모델', effort: 'effort', 'run dates': '실행 날짜', counted: '집계한 실행', cost: '비용(정가)', 'output tokens': '출력 토큰', 'wall s': '시간(초)', 'runs compacted': '압축이 있었던 실행',
-  'req >272k': '272k 초과 요청', 'req > price tier': '가격 구간 초과 요청', timeouts: '시간 제한', rep: '회차', attempts: '시도', reason: '이유', 'run id': '실행 id', decision: '결정', 'failed attempts': '실패한 시도', 'final status': '마지막 상태',
+  'req >272k': '272k 초과 요청', 'req > price tier': '가격 구간 초과 요청', timeouts: '시간 제한', rep: '회차', attempts: '시도', reason: '이유', 'run id': '실행 id', decision: '결정', 'blind review': '눈가림 검토', 'Counted runs whose review was narrowed by the enforced read restriction': '강제된 읽기 제한이 검토 범위를 좁힌 집계 실행', review: '검토', 'stage 0': '0단계',
+  narrowed: '지키는 곳은 배제된 분류', 'denied attempts': '거부된 시도', 'failed attempts': '실패한 시도', 'final status': '마지막 상태',
   id: '가설', base: '기준 칸', test: '시험 칸', tasks: '과제', reps: '회차 수', 'passes base': '통과(기준)', 'passes test': '통과(시험)', 'cost base': '비용(기준)', 'cost test': '비용(시험)', ratio: '비용 비',
   'ratio on tasks both passed': '둘 다 통과한 과제의 비용 비', verdict: '판정', 'decided by': '판정 근거', registered: '등록', frozen: '고정 기록에 있음', 'added after the freeze': '고정 뒤에 더함', 'no freeze record': '고정 기록 없음',
   'usage check': '사용량 대조', 'CLI errors': 'CLI 오류로 끝난 실행', 'Reruns (a deviation from one run per cell and task)': '다시 실행한 기록 (칸 × 과제당 1회에서 벗어난 것)', 'attempt used': '쓴 시도', 'status used': '쓴 상태',
@@ -484,7 +503,7 @@ export function formatMarkdown(report) {
   for (const section of report.versions) {
     out.push('', `## 벤치마크 \`${section.benchmarkVersion}\`${section.current ? '' : ' (다른 벤치마크 버전)'}`, '');
     if (!section.current) out.push('이 절은 현재 버전과 다른 벤치마크 버전의 결과입니다. 과제, prompt, 채점기, 압축 조건, 격리 조건, 읽는 규칙 가운데 무엇인가가 다릅니다. 현재 버전의 표와 합치거나 직접 비교하지 않습니다.', '');
-    out.push(`- 지문: \`${orNa(section.benchmarkFingerprint?.slice(0, 12))}\``, `- 분모(칸마다 기대하는 실행 수)의 출처: ${section.current ? '`cells.json`' : section.denominators.startsWith('not recorded') ? '원장에 적혀 있지 않습니다. 원장에 보이는 과제만 셌고, 어느 칸도 다 채워졌다고 보지 않습니다' : '원장 줄에 적힌 과제 세트 크기'}`, `- 실행 기록: ${section.runs}건, 실행 날짜 ${span(section.dates)}`, `- harness 버전: ${section.harnessVersions.join(', ') || 'n/a'}`, `- 가격표 버전: ${section.priceVersions.map((v) => `\`${v}\``).join(', ') || 'n/a'}`);
+    out.push(`- 지문: \`${orNa(section.benchmarkFingerprint?.slice(0, 12))}\`${section.fingerprintIsRecorded === false ? ' — **`version.json`이 이 버전 이름에 기록한 지문이 아닙니다.** 측정 대상이 바뀌기 전에 만든 줄입니다. 기록된 그대로 두고, 지금 만드는 실행과 한 원장에 두지 않습니다.' : ''}`, `- 분모(칸마다 기대하는 실행 수)의 출처: ${section.current ? '`cells.json`' : section.denominators.startsWith('not recorded') ? '원장에 적혀 있지 않습니다. 원장에 보이는 과제만 셌고, 어느 칸도 다 채워졌다고 보지 않습니다' : '원장 줄에 적힌 과제 세트 크기'}`, `- 실행 기록: ${section.runs}건, 실행 날짜 ${span(section.dates)}`, `- harness 버전: ${section.harnessVersions.join(', ') || 'n/a'}`, `- 가격표 버전: ${section.priceVersions.map((v) => `\`${v}\``).join(', ') || 'n/a'}`);
     for (const table of tablesOf(section, report, ko)) {
       out.push('', `### ${table.title}`, '');
       if (table.note) out.push(`${table.note}.`, '');

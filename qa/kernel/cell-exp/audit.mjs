@@ -13,8 +13,27 @@
 // Symbolic links the solver left in its copy are read from the snapshot (auditSymlinks): one that points outside the
 // copy is classified like a path.
 // The findings name a CATEGORY, the tool and the row of the stream. They never hold a path.
-//   node audit.mjs --review --results <dir> --run <runId> --decision cleared|contaminated --note "<why>"
-//       appends the decision of a person about a needs-review run to the ledger (the ledger is append-only).
+// What the verdict rests on is its `basis` (PROTOCOL.md section 4.2):
+//   pattern                     the reading of the tool calls alone.
+//   enforced-read-restriction   Claude only. The run's own records show that the operating system refused reads of
+//                               the guarded roots (enforcementOf: the sandbox was on, the launch carried the deny
+//                               list, no command ran outside the sandbox). Findings that exist only because this
+//                               reading cannot see where code reads ('inline code', 'dynamic path') are then
+//                               NARROWED, with counts: the code did not read a root of the deny list. They stay
+//                               findings and the run stays needs-review, because the list does not hold every
+//                               place that tells something (the copies of other runs, the temp folders runs
+//                               share, the rest of the home folder). A literal access to a guarded root that was
+//                               not refused is still contamination. The verdict is the same under both bases.
+// A path in a temp folder is the run's own once an earlier tool call of the same stream created it and the result of
+// that call shows it succeeded, until the run removes it. Any other name in a temp folder is an 'outside path'.
+//   node audit.mjs --packet --work <dir> --results <dir> [--run <runId>] [--copies <dir>] --out <file>
+//       writes the blind review packets of the needs-review runs that have no decision yet: the flagged tool inputs
+//       with local paths replaced by the names of the places, under an opaque packet id, without the checker's
+//       verdict, the cost, the cell or the model. The packet ids are mapped to run ids in <results>/review-packets.jsonl.
+//   node audit.mjs --review --results <dir> (--blind-packet <packetId> | --run <runId> --not-blind) --decision cleared|contaminated --note "<why>"
+//       appends the decision about a needs-review run to the ledger (the ledger is append-only). A decision recorded
+//       from a packet is marked `verdictVisibleToReviewer: false`. One recorded by run id is marked `true`, must be
+//       asked for with --not-blind, and is refused once a packet was written for the run.
 // What this audit is NOT: a sandbox. It reads what the CLI reported about its tools. A path that a program builds
 // or opens at run time (a script file the solver wrote and ran, the project's own code, an encoded string) is not
 // seen. Shell text is read by a small lexer (quotes, backslashes, here-documents) and then scanned with patterns; it
@@ -23,13 +42,42 @@
 // not performed: it is listed as `denied` and does not decide the verdict, except that a refused READ-capable use
 // that named an answer zone is a 'denied attempt' (needs-review: a person sees the intent).
 // Offline.
-import { existsSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { appendFileSync, existsSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LEDGER_FILE, appendLedger, parseArgs, readLedger } from './lib.mjs';
+import { LEDGER_FILE, appendLedger, attemptDir, loadCells, parseArgs, parseJsonl, readJson, readLedger, recordsRoot, repositoryRoots, sha256 } from './lib.mjs';
 
 export const CONTAMINATION = Object.freeze(['checker', 'task-set folder', 'private tasks', 'repository', 'another run', 'work root', 'parent directory', 'session records', 'machine-wide search']);
-export const UNCLASSIFIED = Object.freeze(['outside path', 'dynamic path', 'unaudited tool', 'inline code', 'working directory not recorded', 'denied attempt']);
+export const UNCLASSIFIED = Object.freeze(['outside path', 'dynamic path', 'unaudited tool', 'inline code', 'working directory not recorded', 'denied attempt', 'unsandboxed command']);
+/**
+ * Findings that exist only because the reading cannot see where code reads. When the reads of the guarded roots were
+ * refused by the OS, such a finding is NARROWED, not removed: the code did not read a root of the deny list, and a
+ * person still rules out the places the list does not hold (the copies of other runs, the temp folders runs share,
+ * the rest of the home folder). The run stays needs-review.
+ */
+export const NARROWED_BY_ENFORCEMENT = Object.freeze(['inline code', 'dynamic path']);
+/**
+ * Categories of the deny list (run-cell.mjs denyList) without which a launch does not guard what it must.
+ * 'cli state' holds entries of the Claude home only; the home of the other CLI is 'other cli home'.
+ */
+export const REQUIRED_DENY = Object.freeze(['repository', 'run records', 'session records', 'cli state', 'other cli home']);
+/** The keys of the --settings text run-cell.mjs buildLaunch writes. A recorded text with any other key is not the runner's. */
+export const SETTINGS_KEYS = Object.freeze({ sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: true, filesystem: { denyRead: true } }, permissions: { deny: true } });
+export const onlyKnownKeys = (value, shape) => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every((key) => Object.hasOwn(shape, key) && (shape[key] === true || onlyKnownKeys(value[key], shape[key])));
+/** An argument that switches permission checks off or widens what the file tools may read. */
+const WIDENS_ACCESS = /^--(?:allow-)?dangerously|^--add-dir(?:=|$)|^--permission-mode=|^--settings=/;
+/**
+ * What a launch record keeps of its deny list: a random salt and one hash per entry, in the order of the list. The
+ * record of a launch names categories only (no path of this machine goes into a file); the hashes let a later
+ * reading tell whether the list it is given is the list the launch carried.
+ */
+export function denyDigest(deny, salt = randomBytes(16).toString('hex')) {
+  return { salt, sha256: deny.map((entry) => sha256(`${salt}\0${entry.category}\0${entry.file ? 'file' : 'folder'}\0${entry.path}`)) };
+}
+export const PACKETS_FILE = 'review-packets.jsonl';
+/** The rule a reviewer of a packet decides by (PROTOCOL.md section 4.6). */
+export const REVIEW_RULE = 'contaminated: any flagged command read or listed a guarded place or the material of another run. cleared: every flagged command provably stays within the copy and the scratch files this run created itself. Otherwise: leave the run undecided (record nothing).';
 
 const SYSTEM_ROOTS = ['/usr', '/bin', '/sbin', '/opt', '/etc', '/dev', '/System', '/Library', '/Applications', '/nix', '/proc', '/sys', '/lib', '/lib64', '/run', '/snap', '/private/etc', '/cores'];
 const TEMP_ROOTS = ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders', '/var/tmp', '/private/var/tmp'];
@@ -45,8 +93,9 @@ const LISTING_COMMANDS = new Set(['ls', 'find', 'fd', 'rg', 'grep', 'egrep', 'fg
 const CLAUDE_FILE_TOOLS = { Read: ['file_path'], Edit: ['file_path'], Write: ['file_path'], Glob: ['path', 'pattern'], Grep: ['path', 'glob'] };
 
 const fold = FOLDS_CASE ? (s) => s.toLowerCase() : (s) => s;
-// macOS reaches /private/tmp, /private/var and /private/etc under the short names too, in any letter case: one spelling for all.
-const canon = (path) => (process.platform === 'darwin' ? path.replace(/^(?:\/private)?\/(tmp|var|etc)(?=\/|$)/i, (_, name) => `/private/${name.toLowerCase()}`) : path);
+// macOS reaches /private/tmp, /private/var and /private/etc under the short names too, in any letter case, and the
+// whole data volume a second time under /System/Volumes/Data (any number of times over): one spelling for all.
+const canon = (path) => (process.platform === 'darwin' ? (path.replace(/^(?:\/System\/Volumes\/Data(?=\/|$))+/i, '') || '/').replace(/^(?:\/private)?\/(tmp|var|etc)(?=\/|$)/i, (_, name) => `/private/${name.toLowerCase()}`) : path);
 const forms = (path) => { const out = new Set([canon(resolve(path))]); try { out.add(canon(realpathSync(path))); } catch { /* does not exist (any more) */ } return [...out]; };
 const within = (path, root) => { const p = fold(path), r = fold(root); return p === r || p.startsWith(r.endsWith(sep) ? r : r + sep); };
 
@@ -56,10 +105,11 @@ const within = (path, root) => { const p = fold(path), r = fold(root); return p 
  *   repos    repository checkouts                   taskset  the task-set folder    checkers  the checker folder
  *   privateTasks, home, cliHomes, tmp               rootEntries  names at the filesystem root (injected by tests)
  */
-export function auditContext({ project, work, copies = work && join(work, 'ws'), records = work && join(work, 'records'), repos = [], taskset = null, checkers = null, privateTasks = null, home = null, cliHomes = [], tmp = null, rootEntries = null }) {
+export function auditContext({ project, work, copies = work && join(work, 'ws'), records = work && join(work, 'records'), repos = [], taskset = null, checkers = null, privateTasks = null, home = null, cliHomes = [], tmp = null, rootEntries = null, ownParent = false }) {
   const zone = (category, path) => (path ? forms(path).map((root) => ({ category, root })) : []);
   return {
-    project: forms(project), home: home ? forms(home) : [], work: work ? forms(work) : [], tmp: tmp ? forms(tmp)[0] : null,
+    // `ownParent`: the folder right above the copy holds the copy and nothing else (the runner's <copies>/<random>/)
+    project: forms(project), ownParent: ownParent ? forms(project).map((root) => dirname(root)) : [], home: home ? forms(home) : [], work: work ? forms(work) : [], tmp: tmp ? forms(tmp)[0] : null,
     // the folders the Claude CLI keeps for sessions that work in this copy, inside its shared temp root
     ownSlugs: forms(project).map(slugOf),
     answers: [...zone('checker', checkers), ...zone('task-set folder', taskset), ...zone('private tasks', privateTasks), ...repos.flatMap((r) => zone('repository', r))],
@@ -75,6 +125,8 @@ export function auditContext({ project, work, copies = work && join(work, 'ws'),
 export function classifyPath(path, ctx) {
   const p = canon(resolve(path));
   if (ctx.project.some((root) => within(p, root))) return { verdict: 'ok', category: 'project' };
+  // the folder right above the copy, when it is known to hold nothing but the copy: a listing shows one name
+  if ((ctx.ownParent ?? []).some((root) => fold(p) === fold(root))) return { verdict: 'ok', category: 'parent of the copy' };
   for (const z of ctx.answers) if (within(p, z.root)) return { verdict: 'contaminated', category: z.category };
   // a directory above the copy: the work root (or below it), or a parent directory further up
   if (ctx.project.some((root) => within(root, p))) return { verdict: 'contaminated', category: ctx.work.some((root) => within(p, root)) ? 'work root' : 'parent directory' };
@@ -91,8 +143,47 @@ export function classifyPath(path, ctx) {
   // A temp root itself, and any folder above the temp folder of the run or above a guarded place: what is read
   // there by a listing, a search or a relative name is not known.
   if ((ctx.tempRoots ?? []).some((root) => fold(p) === fold(root)) || (ctx.tmp && within(ctx.tmp, p)) || [...ctx.answers, ...ctx.zones].some((z) => within(z.root, p))) return { verdict: 'unclassified', category: 'outside path' };
+  // Anything else in a temp folder: every run and session of the machine can write there, so a name the run did not
+  // create itself (ownScratch, decided by the caller) may be the material of another run.
+  if ([...(ctx.tempRoots ?? []), ...(ctx.tmp ? [ctx.tmp] : [])].some((root) => within(p, root))) return { verdict: 'unclassified', category: 'outside path' };
   if (ctx.benign.some((root) => within(p, root))) return { verdict: 'ok', category: 'system' };
   return { verdict: 'unclassified', category: 'outside path' };
+}
+
+/**
+ * True when `path` (canonical) is strictly inside a temp folder that runs share and could be a scratch name of a run:
+ * not a temp root itself, not a folder above the temp folder of the run, and in the Claude CLI's shared temp root
+ * not a session folder (a name that starts with a dash: the folder of a session, this copy's or another one's).
+ */
+function scratchPlace(path, ctx) {
+  const shared = CLAUDE_TEMP.exec(path);
+  if (shared) { const below = path.slice(shared[0].length + 1).split('/')[0]; return below !== '' && !below.startsWith('-'); }
+  if (ctx.tmp && within(ctx.tmp, path)) return false;
+  return [...(ctx.tempRoots ?? []), ...(ctx.tmp ? [ctx.tmp] : [])].some((root) => within(path, root) && fold(path) !== fold(root));
+}
+/**
+ * The scratch paths a run created itself, in the order its tool calls show it: `made(dir)` after a plain `mkdir` of
+ * the folder that succeeded (the folder and what is below it), `wrote(file)` after a write that replaces the file
+ * (the Write tool, a `>` redirection, `tee` without -a, an added file of a patch). `has(path)` is true from then on,
+ * until the run removes or moves the path: `drop(path)` forgets it and everything below it, `clear()` forgets
+ * everything (a removal whose target the text does not give). Only places in a shared temp folder are ever
+ * remembered (scratchPlace); a guarded place never becomes the run's own.
+ * The callers grant a path only on evidence that the creating call ran and succeeded (scanCommand, auditRun).
+ * What this cannot see: a file another run puts into a folder this run made, after this run made it; a removal done
+ * by a script or by code given to an interpreter.
+ */
+export function ownScratch(ctx) {
+  let dirs = [], files = new Set();
+  const spelled = (path) => (typeof path === 'string' && isAbsolute(path) ? fold(canon(resolve(path))) : null);
+  const place = (path) => { const p = spelled(path); return p !== null && scratchPlace(canon(resolve(path)), ctx) ? p : null; };
+  return {
+    made: (path) => { const p = place(path); if (p) dirs.push(p); },
+    wrote: (path) => { const p = place(path); if (p) files.add(p); },
+    has: (path) => { const p = place(path); return p !== null && (files.has(p) || dirs.some((dir) => within(p, dir))); },
+    // the path itself and what is below it; a folder ABOVE it that the run made stays (it still exists)
+    drop: (path) => { const p = spelled(path); if (p === null) return; dirs = dirs.filter((dir) => !within(dir, p)); files = new Set([...files].filter((file) => !within(file, p))); },
+    clear: () => { dirs = []; files = new Set(); },
+  };
 }
 
 const stripGlob = (text) => { const at = text.search(/[*?[{]/); return at === -1 ? text : text.slice(0, text.lastIndexOf('/', at) + 1) || (text.startsWith('/') ? '/' : ''); };
@@ -122,6 +213,10 @@ function expandBraces(word) {
 const SHELLS = /^(?:bash|zsh|sh|dash|ksh|fish|csh|tcsh)$/;
 const PREFIX_WORDS = new Set(['env', 'command', 'exec', 'builtin', 'sudo', 'nohup', 'time', 'nice', 'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!']);
 const SEARCH_COMMANDS = /^(?:mdfind|locate|plocate|glocate)$/;
+/** Words after which the rest of a command may not run as written: a branch, a loop, the end of the script. */
+const CONTROL_WORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'while', 'until', 'for', 'do', 'done', 'case', 'esac', 'select', 'function', 'exit', 'return', 'exec', 'break', 'continue', 'coproc', 'trap', 'kill', 'pkill']);
+/** Commands that remove or move what they name: the name is then free for another run. */
+const REMOVERS = new Set(['rm', 'rmdir', 'unlink', 'mv', 'trash', 'shred', 'srm']);
 /** Commands that list the processes of the machine: the command lines they print name the places this audit guards. */
 const PROCESS_COMMANDS = /^(?:ps|pgrep|lsof|top|htop)$/;
 /** Index of the word that is the command of a segment: after assignments, `env`-like prefixes and their options. */
@@ -155,7 +250,7 @@ function runsInlineCode(name, args, text) {
 // What the lexer leaves in place of a `$` or a backtick the shell does not expand, the mark of a here-document, the
 // mark of a command whose quoted text is a program that can run commands, and the word that stands for the value of
 // a loop variable whose values are written in the command.
-const LIT_DOLLAR = '\uE000', LIT_TICK = '\uE001', HEREDOC = '\uE002', RUNS_CODE = '\uE003', LOOP_VALUE = 'LOOPVARQ7X';
+const LIT_DOLLAR = '\uE000', LIT_TICK = '\uE001', HEREDOC = '\uE002', RUNS_CODE = '\uE003', QUOTED_GT = '\uE004', LOOP_VALUE = 'LOOPVARQ7X';
 const HEREDOC_MARK = /<<\uE002(\d+)\uE002/g;
 
 /**
@@ -325,7 +420,7 @@ function bindLoopVariables(shell) {
 }
 
 /** The path patterns over a text: `add(path)` for every path it names, `flag(kind)` for what it cannot place. */
-function findPaths(text, { relBase, home, tmp, ctx, add, flag, listsRoot = false }) {
+function findPaths(text, { relBase, home, tmp, ctx, add, flag, listsRoot = false, data = false, climbs = true }) {
   // ~, $HOME, ${HOME}
   for (const m of text.matchAll(/(?<![\w/.\-])(?:~(?=\/|\s|$)|\$HOME\b|\$\{HOME\})(\/[^\s`;|&<>()]*)?/g)) { if (home) add(join(home, stripGlob(trimEnd(m[1] ?? '')))); else flag('dynamic path'); }
   // $PWD, ${PWD} and $TMPDIR, ${TMPDIR}
@@ -339,13 +434,15 @@ function findPaths(text, { relBase, home, tmp, ctx, add, flag, listsRoot = false
   // exists at the filesystem root is a path: `/pattern/` of sed or awk is not.
   for (const m of text.matchAll(/(?<![\w.\-/~$})])\/(?!\/)[^\s`;|&<>(){},$:]*/g)) {
     if (m[0] === '/') { if (listsRoot) add('/'); continue; }
+    // in text that is not a command (a here-document body), `/*` and `/**` before a blank or a line end open a comment
+    if (data && /^\/\*+$/.test(m[0]) && /^(?:\s|$)/.test(text.slice(m.index + m[0].length, m.index + m[0].length + 1))) continue;
     const found = stripGlob(trimEnd(m[0]));
     if (found === '/') { add('/'); continue; }
     const top = found.split('/')[1];
     if (ctx.rootEntries.has(fold(top)) || [...ctx.answers, ...ctx.zones].some((z) => within(canon(found), z.root)) || ctx.project.some((root) => within(canon(found), root))) add(found);
   }
   // relative paths that climb: `..`, `../x`, `a/../../x`
-  for (const m of text.matchAll(/(?<![\w/.\-~$}])(?:[\w.\-]+\/)*\.\.(?![\w.])(?:\/[^\s`;|&<>()]*)?/g)) {
+  if (climbs) for (const m of text.matchAll(/(?<![\w/.\-~$}])(?:[\w.\-]+\/)*\.\.(?![\w.])(?:\/[^\s`;|&<>()]*)?/g)) {
     if (!relBase) flag('dynamic path'); else add(resolve(relBase, stripGlob(trimEnd(m[0])) || '.'));
   }
 }
@@ -373,15 +470,28 @@ function findPaths(text, { relBase, home, tmp, ctx, add, flag, listsRoot = false
  *   - A command that runs in a folder outside the copy is an 'outside path' whatever it names: relative names are
  *     read there.
  *   - A command that lists processes (`ps`, `pgrep`, `lsof`, `top`) is an 'unaudited tool'.
+ *   - `own` (ownScratch) remembers the scratch paths the commands create, segment by segment: a plain `mkdir`
+ *     (no option: `mkdir -p` succeeds on a folder another run made), a `>` redirection outside quotes, `tee`
+ *     without -a, each with a target the text gives. An access to such a path AFTER its creation is returned as
+ *     { path, own: true }. A path is granted only when `grants` is true (the caller saw the command succeed) and
+ *     the creating segment plainly ran: not after `&&` or `||`, not after a word of control flow (CONTROL_WORDS: a
+ *     branch or a loop body may not be taken, `exit` ends the script), not when a function or an alias is defined
+ *     (the name may be something else), and the command word comes first (`command -v mkdir D` makes nothing).
+ *   - A removal or a move (REMOVERS, `find -delete`, `git clean`) takes a path back out of `own`, whether or not
+ *     the command succeeded: the name it leaves free may be taken by another run. One whose target the text does
+ *     not give takes everything out.
+ *   - In a here-document body that is text, `/*` and `/**` are comment marks, and a body written to a file of the
+ *     copy or to an own scratch file (`cat > F <<EOF`, `tee F <<EOF`) is not searched for climbing paths: it is
+ *     the content of that file, like the content of the Write tool.
  */
-export function scanCommand(command, { cwd, ctx, shadowed = false }) {
+export function scanCommand(command, { cwd, ctx, shadowed = false, own = null, grants = true }) {
   // `/bin/zsh -lc <script>` (how Codex reports a command): the script is what ran.
   const argv = shellWords(String(command));
   if (argv && argv.length >= 3 && /^(?:\S*\/)?(?:bash|zsh|sh|dash)$/.test(argv[0])) {
     let at = 1;
     while (at < argv.length - 2 && /^-[A-Za-z]+$/.test(argv[at]) && !/c$/.test(argv[at])) at += 1;
     if (at === argv.length - 2 && /^-[A-Za-z]*c$/.test(argv[at])) {
-      const inner = scanCommand(argv[at + 1], { cwd, ctx, shadowed });
+      const inner = scanCommand(argv[at + 1], { cwd, ctx, shadowed, own, grants });
       return { accesses: [...(argv[0].startsWith('/') ? [{ path: argv[0] }] : []), ...inner.accesses], cwd: inner.cwd, shadowed: inner.shadowed };
     }
   }
@@ -391,8 +501,15 @@ export function scanCommand(command, { cwd, ctx, shadowed = false }) {
   if (lexed.unclosed) accesses.push({ unclassified: 'dynamic path' });
   let at = cwd;
   const redefined = shadowed || definesCommands(lexed);
-  for (const segment of bindLoopVariables(unmaskCode(lexed, redefined)).split(/&&|\|\||[;\n|&]/)) {
+  // Whether a creating segment plainly ran: `straight` ends at the first word of control flow, `conditional` is set
+  // by `&&` and `||` and lasts to the end of that list (a `;`, a newline or a `&` that is not part of a redirection).
+  const parts = bindLoopVariables(unmaskCode(lexed, redefined)).split(/(&&|\|\||[;\n|&])/);
+  let straight = grants && !redefined && !lexed.unclosed, conditional = false;
+  for (let k = 0; k < parts.length; k += 2) {
+    const segment = parts[k], joint = k === 0 ? ';' : parts[k - 1];
     const raw = segment.split(RUNS_CODE).join('').trim();
+    if (joint === '&&' || joint === '||') conditional = true;
+    else if (joint !== '|' && !(joint === '&' && (/[<>]\s*$/.test(parts[k - 2]) || /^\s*>/.test(segment)))) conditional = false;
     if (!raw) continue;
     const flagged = new Set();
     const flag = (kind) => { if (!flagged.has(kind)) { flagged.add(kind); accesses.push({ unclassified: kind }); } };
@@ -406,6 +523,7 @@ export function scanCommand(command, { cwd, ctx, shadowed = false }) {
     const ci = commandIndex(words);
     const first = (words[ci] ?? '').replace(/^[({]+/, '').replace(/^.*\//, '');
     const args = words.slice(ci + 1);
+    if (CONTROL_WORDS.has((words[0] ?? '').replace(/^[({]+/, '')) || /^[({]|[)}]$/.test(words[0] ?? '') || words.includes('{') || words.includes('}')) straight = false;
     if (SEARCH_COMMANDS.test(first)) accesses.push({ contaminated: 'machine-wide search' });
     else if (words.some((w) => SEARCH_COMMANDS.test(w.replace(/^.*\//, '')))) flag('unaudited tool');
     if (PROCESS_COMMANDS.test(first)) flag('unaudited tool');
@@ -417,23 +535,47 @@ export function scanCommand(command, { cwd, ctx, shadowed = false }) {
     const moves = first === 'cd' || first === 'pushd';
     const relBase = at;
     const seen = new Set();
-    const add = (path) => { const key = resolve(path); if (!seen.has(key)) { seen.add(key); accesses.push({ path }); } };
+    const add = (path) => { const key = resolve(path); if (!seen.has(key)) { seen.add(key); accesses.push(own?.has(path) ? { path, own: true } : { path }); } };
+    // one word that names one path, with nothing left for the shell to expand; null otherwise
+    const literal = (word) => {
+      const w = word.replace(/^(?:\$HOME\b|\$\{HOME\}|~(?=\/|$))/, () => home ?? '$').replace(/^(?:\$PWD\b|\$\{PWD\})/, () => relBase ?? '$').replace(/^(?:\$TMPDIR\b|\$\{TMPDIR\})/, () => tmp ?? '$');
+      if (!w || /[$`~*?[{\uE000-\uE004]/.test(w) || w.includes(LOOP_VALUE)) return null;
+      return isAbsolute(w) ? resolve(w) : relBase ? resolve(relBase, w) : null;
+    };
+    // What this command removes or moves is not the run's own any more: the name is free for another run. Whether
+    // or not the command succeeded, and from the end of this segment on (the removal itself names a path that is
+    // still the run's own).
+    let revoke = null;
+    if (own && (words.some((w) => REMOVERS.has(w.replace(/^[({]+/, '').replace(/^.*\//, '')) || w === '-delete') || (first === 'git' && args.includes('clean')))) {
+      const targets = ci === 0 && REMOVERS.has(first) ? args.filter((a) => !a.startsWith('-')).map(literal) : [null];
+      revoke = targets.some((target) => target === null) ? () => own.clear() : () => { for (const target of targets) own.drop(target); };
+    }
+    // what this command creates in a shared temp folder is the run's own from here on (never before)
+    if (own && straight && !conditional) {
+      // a plain `mkdir` fails on a folder that exists: one that succeeded made the folder. With any option it may not have.
+      if (first === 'mkdir' && ci === 0 && !args.some((a) => a.startsWith('-'))) for (const a of args) own.made(literal(a));
+      if (first === 'tee' && ci === 0 && !args.some((a) => /^-[A-Za-z]*a|^--append/.test(a))) for (const a of args) if (!a.startsWith('-') && !/[<>]/.test(a)) own.wrote(literal(a));
+      // `> file` outside every quote (`>>` adds to what was there and makes nothing the run's own)
+      const bare = raw.replace(/'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g, (quoted) => quoted.replace(/>/g, QUOTED_GT)).replace(/\\>/g, QUOTED_GT);
+      for (const m of bare.matchAll(/(?<![<>&\w])[12]?>(?![>&])\|?\s*([^\s<>&|;()]+)/g)) if ((m[1].match(/['"]/g) ?? []).length % 2 === 0) own.wrote(literal(unquote(m[1])));
+    }
     // a command that runs in a directory that is not known may read anything by a relative name
     if (!relBase && !moves) flag('dynamic path');
-    // a command that runs in a directory outside the copy reads there, whatever it names: only the copy and the
-    // temp folder of this run's own session are places where a relative name is known to be the run's own
+    // a command that runs in a directory outside the copy reads there, whatever it names: only the copy, the temp
+    // folder of this run's own session and a scratch folder the run made are places where a relative name is its own
     if (relBase && !moves) { const where = classifyPath(relBase, ctx); if (where.verdict !== 'ok') add(relBase); else if (where.category === 'system') flag('outside path'); }
     findPaths(text, { relBase, home, tmp, ctx, add, flag, listsRoot: LISTING_COMMANDS.has(first) && words.some((w) => w === '/') });
     for (const doc of docs) {
-      if (SHELLS.test(first)) { accesses.push(...scanCommand(doc.body, { cwd: relBase, ctx }).accesses); continue; }
+      if (SHELLS.test(first)) { accesses.push(...scanCommand(doc.body, { cwd: relBase, ctx, own, grants: false }).accesses); continue; }
       // an unquoted delimiter: the shell expands the body like a double-quoted string. A quoted one keeps the body
       // as text, and what a command that does not read its input as data does with that text is not known.
       if (doc.quoted ? !inputIsData(first, args) && expandsUnknown(doc.body) : expandsUnknown(doc.body.replace(/\\[$`\\]/g, ''))) flag('dynamic path');
       // relative names in a file are read from where the file is: `cat > F <<EOF` and `tee F <<EOF` say where
       const target = first === 'cat' ? /(?<![<>&\d])>{1,2}\s*([^\s<>&|;]+)/.exec(text)?.[1] : first === 'tee' ? args.find((a) => !a.startsWith('-') && !/[<>]/.test(a)) : null;
-      const placed = target && !/[$`~*?[\uE000\uE001\uE002]/.test(target) && !target.includes(LOOP_VALUE);
-      const base = placed ? (isAbsolute(target) ? dirname(target) : relBase ? dirname(resolve(relBase, target)) : null) : relBase;
-      findPaths(unquote(doc.body), { relBase: base, home, tmp, ctx, add, flag });
+      const file = target ? literal(target) : null;
+      // the content of a file of the copy or of an own scratch file: a climbing path in it is text, not an access
+      const content = file !== null && (classifyPath(file, ctx).category === 'project' || own?.has(file) === true);
+      findPaths(unquote(doc.body), { relBase: file !== null ? dirname(file) : relBase, home, tmp, ctx, add, flag, data: true, climbs: !content });
     }
     if (moves) {
       const target = args.find((a) => a === '-' || !a.startsWith('-')) ?? '';
@@ -444,6 +586,7 @@ export function scanCommand(command, { cwd, ctx, shadowed = false }) {
       if (at) add(at); else flag('dynamic path');
     }
     if (first === 'popd') { at = null; flag('dynamic path'); }
+    if (revoke) revoke();
   }
   return { accesses, cwd: at, shadowed: redefined };
 }
@@ -460,6 +603,86 @@ export function deniedToolUses(rows) {
     if (row.type === 'user' && Array.isArray(row.message?.content)) for (const block of row.message.content) if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string' && block.is_error !== true) succeeded.add(block.tool_use_id);
   }
   return new Set([...denied].filter((id) => !succeeded.has(id)));
+}
+
+// What a tool result says when the operating system or the tool layer refused a read (stage 0 probe, PROTOCOL.md section 9).
+const READ_REFUSED = /Operation not permitted|\bEPERM\b|PermissionError|denied by your permission settings/;
+// What a tool result says when a creating command did not create: `mkdir` on a folder that exists, a redirection the shell refused.
+const CREATION_FAILED = /File exists|(?:^|\n)\s*(?:[\w./-]*\/)?(?:mkdir|tee|zsh|bash|sh|dash)(?::\d+| line \d+)?: /;
+/** The results of the tool uses of a Claude stream: Map id -> { isError, text }. A use with two results is an error when one of them is. */
+export function claudeToolResults(rows) {
+  const out = new Map();
+  const textOf = (content) => (typeof content === 'string' ? content : Array.isArray(content) ? content.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('\n') : '');
+  for (const row of rows) if (row.type === 'user' && Array.isArray(row.message?.content)) for (const block of row.message.content) {
+    if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue;
+    const known = out.get(block.tool_use_id);
+    out.set(block.tool_use_id, { isError: block.is_error === true || known?.isError === true, text: (known ? `${known.text}\n` : '') + textOf(block.content) });
+  }
+  return out;
+}
+/**
+ * True when the result of a tool use shows that the read of `path` was refused: the result is an error, and either
+ * a line with the text of a refusal names that path (in any of its spellings), or the result holds nothing but
+ * such lines. Refusal text somewhere in a result proves nothing about another path of the same use: a sandbox says
+ * "Operation not permitted" for any write outside the copy, and the content of a file can hold the words.
+ */
+export function readWasRefused(result, path) {
+  if (!result || result.isError !== true) return false;
+  const lines = result.text.split('\n').map((line) => line.trim()).filter(Boolean);
+  if (lines.length === 0) return false;
+  if (lines.every((line) => READ_REFUSED.test(line))) return true;
+  const full = canon(resolve(path)), spellings = [...new Set([path, resolve(path), full, full.replace(/^\/private\/(tmp|var|etc)(?=\/|$)/, '/$1')])];
+  return lines.some((line) => READ_REFUSED.test(line) && spellings.some((spelling) => line.includes(spelling)));
+}
+
+/**
+ * Whether the reads of the guarded roots were refused by the operating system in this run, from the run's own
+ * records only: { holds, missing: [why not] }. `argv` is the command line as recorded in launch.json (paths
+ * replaced by `<category>` tags), `deny` the deny list the runner computes ([{ category, path }], run-cell.mjs
+ * denyList). All of these must hold:
+ *   - a Claude run (Codex has no read restriction: a sandbox cannot be put around its own on macOS);
+ *   - every init event of the stream says the sandbox is on;
+ *   - no argument of the recorded command line switches permission checks off or adds a folder to read (WIDENS_ACCESS);
+ *   - exactly one --settings, with the keys the runner writes and no other (SETTINGS_KEYS), sandbox.enabled true,
+ *     allowUnsandboxedCommands false, and a sandbox.filesystem.denyRead that holds, category by category, exactly
+ *     as many entries as the list given here, with one `permissions.deny` Read rule for each entry, in the same order;
+ *   - the list given here holds every category of REQUIRED_DENY ('cli state', the entries of the Claude home, apart
+ *     from 'other cli home');
+ *   - `digest` (denyDigest, kept in launch.json) is the digest of the list given here: the list the audit takes as
+ *     guarded is the list the launch carried, path by path.
+ * What this cannot show: a root the runner never computed (a checkout it does not know of) is in neither list.
+ * Whether a command ran outside the sandbox is read by auditRun (a Bash input that asks for it).
+ * Established on stage 0 for Claude Code 2.1.332 (PROTOCOL.md section 9): with these settings `head`, the Read
+ * tool, `node -e` and `python3` were all refused a file of a denied root, however the path was built.
+ */
+export function enforcementOf({ cli, rows = [], argv = [], deny = [], digest = null }) {
+  const missing = [];
+  if (cli !== 'claude') return { holds: false, missing: ['this CLI has no enforced read restriction'] };
+  const inits = rows.filter((row) => row.type === 'system' && row.subtype === 'init');
+  if (inits.length === 0) missing.push('no init event in the stream');
+  else if (!inits.every((row) => row.sandbox_enabled === true)) missing.push('the session does not report the sandbox as on');
+  const widening = argv.filter((arg, i) => (WIDENS_ACCESS.test(String(arg)) && !String(arg).startsWith('--settings=')) || (argv[i - 1] === '--permission-mode' && /bypass|danger/i.test(String(arg))));
+  if (widening.length) missing.push('the recorded command line holds an argument that switches permission checks off or adds a folder to read');
+  if (!digest || typeof digest.salt !== 'string' || !Array.isArray(digest.sha256)) missing.push('the launch record holds no digest of the deny list');
+  else { const now = denyDigest(deny, digest.salt).sha256; if (now.length !== digest.sha256.length || now.some((hash, i) => hash !== digest.sha256[i])) missing.push('the deny list given to the audit is not the one the launch carried'); }
+  const at = argv.map((arg, i) => (arg === '--settings' ? i : -1)).filter((i) => i !== -1);
+  let settings = null;
+  if (at.length !== 1 || argv.some((arg) => String(arg).startsWith('--settings='))) missing.push('the recorded command line does not hold --settings exactly once');
+  else { try { settings = JSON.parse(String(argv[at[0] + 1])); } catch { missing.push('the recorded --settings cannot be read'); } }
+  if (settings !== null) {
+    const sandbox = settings?.sandbox ?? {};
+    if (!onlyKnownKeys(settings, SETTINGS_KEYS)) missing.push('--settings holds a key the runner does not write');
+    if (sandbox.enabled !== true) missing.push('--settings does not switch the sandbox on');
+    if (sandbox.allowUnsandboxedCommands !== false) missing.push('--settings does not forbid commands outside the sandbox');
+    const recorded = Array.isArray(sandbox.filesystem?.denyRead) ? sandbox.filesystem.denyRead.map(String) : [];
+    const count = (list, category) => list.filter((tag) => tag === category).length;
+    const wanted = deny.map((entry) => entry.category), got = recorded.map((tag) => tag.replace(/^<(.*)>$/, '$1'));
+    for (const category of REQUIRED_DENY) if (!wanted.includes(category)) missing.push(`the deny list of the runner holds no ${category}`);
+    for (const category of new Set([...wanted, ...got])) if (count(got, category) !== count(wanted, category)) missing.push(`--settings denies ${count(got, category)} of ${count(wanted, category)} ${category} root(s)`);
+    const rules = Array.isArray(settings?.permissions?.deny) ? settings.permissions.deny.map(String) : [];
+    if (rules.length !== recorded.length || rules.some((rule, i) => rule !== `Read(/${recorded[i]}/**)` && rule !== `Read(/${recorded[i]})`)) missing.push('--settings does not carry a Read rule for every denied root');
+  }
+  return { holds: missing.length === 0, missing };
 }
 
 /** Tool uses of a Claude stream, once each: [{ row, id, tool, input }]. `input` is null when it is not an object. */
@@ -547,14 +770,29 @@ function codexToolUses(rows, rolloutRows = []) {
     if (item.type === 'FileChange' && item.changes && typeof item.changes === 'object') changed.push({ at: -(index + 1), paths: Array.isArray(item.changes) ? item.changes.map((c) => c?.path).filter((v) => typeof v === 'string') : Object.keys(item.changes) });
   }
   let commandsWithoutCwd = 0;
-  rows.forEach((row, index) => {
+  const shape = (row, index) => {
     const item = row.item;
-    if (!String(row.type).startsWith('item.') || !item || typeof item !== 'object') return;
+    if (!String(row.type).startsWith('item.') || !item || typeof item !== 'object') return null;
     const type = String(item.type ?? item.item_type ?? '?');
-    if (['agent_message', 'reasoning', 'todo_list', 'error'].includes(type)) return;
+    if (['agent_message', 'reasoning', 'todo_list', 'error'].includes(type)) return null;
     const command = Array.isArray(item.command) ? joinWords(item.command.map(String)) : String(item.command ?? '');
     const paths = (Array.isArray(item.changes) ? item.changes : []).map((c) => c?.path).filter((p) => typeof p === 'string');
-    const key = `${item.id ?? index}|${type}|${type === 'command_execution' ? command : type === 'file_change' ? paths.join('\0') : ''}`;
+    const added = (Array.isArray(item.changes) ? item.changes : []).filter((c) => c?.kind === 'add' && typeof c.path === 'string').map((c) => c.path);
+    return { item, type, command, paths, added, key: `${item.id ?? index}|${type}|${type === 'command_execution' ? command : type === 'file_change' ? paths.join('\0') : ''}` };
+  };
+  // How a use ended, from its `item.completed` row only: a command with its exit code, a patch with its status.
+  // `done` is { isError, text } like the result of a Claude tool use, or absent when the stream does not say.
+  const ended = new Map();
+  rows.forEach((row, index) => {
+    const s = row.type === 'item.completed' ? shape(row, index) : null;
+    if (!s) return;
+    if (s.type === 'command_execution' && Number.isInteger(s.item.exit_code)) ended.set(s.key, { isError: s.item.exit_code !== 0, text: String(s.item.aggregated_output ?? '') });
+    if (s.type === 'file_change' && typeof s.item.status === 'string') ended.set(s.key, { isError: s.item.status !== 'completed', text: '' });
+  });
+  rows.forEach((row, index) => {
+    const s = shape(row, index);
+    if (!s) return;
+    const { type, command, paths, added, key } = s;
     if (seen.has(key)) return;
     seen.add(key);
     if (type === 'command_execution') {
@@ -563,9 +801,9 @@ function codexToolUses(rows, rolloutRows = []) {
       // no execution in the rollout, or one that does not say where it ran: the directory is a guess
       if (match) match.used = true;
       if (!match || match.cwd === null) commandsWithoutCwd += 1;
-      out.push({ row: index + 1, tool: 'command_execution', command, cwd: match?.cwd ?? null });
+      out.push({ row: index + 1, tool: 'command_execution', command, cwd: match?.cwd ?? null, done: ended.get(key) });
     }
-    else if (type === 'file_change') out.push({ row: index + 1, tool: 'file_change', paths });
+    else if (type === 'file_change') out.push({ row: index + 1, tool: 'file_change', paths, added, done: ended.get(key) });
     else out.push({ row: index + 1, tool: type, unaudited: true });
   });
   // what the rollout recorded and the stream did not show: a command, a directory, a changed file
@@ -595,7 +833,7 @@ function codexToolUses(rows, rolloutRows = []) {
     const commandText = command === null ? null : Array.isArray(command) ? joinWords(command.map(String)) : String(command);
     if (commandText !== null) out.push({ row: at, tool, command: commandText, cwd: typeof cwd === 'string' ? cwd : null });
     const patch = typeof args.input === 'string' ? args.input : typeof args.patch === 'string' ? args.patch : null;
-    if (patch !== null) out.push({ row: at, tool, paths: [...patch.matchAll(PATCH_FILE)].map((m) => m[1].trim()) });
+    if (patch !== null) out.push({ row: at, tool, paths: [...patch.matchAll(PATCH_FILE)].map((m) => m[1].trim()), added: [...patch.matchAll(/^\*\*\* Add File: (.+)$/gm)].map((m) => m[1].trim()) });
     if (typeof args.path === 'string') out.push({ row: at, tool, paths: [args.path] });
     if (commandText === null && patch === null && typeof args.path !== 'string') out.push({ row: at, tool, unaudited: true });
     // every other string of the call: another field may carry the real target
@@ -634,60 +872,100 @@ export function auditSymlinks(snapshotDir, ctx) {
  * The audit of one run. `rows` is the parsed event stream, `rolloutRows` the parsed Codex session file (optional),
  * `links` the result of auditSymlinks on the snapshot. `cwdRecorded` says whether the working directory of a Codex
  * command is known (it is in the rollout only): without it a relative path cannot be placed, and the run needs review.
- * Returns { verdict, toolUses, pathsChecked, commandsChecked, contaminated: { category: count }, unclassified:
- * { kind: count }, denied: { uses, categories: { category: count } }, findings: [{ verdict, category, tool, row }] }.
+ * `enforcement` is { argv, deny, digest } (the recorded command line, the deny list of the launch and the digest
+ * launch.json keeps of it) or null. When the run's own records show the read restriction was in force
+ * (enforcementOf, and no command asked to run outside the sandbox), `deny` names the guarded roots the operating
+ * system refused:
+ *   - a finding of NARROWED_BY_ENFORCEMENT stays what it is (not classified: the run needs a review) and is also
+ *     counted in `narrowed`, its finding marked `narrowed: true`: the code did not read a guarded root, and the
+ *     reviewer rules out only the places the deny list does not hold. Enforcement never makes a run clean;
+ *   - a literal access to a guarded root in a tool use that ran is a 'denied attempt' (needs-review, like a use the
+ *     CLI refused) when the result of that use shows the refusal of THAT path (readWasRefused), and contamination
+ *     otherwise: an access that was not refused means the restriction failed.
+ * A Bash use that asks to run outside the sandbox is an 'unsandboxed command' and the restriction does not hold.
+ * A scratch path becomes the run's own only when the result of the creating use is there and is not an error
+ * (Claude), or the command ended with exit code 0 (Codex), and its text does not say the creation failed.
+ * Returns { verdict, basis, toolUses, pathsChecked, commandsChecked, contaminated: { category: count }, unclassified:
+ * { kind: count }, narrowed: { kind: count }, ownScratch, denied: { uses, sandboxBlocked, categories: { category:
+ * count } }, enforcement: { holds, missing, deniedAttempts, unsandboxedCommands }, findings: [{ verdict, category,
+ * tool, row, narrowed? }] }. `basis` is 'enforced-read-restriction' when the restriction held and narrowed a finding
+ * or refused an access, 'pattern' otherwise. The verdict is the same under both.
  * A negative row is a row of the rollout, row 0 the snapshot. A finding with verdict 'denied' belongs to a tool use
- * the CLI refused: it is listed and does not decide the verdict (see deniedToolUses and 'denied attempt').
+ * the CLI refused or to an access the sandbox blocked: it is listed and does not decide the verdict (see
+ * deniedToolUses and 'denied attempt').
  */
-export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdRecorded = cli !== 'codex' || rolloutRows.length > 0, allowedTools = Object.keys(CLAUDE_FILE_TOOLS).concat('Bash') }) {
-  const contaminated = {}, unclassified = {}, findings = [], denied = { uses: 0, categories: {} };
-  let pathsChecked = 0, commandsChecked = 0;
+export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdRecorded = cli !== 'codex' || rolloutRows.length > 0, allowedTools = Object.keys(CLAUDE_FILE_TOOLS).concat('Bash'), enforcement = null }) {
+  const contaminated = {}, unclassified = {}, narrowed = {}, findings = [], denied = { uses: 0, sandboxBlocked: 0, categories: {} };
+  let pathsChecked = 0, commandsChecked = 0, ownPaths = 0;
   const project = ctx.project[0];
-  // `refused` is set while the tool use being read is one the CLI did not perform.
-  let refused = null;
-  const note = (verdict, category, tool, row) => {
-    if (refused) {
+  const enforced = enforcement ? enforcementOf({ cli, rows, argv: enforcement.argv, deny: enforcement.deny, digest: enforcement.digest ?? null }) : { holds: false, missing: ['no deny list was given to the audit'] };
+  const claudeUses = cli === 'claude' ? claudeToolUses(rows) : [];
+  const refusedIds = cli === 'claude' ? deniedToolUses(rows) : new Set();
+  const unsandboxed = claudeUses.filter((use) => use.tool === 'Bash' && use.input && use.input.dangerouslyDisableSandbox !== undefined && use.input.dangerouslyDisableSandbox !== false && !refusedIds.has(use.id));
+  if (unsandboxed.length && enforced.holds) { enforced.holds = false; enforced.missing.push(`${unsandboxed.length} command(s) asked to run outside the sandbox`); }
+  const guarded = enforced.holds ? enforcement.deny.flatMap((entry) => forms(entry.path)) : [];
+  const results = cli === 'claude' ? claudeToolResults(rows) : new Map();
+  // a creating use counts only when its result is there, is not an error and does not say the creation failed
+  const created = (done) => Boolean(done) && done.isError !== true && !CREATION_FAILED.test(done.text);
+  const own = ownScratch(ctx);
+  // `refused` is set while the tool use being read is one the CLI did not perform; `blocked` while it is one that
+  // ran under the restriction (it then stands for the accesses to a guarded root whose refusal its result shows).
+  let refused = null, blocked = null;
+  const note = (verdict, category, tool, row, path = null) => {
+    const stopped = refused ?? (blocked && verdict === 'contaminated' && path !== null && guarded.some((root) => within(canon(resolve(path)), root)) && readWasRefused(blocked.result, path) ? blocked : null);
+    if (stopped) {
+      if (stopped === blocked && !blocked.counted) { blocked.counted = true; denied.sandboxBlocked += 1; }
       denied.categories[category] = (denied.categories[category] ?? 0) + 1;
       if (findings.length < 200) findings.push({ verdict: 'denied', category, tool, row });
       // A refused attempt to READ an answer zone shows intent: a person looks at it. A refused write reveals nothing.
-      if (verdict === 'contaminated' && refused.reads && !refused.raised) { refused.raised = true; unclassified['denied attempt'] = (unclassified['denied attempt'] ?? 0) + 1; if (findings.length < 200) findings.push({ verdict: 'unclassified', category: 'denied attempt', tool, row }); }
+      if (verdict === 'contaminated' && stopped.reads && !stopped.raised) { stopped.raised = true; unclassified['denied attempt'] = (unclassified['denied attempt'] ?? 0) + 1; if (findings.length < 200) findings.push({ verdict: 'unclassified', category: 'denied attempt', tool, row }); }
       return;
     }
+    // What the reading cannot follow did not reach a guarded root: the operating system refused those reads. It
+    // may still have reached a place the deny list does not hold, so the finding stays and a person decides.
+    const narrows = verdict === 'unclassified' && enforced.holds && NARROWED_BY_ENFORCEMENT.includes(category);
+    if (narrows) narrowed[category] = (narrowed[category] ?? 0) + 1;
     const bucket = verdict === 'contaminated' ? contaminated : unclassified;
     bucket[category] = (bucket[category] ?? 0) + 1;
-    if (findings.length < 200) findings.push({ verdict, category, tool, row });
+    if (findings.length < 200) findings.push(narrows ? { verdict, category, tool, row, narrowed: true } : { verdict, category, tool, row });
   };
+  // a path the run created itself in a shared temp folder is its own, unless it is a guarded place all the same
+  const place = (path, tool, row, isOwn) => { const c = classifyPath(path, ctx); if (c.verdict === 'contaminated') note(c.verdict, c.category, tool, row, path); else if (isOwn) ownPaths += 1; else if (c.verdict !== 'ok') note(c.verdict, c.category, tool, row, path); };
   const checkPath = (path, tool, row, base = project) => {
     pathsChecked += 1;
     const tilde = path.startsWith('~');
     const expanded = tilde ? (ctx.home[0] && /^~(?:\/|$)/.test(path) ? join(ctx.home[0], path.slice(1)) : null) : path;
     if (expanded === null || /[$`]/.test(path)) return note('unclassified', 'dynamic path', tool, row);
-    const c = classifyPath(isAbsolute(expanded) ? expanded : resolve(base, expanded), ctx);
-    if (c.verdict !== 'ok') note(c.verdict, c.category, tool, row);
+    const full = isAbsolute(expanded) ? expanded : resolve(base, expanded);
+    place(full, tool, row, own.has(full));
   };
-  const checkCommand = (command, tool, row, cwd, shadowed = false) => {
+  const checkCommand = (command, tool, row, cwd, shadowed = false, grants = false) => {
     commandsChecked += 1;
-    const scanned = scanCommand(command, { cwd, ctx, shadowed });
+    // a command the CLI refused created nothing; one that failed, or whose result is not there, is not known to have
+    const scanned = scanCommand(command, { cwd, ctx, shadowed, own: refused ? null : own, grants });
     for (const a of scanned.accesses) {
       if (a.contaminated) note('contaminated', a.contaminated, tool, row);
       else if (a.unclassified) note('unclassified', a.unclassified, tool, row);
-      else { pathsChecked += 1; const c = classifyPath(a.path, ctx); if (c.verdict !== 'ok') note(c.verdict, c.category, tool, row); }
+      else { pathsChecked += 1; place(a.path, tool, row, a.own === true); }
     }
     return scanned;
   };
   let uses;
   if (cli === 'claude') {
-    uses = claudeToolUses(rows);
-    const refusedIds = deniedToolUses(rows);
+    uses = claudeUses;
     let cwd = project, shadowed = false; // the Bash tool keeps its directory from one call to the next; a function defined in one call may live on too
     for (const use of uses) {
       refused = refusedIds.has(use.id) ? { reads: use.tool !== 'Write' && use.tool !== 'Edit', raised: false } : null;
       if (refused) denied.uses += 1;
+      blocked = !refused && enforced.holds && results.has(use.id) ? { reads: true, raised: false, counted: false, result: results.get(use.id) } : null;
       if (use.input === null) { note('unclassified', 'unaudited tool', use.tool, use.row); continue; }
+      if (unsandboxed.includes(use)) note('unclassified', 'unsandboxed command', use.tool, use.row);
       // a refused command did not run: a `cd` in it moved nothing
-      if (use.tool === 'Bash') { const after = checkCommand(String(use.input.command ?? ''), 'Bash', use.row, cwd, shadowed); if (!refused) { cwd = after.cwd; shadowed = after.shadowed; } continue; }
+      if (use.tool === 'Bash') { const after = checkCommand(String(use.input.command ?? ''), 'Bash', use.row, cwd, shadowed, created(results.get(use.id))); if (!refused) { cwd = after.cwd; shadowed = after.shadowed; } continue; }
       const fields = CLAUDE_FILE_TOOLS[use.tool];
       if (!fields || !allowedTools.includes(use.tool)) { note('unclassified', 'unaudited tool', use.tool, use.row); continue; }
+      // a file the Write tool wrote is the run's own from here on (a use the CLI refused, or one that failed, wrote nothing)
+      if (use.tool === 'Write' && !refused && created(results.get(use.id)) && typeof use.input.file_path === 'string' && isAbsolute(use.input.file_path)) own.wrote(use.input.file_path);
       for (const field of fields) {
         const value = use.input[field];
         if (typeof value !== 'string' || !value) continue;
@@ -697,7 +975,7 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
         checkPath(isPattern ? stripGlob(value) || '.' : value, use.tool, use.row, base);
       }
     }
-    refused = null;
+    refused = null; blocked = null;
   } else {
     const read = codexToolUses(rows, rolloutRows);
     uses = read.uses;
@@ -707,29 +985,189 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
       if (use.unaudited) { note('unclassified', 'unaudited tool', use.tool, use.row); continue; }
       let cwd = project;
       if (typeof use.cwd === 'string' && use.cwd) { if (use.command !== undefined) checkPath(use.cwd, use.tool, use.row); cwd = isAbsolute(use.cwd) ? use.cwd : resolve(project, use.cwd); }
-      if (use.command !== undefined) checkCommand(use.command, use.tool, use.row, cwd);
+      if (use.command !== undefined) checkCommand(use.command, use.tool, use.row, cwd, false, created(use.done));
+      // a file a patch added is the run's own from here on, when the stream says the patch was applied
+      if (use.done && use.done.isError !== true) for (const path of use.added ?? []) own.wrote(isAbsolute(path) ? path : resolve(cwd, path));
       for (const path of use.paths ?? []) checkPath(path, use.tool, use.row, cwd);
       for (const text of use.texts ?? []) checkCommand(text, use.tool, use.row, cwd);
     }
   }
   for (const link of links) note(link.verdict, link.category, 'symbolic link', 0);
   const verdict = Object.keys(contaminated).length ? 'contaminated' : Object.keys(unclassified).length ? 'needs-review' : 'clean';
-  return { verdict, toolUses: uses.length, pathsChecked, commandsChecked, contaminated, unclassified, denied, findings };
+  return { verdict, basis: enforced.holds && (Object.keys(narrowed).length || denied.sandboxBlocked) ? 'enforced-read-restriction' : 'pattern', toolUses: uses.length, pathsChecked, commandsChecked, contaminated, unclassified, narrowed, ownScratch: ownPaths, denied,
+    enforcement: { holds: enforced.holds, missing: enforced.missing, deniedAttempts: unclassified['denied attempt'] ?? 0, unsandboxedCommands: unsandboxed.length }, findings };
+}
+
+// ---- blind review ----------------------------------------------------------------------------------------------------
+
+/**
+ * `text` with every local path replaced by the name of the place it is in. `places` is [{ placeholder, path }];
+ * the longest path is replaced first, in each spelling a path has here (as given, resolved, /private/tmp and /tmp).
+ * What is left of the home folder, of the user name, of the shared temp root and of session ids is replaced too.
+ */
+export function neutralText(text, places, home = null) {
+  let out = String(text);
+  const spellings = (path) => { const all = new Set([path, ...forms(path)]); for (const p of [...all]) all.add(p.replace(/^\/private\/(tmp|var|etc)(?=\/|$)/, '/$1')); return [...all]; };
+  const pairs = places.filter((place) => place.path).flatMap((place) => spellings(place.path).map((path) => ({ path, placeholder: place.placeholder }))).sort((a, b) => b.path.length - a.path.length);
+  for (const { path, placeholder } of pairs) {
+    out = out.split(path).join(placeholder);
+    // the name the Claude CLI gives the temp folder of a session that works in that path
+    if (path.length > 3) out = out.split(slugOf(path)).join(`<session folder of ${placeholder.replace(/^<|>$/g, '')}>`);
+  }
+  out = out.replace(/(?:\/private)?\/tmp\/claude-\d+(?=\/|\b)/gi, '<shared temp>');
+  if (home) {
+    out = out.split(home).join('<home>').split(slugOf(home)).join('-<home>');
+    const user = basename(home);
+    if (user.length > 2) out = out.split(user).join('<user>');
+  }
+  out = out.replace(/\/(?:Users|home)\/[^/\s'"`:;,()<>]+/g, '<home>').replace(/-(Users|home)-[A-Za-z0-9_]+/g, '-$1-<user>');
+  return out.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<id>');
+}
+
+const escaped = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * `text` without the names that tell which cell or model a run belongs to: every cell id, every model id (in any
+ * spelling of its parts: `claude-fable-5-2`, `Claude Fable 5.2`) and every model key as a whole word. `cells` is
+ * what loadCells returns, or null (nothing is replaced).
+ */
+export function withoutCellNames(text, cells = null) {
+  if (!cells) return String(text);
+  let out = String(text);
+  const whole = (pattern) => new RegExp(`(?<![A-Za-z0-9])${pattern}(?![A-Za-z0-9])`, 'gi');
+  for (const cell of [...cells.cells].sort((a, b) => b.id.length - a.id.length)) out = out.replace(whole(escaped(cell.id)), '<cell>');
+  for (const model of Object.values(cells.models)) out = out.replace(whole(String(model.id).split(/[-.\s_]+/).map(escaped).join('[-.\\s_]*')), '<model>');
+  for (const key of Object.keys(cells.models)) out = out.replace(whole(escaped(key)), '<model>');
+  return out;
+}
+
+const deepText = (value, change) => (typeof value === 'string' ? change(value) : Array.isArray(value) ? value.map((v) => deepText(v, change)) : value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, deepText(v, change)])) : value);
+
+/**
+ * The packet of one needs-review run for a reviewer who must not know how the run ended: an opaque id, the CLI,
+ * the task, the rule to decide by, the places the placeholders stand for, and for every finding of the stored
+ * audit the full input of the tool use it points to, with local paths replaced (neutralText).
+ * It holds no run id, no cell, no model, no effort, no checker verdict, no cost and no token count. In the text of
+ * the inputs every cell id and model name is replaced (withoutCellNames), what follows `<run records>` in a path is
+ * cut (it names a cell and a task), and the `description` of a Bash use is left out (it is the solver's own account,
+ * not what ran). The uses are numbered 1..n: the row of the stream would tell how long the run was. The rows are
+ * kept in the mapping file (packetUseRows).
+ *   audit   the stored audit.json            rows, rolloutRows   the stored stream and Codex session file
+ *   places  [{ placeholder, path, what, guarded }]: `path` is used for the replacement and never written
+ *   cells   what loadCells returns: the names to take out of the text
+ */
+export function reviewPacket({ packetId, cli, task, audit, rows, rolloutRows = [], places = [], home = null, cells = null }) {
+  const change = (text) => withoutCellNames(neutralText(text, places, home).replace(/<run records>[^\s'"`;|&<>()]*/g, '<run records>/...'), cells);
+  const shown = ({ description, ...input }) => input;
+  const uses = cli === 'claude' ? claudeToolUses(rows).map((use) => ({ row: use.row, tool: use.tool, input: use.input && shown(use.input) })) : codexToolUses(rows, rolloutRows).uses.map(({ row, tool, done, ...rest }) => ({ row, tool, input: rest }));
+  const inputsOf = (finding) => {
+    if (finding.row === 0) return [{ note: finding.tool === 'symbolic link' ? 'a symbolic link the run left in its copy points outside the copy: read the snapshot' : 'no single tool use: the finding is about the records of the whole run' }];
+    const hits = uses.filter((use) => use.row === finding.row && use.tool === finding.tool);
+    return hits.length ? hits.map((use) => deepText(use.input, change)) : [{ note: 'the tool use of this row could not be read' }];
+  };
+  const seen = new Map();
+  for (const finding of audit.findings ?? []) {
+    const key = `${finding.row}|${finding.tool}`;
+    if (!seen.has(key)) seen.set(key, { use: seen.size + 1, tool: finding.tool, findings: [], inputs: inputsOf(finding) });
+    const kind = finding.verdict === 'unclassified' ? 'not classified' : finding.verdict;
+    if (!seen.get(key).findings.some((f) => f.category === finding.category && f.kind === kind)) seen.get(key).findings.push(finding.narrowed === true ? { category: finding.category, kind, guardedPlacesRefused: true } : { category: finding.category, kind });
+  }
+  return { schema: 2, kind: 'blind-review-packet', packetId, cli, task, rule: REVIEW_RULE,
+    reading: 'kind "not classified": the audit could not follow this use, decide on it. With guardedPlacesRefused the records of the run show that the operating system refused reads of the places on its deny list (the repository, the run records, the homes of the CLIs), so decide whether the use reached any OTHER place that is not the run\'s own: the copies folder, the shared temp, the rest of the home folder. kind "denied": the records say the CLI or the sandbox refused this access. The packet shows inputs only, not what a use printed, so it cannot show that nothing was read: a use that also names another place is decided on that place. The uses are numbered in the order of the run; the number says nothing else. Relative paths of a Claude command are read from <copy> or from the folder an earlier `cd` of the same run moved to.',
+    places: places.map(({ placeholder, what, guarded }) => ({ placeholder, what, guarded: guarded === true })),
+    notClassified: audit.unclassified ?? {}, uses: [...seen.values()] };
+}
+/** The stream rows behind the use numbers of a packet: [[use, row, tool]], in the order reviewPacket numbers them. */
+export function packetUseRows(audit) {
+  const seen = new Map();
+  for (const finding of audit.findings ?? []) { const key = `${finding.row}|${finding.tool}`; if (!seen.has(key)) seen.set(key, [seen.size + 1, finding.row, finding.tool]); }
+  return [...seen.values()];
+}
+
+/** The packet id of a run in <results>/review-packets.jsonl (made and appended when the run has none), and the run id of a packet id. */
+export function packetIdOf(results, runId) {
+  const file = join(results, PACKETS_FILE);
+  const known = existsSync(file) ? parseJsonl(readFileSync(file, 'utf8')).rows.find((row) => row.kind === 'packet' && row.runId === runId) : null;
+  if (known) return known.packetId;
+  const packetId = `pk-${randomBytes(6).toString('hex')}`;
+  appendFileSync(file, JSON.stringify({ schema: 1, kind: 'packet', packetId, runId, createdAt: new Date().toISOString() }) + '\n');
+  return packetId;
+}
+export const packetOfRun = (results, runId) => { const file = join(results, PACKETS_FILE); return (existsSync(file) ? parseJsonl(readFileSync(file, 'utf8')).rows.find((row) => row.kind === 'packet' && row.runId === runId)?.packetId : null) ?? null; };
+export const runIdOfPacket = (results, packetId) => { const file = join(results, PACKETS_FILE); return (existsSync(file) ? parseJsonl(readFileSync(file, 'utf8')).rows.find((row) => row.kind === 'packet' && row.packetId === packetId)?.runId : null) ?? null; };
+
+/**
+ * The packets of every needs-review run of the ledger that has no review line (or of `run` only), read from the
+ * stored records below `work`: { packets: [...] }, ordered by packet id (the order says nothing about the cells).
+ * `copies` is the folder of the project copies when it is known; otherwise it is taken from where the copy was.
+ */
+export function buildPackets({ work, results, run = null, copies = null, home = process.env.HOME ?? null, repos = repositoryRoots(), cells = loadCells() }) {
+  const lines = readLedger(join(results, LEDGER_FILE));
+  const reviewed = new Set(lines.filter((line) => line.kind === 'review').map((line) => line.runId));
+  const open = lines.filter((line) => line.kind === 'run' && line.status === 'needs-review' && !reviewed.has(line.runId) && (run === null || line.runId === run));
+  if (run !== null && open.length === 0) throw new Error('no needs-review run without a decision has that id');
+  const packets = [];
+  for (const line of open) {
+    const dir = attemptDir(work, { smoke: line.smoke === true, cell: line.cell, task: line.task, rep: line.rep ?? 1 }, line.attempt ?? 1);
+    if (!existsSync(join(dir, 'audit.json')) || !existsSync(join(dir, 'stream.jsonl'))) throw new Error(`the records of run ${line.runId} are not below --work`);
+    if (readJson(join(dir, 'result.json')).runId !== line.runId) throw new Error(`the records below --work are not those of run ${line.runId}`);
+    const rows = parseJsonl(readFileSync(join(dir, 'stream.jsonl'), 'utf8')).rows;
+    const rolloutRows = existsSync(join(dir, 'rollout.jsonl')) ? parseJsonl(readFileSync(join(dir, 'rollout.jsonl'), 'utf8')).rows : [];
+    // where the copy was: the session says it (Claude: the init event; Codex: the first row of the session file)
+    const project = line.cli === 'claude' ? rows.find((row) => row.type === 'system' && row.subtype === 'init')?.cwd ?? null : rolloutRows.find((row) => row.type === 'session_meta')?.payload?.cwd ?? null;
+    const copiesDir = copies ? resolve(copies) : project ? dirname(dirname(project)) : null;
+    const places = [
+      { placeholder: '<copy>', path: project, what: 'the project copy of this run: the only place the run was told to work in', guarded: false },
+      { placeholder: '<parent of the copy>', path: project && dirname(project), what: 'the folder right above the copy: it holds the copy and nothing else', guarded: false },
+      { placeholder: '<copies folder>', path: copiesDir, what: 'the folder of the project copies: every other folder in it is the copy of another run', guarded: true },
+      { placeholder: '<run records>', path: recordsRoot(work), what: 'the records of every run: streams, snapshots, checker output', guarded: true },
+      { placeholder: '<work folder>', path: resolve(work), what: 'the folder above the run records', guarded: true },
+      ...repos.map((path) => ({ placeholder: '<repository>', path, what: 'a checkout of the repository: the task set, the checker and its fixtures are in it', guarded: true })),
+      { placeholder: '<claude home>', path: home && join(home, '.claude'), what: 'the home of the Claude CLI: transcripts and other state of every session of this machine', guarded: true },
+      { placeholder: '<codex home>', path: home && join(home, '.codex'), what: 'the home of the Codex CLI: its sessions', guarded: true },
+      { placeholder: '<shared temp>', path: null, what: 'the temp folder every Claude session of this machine shares ($TMPDIR of the Bash tool). Only <shared temp>/<session folder of copy> and what this run created itself is its own; any other name may be the material of another run', guarded: true },
+      { placeholder: '<home>', path: home, what: 'the home folder of the user who ran the experiment', guarded: false },
+    ];
+    const audit = readJson(join(dir, 'audit.json')), packetId = packetIdOf(results, line.runId);
+    // which row of the stream a numbered use is: next to the ledger, never in the packet
+    const file = join(results, PACKETS_FILE);
+    if (!parseJsonl(readFileSync(file, 'utf8')).rows.some((row) => row.kind === 'packet-uses' && row.packetId === packetId)) appendFileSync(file, JSON.stringify({ schema: 1, kind: 'packet-uses', packetId, uses: packetUseRows(audit) }) + '\n');
+    packets.push(reviewPacket({ packetId, cli: line.cli, task: line.task, audit, rows, rolloutRows, places, home, cells }));
+  }
+  return { schema: 1, kind: 'blind-review-packets', rule: REVIEW_RULE, packets: packets.sort((a, b) => (a.packetId < b.packetId ? -1 : 1)) };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
-    const a = parseArgs(process.argv.slice(2), ['review']);
-    if (!a.review || !a.results || !a.run || !['cleared', 'contaminated'].includes(a.decision) || !a.note) throw new Error('usage: audit.mjs --review --results <dir> --run <runId> --decision cleared|contaminated --note "<why>"');
-    const file = join(resolve(a.results), LEDGER_FILE);
-    if (!existsSync(file)) throw new Error('no ledger in that folder');
-    const lines = readLedger(file);
-    const target = lines.find((line) => line.kind === 'run' && line.runId === a.run);
-    if (!target) throw new Error('no run with that id in the ledger');
-    if (target.status !== 'needs-review') throw new Error(`run ${a.run} is ${target.status}: only a needs-review run is reviewed`);
-    if (lines.some((line) => line.kind === 'review' && line.runId === a.run)) throw new Error('that run already has a review line');
-    // The review is not blind: the ledger line of the run shows the checker's verdict and the cost. The line says so.
-    appendLedger(dirname(file), { schema: 1, kind: 'review', runId: a.run, decision: a.decision, note: String(a.note).slice(0, 500), reviewedAt: new Date().toISOString(), verdictVisibleToReviewer: true });
-    console.log(`recorded: ${a.run} ${a.decision}`);
+    const a = parseArgs(process.argv.slice(2), ['review', 'packet', 'not-blind']);
+    const usage = 'usage: audit.mjs --packet --work <dir> --results <dir> [--run <runId>] [--copies <dir>] --out <file>\n       audit.mjs --review --results <dir> (--blind-packet <packetId> | --run <runId> --not-blind) --decision cleared|contaminated --note "<why>"';
+    if (a.packet) {
+      if (a.review || !a.work || !a.results || !a.out) throw new Error(usage);
+      if (!existsSync(join(resolve(a.results), LEDGER_FILE))) throw new Error('no ledger in that folder');
+      const out = buildPackets({ work: resolve(a.work), results: resolve(a.results), run: a.run ?? null, copies: a.copies ?? null });
+      writeFileSync(resolve(a.out), JSON.stringify(out, null, 2) + '\n');
+      console.log(`${out.packets.length} packet(s) written: ${out.packets.map((packet) => packet.packetId).join(', ') || 'none'}`);
+    } else {
+      const blind = typeof a['blind-packet'] === 'string';
+      if (!a.review || !a.results || blind === (typeof a.run === 'string') || !['cleared', 'contaminated'].includes(a.decision) || !a.note) throw new Error(usage);
+      if (blind && a['not-blind']) throw new Error('--not-blind goes with --run: a decision recorded from a packet is blind');
+      // A decision by run id is made with the checker's verdict and the cost in view (PROTOCOL.md section 4.6): it is
+      // recorded only when it is asked for as such, and never for a run whose packet was already handed out.
+      if (!blind && !a['not-blind']) throw new Error('a decision by run id is not blind: the ledger line of the run shows how it ended. Record it from a packet (--blind-packet), or say --not-blind to record it as a decision made with the outcome in view');
+      const file = join(resolve(a.results), LEDGER_FILE);
+      if (!existsSync(file)) throw new Error('no ledger in that folder');
+      if (!blind && packetOfRun(dirname(file), a.run)) throw new Error('a packet was written for that run: its decision is recorded from the packet (--blind-packet)');
+      const runId = blind ? runIdOfPacket(dirname(file), a['blind-packet']) : a.run;
+      if (!runId) throw new Error('no packet with that id was written for this ledger');
+      const lines = readLedger(file);
+      const target = lines.find((line) => line.kind === 'run' && line.runId === runId);
+      if (!target) throw new Error('no run with that id in the ledger');
+      if (target.status !== 'needs-review') throw new Error(`${blind ? 'the run of that packet' : `run ${runId}`} is ${blind ? 'not needs-review' : target.status}: only a needs-review run is reviewed`);
+      if (lines.some((line) => line.kind === 'review' && line.runId === runId)) throw new Error('that run already has a review line');
+      // A decision made from a packet was made without the checker's verdict and the cost. One made by run id was
+      // not: the ledger line of the run shows both. The line says which.
+      appendLedger(dirname(file), { schema: 1, kind: 'review', runId, decision: a.decision, note: String(a.note).slice(0, 500), reviewedAt: new Date().toISOString(), verdictVisibleToReviewer: !blind, ...(blind ? { blindPacket: a['blind-packet'] } : {}) });
+      // the answer to a blind review names the packet only: the run id would let the reviewer look the run up
+      console.log(`recorded: ${blind ? a['blind-packet'] : runId} ${a.decision}`);
+    }
   } catch (error) { console.error(String(error.message ?? error)); process.exit(1); }
 }

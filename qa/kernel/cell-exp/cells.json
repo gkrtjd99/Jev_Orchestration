@@ -25,6 +25,7 @@
       "settingSources": "local",
       "restricted": true,
       "denyRead": true,
+      "denyReadKeeps": ["shell-snapshots", "session-env"],
       "builtinPlugins": ["cc-plugin-sec-default", "cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy", "cc-plugin-plugin-authoring", "cc-plugin-easel"]
     },
     "codex": {

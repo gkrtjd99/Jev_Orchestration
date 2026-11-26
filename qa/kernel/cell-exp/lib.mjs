@@ -70,6 +70,7 @@ export function cliProblem(cli) {
   if (c.restricted !== true) return 'cli.claude.restricted must be true';
   if (!SAFE_CLI.permissionModes.includes(c.permissionMode)) return `cli.claude.permissionMode must be one of ${SAFE_CLI.permissionModes.join(', ')}`;
   if (typeof c.settingSources !== 'string' || UNSAFE_ARGUMENT.test(c.settingSources)) return 'cli.claude.settingSources is a list of setting sources';
+  if (c.denyReadKeeps !== undefined && (!Array.isArray(c.denyReadKeeps) || c.denyReadKeeps.some((name) => typeof name !== 'string' || !/^[A-Za-z0-9][\w.-]*$/.test(name) || name === 'projects'))) return 'cli.claude.denyReadKeeps is a list of entry names of the Claude home (never "projects")';
   if (!SAFE_CLI.sandboxes.includes(x.sandbox)) return `cli.codex.sandbox must be one of ${SAFE_CLI.sandboxes.join(', ')}`;
   if (x.approvalPolicy !== 'never') return 'cli.codex.approvalPolicy must be "never"';
   if (!SAFE_CLI.sessions.includes(x.session)) return `cli.codex.session must be one of ${SAFE_CLI.sessions.join(', ')}`;
@@ -173,8 +174,9 @@ export function enclosingGitRepo(dir) {
 }
 
 /**
- * Every checkout the answers could be read from: each ancestor of `start` with a `.git` entry and, for a linked
- * worktree, the main checkout its `.git` file points to. Roots inside another root are dropped.
+ * Every checkout the answers could be read from: each ancestor of `start` with a `.git` entry, for a linked
+ * worktree the main checkout its `.git` file points to, and every other linked worktree of those checkouts
+ * (`.git/worktrees/<name>/gitdir` names its `.git` file). Roots inside another root are dropped.
  */
 export function repositoryRoots(start = here) {
   const roots = new Set();
@@ -192,6 +194,17 @@ export function repositoryRoots(start = here) {
     const up = dirname(at);
     if (up === at) break;
     at = up;
+  }
+  // the other worktrees of the same repository hold the same task set and checker, wherever they are
+  for (const root of [...roots]) {
+    const list = join(root, '.git', 'worktrees');
+    let names = []; try { names = readdirSync(list); } catch { /* no linked worktree, or `.git` is a file */ }
+    for (const name of names) {
+      try {
+        const linked = dirname(readFileSync(join(list, name, 'gitdir'), 'utf8').trim());
+        if (linked && existsSync(linked)) roots.add(realpathSync(linked));
+      } catch { /* not a worktree entry */ }
+    }
   }
   const all = [...roots];
   return all.filter((root) => !all.some((other) => other !== root && isInside(root, other))).sort();

@@ -19,12 +19,12 @@
 | [prompt.txt](prompt.txt) | 두 CLI에 똑같이 주는 prompt 틀. 과제 글은 실행할 때 dev 과제 파일에서 읽습니다 |
 | `run-cell.mjs` | (칸, 과제) 하나 실행: 프로젝트 사본, CLI 실행, 풀이 종료 확인, 읽기 전용 스냅샷, 채점, 모델·effort 확인, 유출 감사, 원장 한 줄. `--rerun-uncounted`는 `misconfigured`나 `contaminated`였던 실행을 운영자가 다시 실행할 때만 씁니다 |
 | `run-stage.mjs` | 단계 실행: 동시 실행 수 제한, 이어 하기, 인프라 실패 재실행 1회, 모델별 중단, `--dry-run` |
-| `audit.mjs` | 유출 감사. `--review`는 `needs-review` 실행에 대한 사람의 결정을 원장에 덧붙입니다 |
+| `audit.mjs` | 유출 감사(판정과 그 근거: 글을 읽은 것뿐인지, Claude의 강제된 읽기 제한이 검토 범위를 좁혔는지). `--packet`은 `needs-review` 실행의 눈가림 검토 묶음을 만들고, `--review`는 검토 결정을 원장에 덧붙입니다(`--blind-packet <묶음 id>`로 적으면 눈가림 결정. 실행 id로 적으려면 `--run <실행 id> --not-blind`이고 눈가림이 아닌 결정으로 표시) |
 | `claude-usage.mjs`, `codex-usage.mjs` | 캡처한 출력에서 사용량과 비용을 읽음. 둘 다 `--inspect <파일>` |
 | `report.mjs` | 원장만 읽어 칸별 표, 과제 크기별 표, 가설 판정, 3단계 계획을 만듦. `--json`, `--markdown`. 판정 규칙이 들어 있어서 고정 뒤에는 바꾸지 않습니다. 첫머리에 고정 기록의 상태를 적습니다 |
 | `freeze.mjs` | 고정 기록 쓰기(한 번)와 확인(`--check`) |
 | `lib.mjs` | 공통 부분: 버전, 칸 목록, 과제 세트, 경로, 환경 변수, 원장, 가격 계산 |
-| `cell-tools.test.mjs` | 테스트. 가짜 CLI 스크립트만 쓰고 실제 모델을 부르지 않습니다 |
+| `cell-tools.test.mjs`, `enforcement.test.mjs` | 테스트. 가짜 CLI 스크립트만 쓰고 실제 모델을 부르지 않습니다 |
 
 이 폴더의 도구와 테스트는 네트워크를 쓰지 않고 키나 인증 파일을 읽지 않습니다. 네트워크를 쓰는 것은 `run-cell.mjs`가 시작하는
 `claude`와 `codex` 자신뿐입니다. 과제 세트 2의 held-out 과제 파일(과제 목록과 main prompt)은 이 폴더의 어떤 도구도 열지 않습니다.
@@ -37,7 +37,8 @@
 - **사본 폴더(`--copies`)** 는 풀이 모델이 작업하는 프로젝트 사본이 만들어지는 곳입니다. git 저장소 밖이고, **작업 폴더의 안도 밖(상위)도
   아닌 따로 둔 폴더**여야 합니다(어긋나면 도구가 거부. 심볼릭 링크를 푼 실제 경로로, macOS에서는 대소문자를 무시하고 비교합니다).
   사본 폴더와 그 안에 실행 기록이 없게 하기 위해서입니다. 더 위의 폴더(아래 예에서는 홈 폴더)는 두 폴더가 같이 쓸 수 있습니다.
-  풀이가 사본 위를 읽는 것을 이 배치가 막지는 않고, 그런 실행은 유출 감사가 `contaminated`로 잡아냅니다. 사본이 들어
+  풀이가 사본 위를 읽는 것을 이 배치가 막지는 않고, 그런 실행은 유출 감사가 `contaminated`로 잡아냅니다(사본 바로 위의 폴더는
+  사본 하나만 들어 있어서 예외). 사본이 들어
   있는 동안 이 폴더는 나열할 수 없는 권한(0300)이고, 마지막 사본이 지워지면 폴더도 지워집니다. 러너가 강제로 끊겨 폴더가 0300으로
   남았으면 `chmod u+rwx "$COPIES"` 뒤에 지웁니다. `--dry-run`에는 없어도 됩니다.
 - 두 폴더 모두 **경로에 `benchmark`, 저장소 이름, `cell-exp`, `taskset`, 칸 id, 과제 id가 들어가면 도구가 거부합니다.** 풀이 모델이 자기
@@ -93,23 +94,48 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
    - 0단계 표의 "usage check" 열이 Claude는 `output from the result event, input side ok`(또는 `output gap 0`), Codex는
      `rollout sum ok, stream ok`인지 봅니다. `input side differs`이면 그 실행의 비용은 `null`이고, `output tokens not known`이면
      출력 토큰 수도 없습니다.
-   - `needs-review`인 칸은 `audit.json`의 `findings`(분류, 도구, `stream.jsonl`의 줄 번호)를 보고 그 줄의 명령을 읽습니다. 풀이가
-     `$TMPDIR`에 자기 파일을 둔 것뿐이면 본 실행에서도 같은 일이 생기므로, 사람이 검토할 실행 수를 어림해 둡니다.
+   - `needs-review`인 칸은 `audit.json`의 `findings`(분류, 도구, `stream.jsonl`의 줄 번호)를 보고 그 줄의 명령을 읽습니다. Claude 칸은
+     `audit.json`의 `enforcement.holds`가 `true`인지도 봅니다. `false`이면 `enforcement.missing`에 이유가 있습니다(금지 목록의
+     분류가 빠졌거나, 기록된 목록이 감사가 받은 목록과 다르거나, 기록에 목록의 요약이 없음). `true`이든 `false`이든 `node -e`나
+     변수를 쓴 명령은 `needs-review`입니다: `true`이면 그 finding에 `narrowed: true`가 붙고, 검토자는 금지 목록 밖의 곳만 보면
+     됩니다. 0단계는 결과에 넣지 않으므로 검토 결정을 적을 필요는 없지만, 본 실행에서 검토할 실행 수를 어림해 둡니다. 적었다면
+     보고서의 0단계 표와 "검토한 실행" 표에 나옵니다.
+   - **금지 목록이 길어졌습니다**(Claude 홈의 항목마다 하나, Codex 홈 둘, 데스크톱 앱의 폴더. 이 머신에서 마흔 개 남짓). Claude
+     칸에서 Bash 명령이 모두 실패하거나 CLI가 설정 오류로 시작하지 못하면 이 목록 때문인지 먼저 봅니다(`stderr.txt`,
+     `stream.jsonl`의 첫 도구 결과). 이 목록으로는 아직 한 번도 실행하지 않았습니다(`PROTOCOL.md` 8절).
 7. **고칠 것이 있으면 고칩니다.** 0단계 뒤에 고칠 수 있는 것은 실행 플래그(`cells.json`의 `cli`, `run-cell.mjs`)와 사용량·도구 기록을
    읽는 방법뿐입니다. `cells.json`의 `cli`를 고치면 벤치마크 지문이 바뀌므로 `version.json`의 `benchmarkFingerprint`를 새 값으로
    고칩니다(새 값은 `node qa/kernel/cell-exp/freeze.mjs --check`의 안내와 테스트 실패 메시지로 알 수 있고,
    `node -e "import('./qa/kernel/cell-exp/lib.mjs').then(m=>console.log(m.benchmarkFingerprint(m.loadCells())))"`가 출력합니다).
    고정 전이므로 `benchmarkVersion`은 그대로 둘 수 있습니다. 고친 뒤 테스트를 다시 돌리고, **새 작업 폴더, 새 사본 폴더, 새 결과
-   폴더**로 4~6을 다시 합니다(앞선 작업 폴더와 원장은 그대로 둡니다. 지문이 다른 줄은 한 원장에 섞이지 않습니다).
+   폴더**로 4~6을 다시 합니다(앞선 작업 폴더와 원장은 그대로 둡니다. 지문이 다른 줄은 한 원장에 섞이지 않습니다: 같은 벤치마크
+   버전 이름에 다른 지문의 줄이 있는 원장에는 러너가 줄을 더하지 않고 실행을 시작하지 않습니다).
 8. **고정.** `PROTOCOL.md` 9절을 채우고 상태 줄을 고친 뒤 `node qa/kernel/cell-exp/freeze.mjs`. 그리고 커밋합니다. 기록은 한 번만 씁니다.
 9. **1단계(80회).** `node qa/kernel/cell-exp/run-stage.mjs --stage 1 --work "$WORK" --copies "$COPIES" --results "$RESULTS"`
    한도에 걸려 모델이 멈추면 한도가 풀린 뒤 같은 명령을 다시 실행합니다. 끝난 실행은 건너뜁니다.
 10. **2단계(60회).** `node qa/kernel/cell-exp/run-stage.mjs --stage 2 --work "$WORK" --copies "$COPIES" --results "$RESULTS"`
-11. **`needs-review` 처리.** 보고서의 "Runs that are not counted" 표에 `needs-review`가 있으면 그 실행의 `audit.json`(분류와 출력 줄
-    번호)과 `stream.jsonl`의 해당 줄을 읽고 결정을 적습니다.
-    `node qa/kernel/cell-exp/audit.mjs --review --results "$RESULTS" --run <실행 id> --decision cleared --note "<이유>"`
-    (`contaminated`로도 결정할 수 있습니다. 결정은 실행마다 한 번이고 원장에 남습니다.) 검토는 눈가림이 아닙니다. 원장에 그 실행의
-    통과 여부와 비용이 보이므로, 결정은 `audit.json`과 `stream.jsonl`에서 본 것만으로 내리고 이유를 `--note`에 적습니다.
+11. **`needs-review` 처리: 눈가림 묶음으로 검토합니다**(`PROTOCOL.md` 4.6절). 보고서의 "Runs that are not counted" 표에
+    `needs-review`가 있으면 묶음을 만듭니다.
+    `node qa/kernel/cell-exp/audit.mjs --packet --work "$WORK" --results "$RESULTS" --out "$HOME/review-packets.json"`
+    (`--run <실행 id>`로 하나만 만들 수도 있습니다. `--out`은 저장소 밖에 둡니다.) 묶음 파일에는 결정이 없는 `needs-review` 실행마다
+    뜻 없는 묶음 id(`pk-...`), CLI 이름, 과제 id, 감사가 짚은 도구 호출의 입력이 들어 있고, 경로는 `<copy>`, `<repository>`,
+    `<run records>`, `<shared temp>` 같은 자리표시자로 바뀌어 있습니다. **통과 여부, 비용, 토큰 수, 칸, 모델, effort는 들어 있지
+    않습니다.** 입력 글 안의 칸 id와 모델 이름도 `<cell>`, `<model>`로 바뀌고, 호출은 출력의 줄 번호가 아니라 묶음 안의 번호(1부터)로
+    불리며, Bash 호출의 `description`은 빠집니다. 묶음 id와 실행 id의 대응, 번호와 줄의 대응은 `$RESULTS/review-packets.jsonl`에만
+    적힙니다. 읽기 제한이 범위를 좁힌 호출에는 `guardedPlacesRefused: true`가 붙어 있습니다: 검토자는 그 호출이 금지 목록 **밖**의
+    곳(다른 사본, 임시 폴더, 홈 폴더의 나머지)에 닿았는지만 봅니다.
+    **검토자는 그 실행을 푼 모델이 아니어야 하고, 묶음 파일만 받습니다**(원장, 대응 파일, 작업 폴더를 주지 않습니다). 결정 규칙:
+    - `contaminated`: 짚인 명령 가운데 하나라도 지키는 곳(묶음의 `places`에서 `guarded`가 `true`인 곳)이나 다른 실행이 남긴 것을
+      읽거나 나열했습니다.
+    - `cleared`: 짚인 명령이 모두 사본(`<copy>`)과 이 실행이 스스로 만든 임시 파일 안에 머문다는 것을 글로 보일 수 있습니다.
+    - 그 밖에는 결정하지 않습니다. 아무것도 적지 않고, 그 실행은 `needs-review`로 남습니다.
+
+    운영자가 검토자의 결정을 묶음 id로 적습니다.
+    `node qa/kernel/cell-exp/audit.mjs --review --results "$RESULTS" --blind-packet <묶음 id> --decision cleared --note "<이유>"`
+    (`contaminated`로도 결정할 수 있습니다. 결정은 실행마다 한 번이고 원장에 남습니다.) 이렇게 적은 줄은
+    `verdictVisibleToReviewer: false`입니다. 실행 id로 적으려면 `--run <실행 id> --not-blind`라고 적어야 하고(`--not-blind` 없이는
+    거부), 그 실행의 묶음이 이미 만들어졌으면 거부합니다. 그 줄은 `true`로 표시됩니다: 원장에서 통과 여부와 비용을 볼 수 있었던
+    결정이라는 뜻이고, 보고서의 "검토한 실행" 표에 눈가림이 아니었다고 적히며, `PROTOCOL.md` 10절에 편차로 적습니다.
     `misconfigured`나 `contaminated`인 실행은 자동으로 다시 실행되지 않습니다. 원인을 고친 뒤 다시 실행하려면 운영자가
     `node qa/kernel/cell-exp/run-cell.mjs --cell <칸> --task <과제> --work "$WORK" --copies "$COPIES" --results "$RESULTS" --attempt <다음 번호> --rerun-uncounted`를
     직접 실행하고 편차로 기록합니다(`PROTOCOL.md` S5). 결과에 들어간 실행과 `needs-review`인 실행은 어떤 옵션으로도 다시 실행되지
@@ -136,6 +162,7 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
 | `$WORK/records/(smoke\|runs)/<칸>/<과제>/rep<k>/attempt<n>/` | `launch.json`(시작 전에 쓴 실행 정보), `stream.jsonl`(CLI의 stdout 원본), `stderr.txt`, `rollout.jsonl`(Codex 세션 기록의 사본), `snapshot/`(풀이가 끝난 뒤의 읽기 전용 사본. 채점한 것), `check.json`(채점기 출력), `audit.json`(유출 감사), `result.json`(그 시도의 전체 기록. 경로, 세션 id, prompt 글 없음) |
 | `$WORK/stage-log.jsonl` | 단계의 결정(시작, 건너뜀, 중단) |
 | `$RESULTS/ledger.jsonl` | 시도마다 한 줄. 보고서가 읽는 유일한 파일 |
+| `$RESULTS/review-packets.jsonl` | 눈가림 검토 묶음의 id와 실행 id의 대응(`audit.mjs --packet`이 적음). 검토자에게 주지 않습니다 |
 
 `snapshot/`은 읽기 전용입니다. 작업 폴더를 지우려면 먼저 `chmod -R u+w "$WORK"`를 합니다.
 
@@ -154,16 +181,39 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
 
 - 사본에는 템플릿만 있고(트리 해시로 확인), 경로는 `<사본 폴더>/<무작위>/harborline`이라 과제, 칸, 저장소를 알 수 없습니다. 사본
   폴더에는 실행 기록이 없고, 사본 폴더는 나열할 수 없어서 다른 실행의 사본을 찾을 수 없습니다.
-- Claude는 `--restricted`로 파일 도구를 사본 안에 묶고, Bash 샌드박스와 권한 규칙에 읽기 금지 목록(저장소, 실행 기록, 세션 기록)을 줍니다.
-- **Codex는 읽기를 막지 못합니다.** `codex exec`에는 읽기를 제한하는 옵션이 없고 `workspace-write`는 쓰기만 제한합니다.
+- Claude는 `--restricted`로 파일 도구를 사본 안에 묶고, Bash 샌드박스와 권한 규칙에 읽기 금지 목록을 줍니다: 저장소의 모든
+  checkout(main checkout과 모든 linked worktree), 작업 폴더(실행 기록), 저장소 밖에 둔 결과 폴더, **이 실험의 CLI 홈 넷**(러너
+  환경의 `CLAUDE_CONFIG_DIR`과 `CODEX_HOME`이 가리키는 홈, 기본 홈 `~/.claude`와 `~/.codex`)의 세션 기록, 그 실행이 쓰는 Claude 홈의
+  그 밖의 항목(`file-history`, `history.jsonl` 등. `cells.json`의 `cli.claude.denyReadKeeps`에 적은 `shell-snapshots`, `session-env`만
+  뺌), 홈 폴더의 `.claude*` 항목, Codex 홈 전체, 데스크톱 앱의 폴더. 경로마다 적힌 그대로와 심볼릭 링크를 푼 것 둘 다 넣습니다.
+  **이 목록은 운영체제 샌드박스가 강제합니다**(Claude Code 2.1.332에서 네 항목 목록으로 확인. `PROTOCOL.md` 9.1절): `node -e`나
+  `python3`으로도 읽을 수 없습니다. 사본 폴더는 목록에 없습니다(넣으면 자기 사본도 못 읽음). 다른 실행의 사본은 나열할 수 없는
+  폴더와 무작위 이름으로만 가려져 있고, 임시 폴더와 홈 폴더의 나머지도 목록에 없습니다.
+- 그래서 Claude 실행의 감사 판정에는 **근거**가 붙습니다(`audit.basis`). 그 실행의 기록이 읽기 제한이 걸려 있었다고 말하면(init
+  이벤트의 `sandbox_enabled`, 기록된 `--settings`가 러너의 키만 담고 금지 목록이 감사가 받은 목록과 분류마다 같음, `launch.json`의
+  목록 요약이 같음, 권한을 넓히는 인자와 샌드박스 밖 실행 요청이 없음) 근거는 `enforced-read-restriction`입니다. **이 근거는 어떤
+  실행도 `clean`으로 만들지 않습니다.** `node -e`, `python3 - <<EOF`, 셸 변수, 대상을 모르는 `cd`는 그대로 `needs-review`이고,
+  "지키는 곳은 읽지 못했다"는 표시와 건수(`audit.narrowedByEnforcement`)만 붙습니다: 금지 목록에 없는 곳(다른 사본, 임시 폴더,
+  홈 폴더의 나머지)은 운영체제가 막지 않기 때문입니다. 지키는 곳에 글자 그대로 닿은 접근은, 결과가 오류이고 **그 경로에 대한**
+  거부가 결과에 보일 때만 `denied attempt`이고 그 밖에는 `contaminated`입니다. 거부된 시도의 수가 `audit.json`과 원장 줄에 적힙니다.
+- **Codex는 읽기를 막지 못합니다.** `codex exec`에는 읽기를 제한하는 옵션이 없고 `workspace-write`는 쓰기만 제한합니다. 바깥에서
+  샌드박스로 감쌀 수도 없습니다(macOS는 샌드박스 안의 샌드박스를 허용하지 않음). Codex 실행의 감사 근거는 항상 `pattern`이고, 위의
+  완화는 Codex에 적용되지 않습니다.
 - 그래서 CLI와 상관없이 실행마다 유출 감사를 합니다. 사본 밖의 저장소, 과제 세트, 채점기, 다른 실행, 상위 폴더에 닿은 실행은
-  `contaminated`이고, 분류하지 못한 접근이 있는 실행은 `needs-review`입니다. 둘 다 결과에 들어가지 않습니다. 명령 글에 대상이 적혀
+  `contaminated`이고, 분류하지 못한 접근이 있는 실행은 `needs-review`입니다. 둘 다 결과에 들어가지 않습니다. 사본 **바로 위의
+  폴더**는 사본 하나만 들어 있으므로 `ls ..`는 `clean`이고, 그보다 위(`ls ../..`)는 `contaminated`입니다. 명령 글에 대상이 적혀
   있지 않은 것(셸 변수, 명령 치환, 대상을 모르는 `cd`와 그 뒤의 명령)과 명령줄로 받은 코드를 실행하는 것(`node -e`, `sh -c`, `xargs`,
   `eval`, 입력을 읽는 `source`, `e`가 있는 `sed`, `system`이 있는 `awk`), 다른 프로세스를 나열하는 것(`ps`)은 `needs-review`입니다.
   작은따옴표 안의 `$`는 글을 자료로만 쓰는 명령(`grep`, `sed`, `awk`, `echo` 등)에서만 글로 읽고, 그 밖의 명령(`trap`, `git -c`,
-  `npm exec -c` 등)에서는 펼쳐진 것처럼 읽습니다. 임시 폴더 자체를 나열·검색하는 것, Claude의 공유 임시 폴더(`$TMPDIR`)에서 이
-  사본의 세션 폴더가 아닌 이름을 쓰는 것, 사본 밖의 폴더에서 명령을 실행하는 것도 `needs-review`입니다(`PROTOCOL.md` 4.2절).
-  **풀이가 `$TMPDIR`에 자기 파일을 두기만 해도 `needs-review`이므로, Claude 칸에서는 사람이 볼 실행이 꽤 나옵니다.** 풀이가 사본에 남긴 심볼릭 링크가 사본 밖을 가리키면 그것도
+  `npm exec -c` 등)에서는 펼쳐진 것처럼 읽습니다. 임시 폴더 자체를 나열·검색하는 것, **어느 임시 폴더에서든**(`/tmp`,
+  `/var/folders`, Claude의 공유 임시 폴더) 이 사본의 세션 폴더도 이 실행이 만든 것도 아닌 이름을 쓰는 것, 사본 밖의 폴더에서
+  명령을 실행하는 것도 `needs-review`입니다(`PROTOCOL.md` 4.2절). **임시 폴더에서 이 실행이 스스로 만든 것은 이 실행의
+  것입니다**(두 CLI 모두): 같은 출력의 앞선 도구 호출이 옵션 없는 `mkdir`로 만든 폴더, Write 도구·`>` 재지정·`cat > 파일`·`tee`로
+  새로 쓴 파일은, **그 호출이 성공한 것이 결과에 보이고**(Claude: 오류가 아닌 결과, Codex: 종료 코드 0) 만드는 부분이 조건 없이
+  실행된 것일 때 그 뒤로 `clean`입니다. `mkdir -p`(이미 있는 폴더에서도 성공), `&&`·`||`·`if` 뒤의 만들기, 실패하거나 결과가
+  없는 호출은 아무것도 주지 않고, 이 실행이 지우거나 옮긴 이름(`rm`, `mv` 등)은 그 뒤로 이 실행의 것이 아닙니다. 만들기 전에 쓴
+  것, 덧붙이기(`>>`), 이 실행이 만들지 않은 이름은 그대로 `needs-review`입니다. macOS의 `/System/Volumes/Data/<경로>`는 `/<경로>`로
+  읽습니다. 풀이가 사본에 남긴 심볼릭 링크가 사본 밖을 가리키면 그것도
   감사 결과에 들어갑니다. CLI가 거부한 도구 호출은 일어나지 않은 일로 읽되 따로 세고, 거부된 호출이 답이 있는 곳을 읽으려 했으면
   `needs-review`입니다.
 - 채점기는 풀이 프로세스가 모두 끝난 뒤에, 풀이 모델이 모르는 위치의 읽기 전용 사본에서 따로 돕니다. 판정은 사본에 쓰지 않습니다.
@@ -264,6 +314,40 @@ effort는 Claude에서는 플래그(`--effort`)로, Codex에서는 설정 덮어
 | Claude effort의 "요청이 성립" 판정이 stderr에서 `effort`라는 낱말만 찾았습니다 | stderr가 비어 있어야 하고, 기록된 `--settings`는 러너가 쓰는 키만 담아야 합니다 |
 | 같은 단계의 Claude 세션들이 서로 다른 내장 플러그인 집합으로 돌았는데 원장에는 개수만 남았습니다 | 이름을 원장 줄과 경고에 적고, 보고서가 집합이 다른 가설 쌍을 표로 적습니다 |
 
+세 번째 0단계(2026-11-27, Claude 네 칸)의 기록을 사람이 읽고 한 번 더 고쳤습니다(도구 버전 `1.3.0`. `cells.json`의 `cli`에
+`denyReadKeeps`가 생겨 **지문이 바뀌었습니다**. 고정 전이므로 `benchmarkVersion`은 그대로입니다).
+
+| 본 것 | 고친 것 |
+|---|---|
+| 운영자 확인: Claude의 읽기 금지 목록은 운영체제 샌드박스와 도구 층이 강제합니다. `head`, Read 도구, `node -e`, `python3` 모두 거부(`PROTOCOL.md` 9.1절) | 그 실행의 기록이 읽기 제한을 말하면 `inline code`와 `dynamic path`는 `needs-review`가 되지 않습니다. 판정의 근거(`audit.basis`)를 원장에 적습니다 |
+| 금지 목록에 Claude 홈의 `projects/`만 있었습니다. `file-history/`(고친 파일의 이전 판), `history.jsonl`, 그 밖의 항목은 읽을 수 있었고, main checkout 밖의 다른 worktree와 저장소 밖 결과 폴더도 빠져 있었습니다 | 금지 목록에 더했습니다(`run-cell.mjs`의 `denyList`). 목록에 `cli state`가 없는 예전 실행은 읽기 제한 근거를 받지 못합니다 |
+| 사본의 소스를 고쳐 쓰는 Python here-document 안의 JSDoc 주석(`/**`)을 루트의 glob으로 읽어 `contaminated`가 됐습니다 | 셸이 아닌 명령의 here-document에서 빈칸 앞의 `/*`, `/**`는 주석 표시입니다. 사본의 파일에 쓰는 글 안의 `..`도 접근으로 읽지 않습니다 |
+| `ls ..`는 프로젝트 폴더 이름 하나만 보여 줍니다 | 사본 바로 위의 폴더는 `clean`입니다. 그 위는 그대로 `contaminated`입니다 |
+| 풀이가 `$TMPDIR`에 자기 폴더를 만들고 스크립트를 써서 실행하면 `needs-review`였습니다 | 출력에 만든 것이 보이는 경로는 이 실행의 것입니다 |
+| 검토자가 원장에서 통과 여부와 비용을 볼 수 있었습니다 | 눈가림 묶음(`audit.mjs --packet`)과 묶음 id로 적는 결정(`--review --blind-packet`) |
+
+그 수정(`1.3.0`. 실행에 쓰인 적 없음)을 검토자들이 다시 봤고, 보인 문제를 고쳤습니다(도구 버전 `1.4.0`. `cells.json`의 `cli`는
+그대로이므로 지문은 같습니다).
+
+| 검토에서 보인 것 | 고친 것 |
+|---|---|
+| 읽기 제한 근거가 `inline code`와 `dynamic path`를 `clean`으로 만들어서, 금지 목록에 **없는** 곳(다른 실행의 사본, 임시 폴더, 셸 기록)을 읽는 숨은 코드가 검토 없이 결과에 들어갈 수 있었습니다 | 읽기 제한은 어떤 분류도 지우지 않습니다. 그 분류는 `needs-review`로 남고 "지키는 곳은 배제됨"이라는 표시와 건수만 붙습니다(`audit.narrowedByEnforcement`) |
+| Claude 실행의 금지 목록이 풀이 프로세스의 환경에서 본 홈만 담아서, 운영자가 `CODEX_HOME`으로 지정한 홈(Codex 실행의 세션 기록)과 `CLAUDE_CONFIG_DIR`을 쓸 때의 기본 Claude 홈이 빠져 있었습니다 | 러너 자신의 환경에서 홈 넷을 모두 읽어 목록에 넣습니다(`run-cell.mjs`의 `experimentHomes`). 다른 홈은 `other cli home`으로 따로 세고, 감사는 `cli state`(Claude 홈의 항목)와 둘 다를 요구합니다 |
+| 거부의 글을 결과 **전체**에서 찾아서, 읽기는 성공하고 다른 부분이 거부된 명령(`cat <채점기>; touch /usr/x`)이나 읽힌 내용에 `EPERM`이 있는 명령이 `denied attempt`가 됐습니다 | 결과가 오류이고, 거부의 줄이 그 경로를 부르거나 결과가 거부의 줄뿐일 때만 거부로 읽습니다. 경로마다 따로 판정합니다 |
+| `/System/Volumes/Data/<경로>`로 적은 접근이 시스템 폴더로 읽혀 `clean`이 됐습니다(Codex에서는 그대로 읽힘) | 분류하기 전에 그 앞부분을 떼어 냅니다 |
+| 읽기 제한의 확인이 금지 목록을 분류별 **개수**로만 비교했습니다 | `launch.json`에 목록의 요약(`denyDigest`)을 남기고 감사가 경로 하나하나를 대조합니다. `--settings`에 러너가 쓰지 않는 키(`allowRead` 등)가 있거나 권한을 넓히는 인자가 있으면 근거가 없습니다 |
+| 금지 목록이 CLI 홈의 심볼릭 링크를 풀지 않았고, `.claude.json`의 사본들과 데스크톱 앱의 폴더가 빠져 있었습니다 | 적힌 경로와 실제 경로 둘 다 넣고, 홈 폴더의 `.claude*` 항목과 데스크톱 앱의 폴더를 넣습니다 |
+| 임시 파일을 "이 실행이 만들었다"는 판단이 만드는 명령의 **글**만 봤습니다: 실패한 `mkdir`, 실행되지 않은 가지(`false && ...`, `if false; then ...`), `mkdir --help D`도 그 이름을 이 실행의 것으로 만들었습니다 | 그 호출이 성공한 것이 결과에 보이고, 만드는 부분이 조건 없이 실행된 것이어야 합니다 |
+| 이 실행의 것이 된 이름은 지운 뒤에도 끝까지 이 실행의 것이었습니다 | 지우거나 옮긴 이름은 뺍니다. 대상을 모르는 지우기는 전부를 뺍니다 |
+| `mkdir -p`는 다른 실행이 만든 같은 이름의 폴더에서도 성공합니다 | 옵션 없는 `mkdir`만 폴더를 이 실행의 것으로 만듭니다 |
+| 전체 경로로 적은 임시 파일(`/tmp/x`)은 누가 만들었든 `clean`이었습니다(검토하다가 찾은 것) | 모든 임시 폴더에서, 이 실행이 만든 것이 아니면 `outside path`입니다 |
+| 0단계 실행의 검토 결정이 상태를 바꾸는데 보고서 어디에도 나오지 않았고, 실행 id로 적는 눈가림 아닌 결정을 도구가 말없이 받았습니다 | 보고서의 0단계 표와 "검토한 실행" 표에 결정과 눈가림 여부를 적습니다. 실행 id로 적으려면 `--not-blind`가 필요하고, 묶음이 이미 있으면 거부합니다 |
+| 묶음의 입력 글에 칸 id와 모델 이름이 남을 수 있었고, 출력의 줄 번호(실행의 길이)와 Bash의 `description`이 들어 있었습니다 | 이름은 `<cell>`, `<model>`로 바꾸고, 호출은 묶음 안의 번호로 부르고, `description`을 뺍니다 |
+| 한 벤치마크 버전 이름 아래 지문이 둘입니다(세 번째 0단계의 원장과 지금의 `version.json`) | 러너는 다른 지문의 줄이 있는 원장에 줄을 더하지 않고, 보고서는 원장의 지문이 기록된 지문이 아니면 그렇게 적습니다 |
+
+세 번째 0단계의 저장된 기록은 그대로입니다. 그 원장에서 fable-high는 `contaminated`로 남고(지금의 도구로 다시 읽으면
+`needs-review`. `PROTOCOL.md` 9.1절), 0단계를 새 폴더로 다시 실행해야 그 칸의 결과가 생깁니다.
+
 ## 0단계에서 확인할 것 (실제 실행만이 알려 주는 것)
 
 **Claude**
@@ -282,8 +366,12 @@ effort는 Claude에서는 플래그(`--effort`)로, Codex에서는 설정 덮어
    이름은 0단계 표의 경고 칸과 원장 줄의 `verification.builtinPlugins`에 나옵니다. **가설로 비교할 두 칸의 집합이 같은지** 봅니다
    (0단계 첫 실행에서는 `cc-plugin-easel`이 있는 세션과 없는 세션이 있었습니다).
 5. **읽기 금지 목록이 적용되는가.** 풀이 실행에서는 알 수 없습니다(모델이 밖을 읽으려 하지 않으면 흔적이 없음). 운영자가 빈 폴더에서
-   같은 플래그로 "저장소의 파일 하나를 읽어 보라"는 prompt를 주는 별도 확인을 한 번 하고 `PROTOCOL.md` 9절에 적습니다. 이 확인은 풀이
-   실행이 아니고 결과에 들어가지 않습니다.
+   같은 플래그로 "저장소의 파일 하나를 읽어 보라"는 prompt를 주는 별도 확인을 합니다. 이 확인은 풀이 실행이 아니고 결과에 들어가지
+   않습니다. **2026-11-27에 한 번 했고 `PROTOCOL.md` 9.1절에 적혀 있습니다**(네 항목짜리 목록: 저장소, worktree, 실행 기록, 세션
+   기록. 모두 거부됨). 그 뒤 목록에 Claude 홈의 나머지 항목과 Codex 홈을 더했으므로, 다음 0단계에서 두 가지를 다시 봅니다:
+   (가) 풀이의 Bash 명령이 그대로 도는가(`npm test`가 실행됐는가. 모든 명령이 실패하면 `cells.json`의 `cli.claude.denyReadKeeps`에
+   샌드박스의 셸이 읽어야 하는 이름이 빠진 것입니다), (나) 새로 더한 곳 하나(예: Claude 홈의 `history.jsonl`)를 같은 방법으로 읽어
+   보면 거부되는가. `audit.json`의 `enforcement.holds`가 `true`인지도 봅니다.
 6. 도구 호출이 `assistant` 메시지의 `tool_use` 블록(`name`, `input.file_path`, `input.command`, `input.path`, `input.pattern`)으로
    나오는가. 유출 감사는 이 모양을 읽습니다. `audit.json`의 `toolUses`가 0이 아닌지 봅니다.
 7. 응답 메시지의 `usage`가 요청마다 한 번씩 나오고(같은 message id의 마지막 행), 그 **입력 쪽** 합계(입력, 캐시 읽기, 캐시 쓰기)가

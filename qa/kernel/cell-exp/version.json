@@ -2,6 +2,6 @@
   "schema": 1,
   "note": "benchmarkVersion names WHAT is measured. It changes (and benchmarkFingerprint with it) when the tasks, the prompt, the checker, the candidate records the checker reads, the project template, the compaction condition, the time limit, the isolation of a run (cells.json `cli`) or the thresholds of the reading rules change. Results of different benchmark versions are never put into one table. harnessVersion names the tools; it changes when they change without changing what is measured. Models, prices and hypotheses are not part of either.",
   "benchmarkVersion": "ts2dev-cell-1",
-  "harnessVersion": "1.2.0",
-  "benchmarkFingerprint": "282a01dee31a8934241ed0706c38a494c6bf405d01170b979275c6208267111b"
+  "harnessVersion": "1.4.0",
+  "benchmarkFingerprint": "04c63cbd02f00a5ad3a999d1c75db8689780f4db1de37e52e32cad7713405e86"
 }

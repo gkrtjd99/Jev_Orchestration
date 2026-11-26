@@ -662,7 +662,7 @@ test('audit: what the command text does not say is never clean: variables, subst
   assert.deepEqual(kinds('cat notes.txt', after.cwd), ['unclassified:dynamic path'], 'a later command in a directory that is not known');
   // variables and substitutions anywhere, not only next to a slash
   for (const command of ['cat $F', 'cat ${F}', 'cat "${F:-x}"', 'cat ${HOME%/*}/x', 'ls $(dirname $PWD)', "cat $'\\x2fh\\x2frepo'", 'cat `echo a`', '[[ $x =~ foo ]]']) has(command, 'unclassified:dynamic path');
-  assert.deepEqual(kinds('ls $PWD/src; ls ${PWD}/..; ls $TMPDIR/x; ls ${HOME}/.npm'), ['ok:project', 'contaminated:work root', 'ok:system'], 'HOME, PWD and TMPDIR used plainly are known');
+  assert.deepEqual(kinds('ls $PWD/src; ls ${PWD}/..; ls $TMPDIR/x; ls ${HOME}/.npm'), ['ok:project', 'contaminated:work root', 'unclassified:outside path', 'ok:system'], 'HOME, PWD and TMPDIR used plainly are known (a name in the temp folder is not the run\'s own unless it made it)');
   // quotes, backslashes and braces do not hide a path
   has('cat /h/re""po/qa/ts/checkers/check.mjs', 'contaminated:checker');
   has("cat /h/'repo'/docs/x.md", 'contaminated:repository');
@@ -832,6 +832,7 @@ else {
   if (mode === 'leak') use('t3', 'Read', { file_path: ${JSON.stringify(CHECKER_FILE)} });
   if (mode === 'peek') use('t3', 'Bash', { command: 'ls -la .. && find ../.. -name "*.json"' });
   if (mode === 'odd') use('t3', 'Bash', { command: 'cat "$SOMEWHERE/notes.txt"' });
+  if (mode === 'stray') use('t3', 'Bash', { command: 'ls /Volumes/elsewhere' });
   if (mode === 'real-shape') { // what Claude Code 2.1.x writes: a refused write, and a look at the folder that holds the copies
     use('t9', 'Write', { file_path: '/tmp/notes.md', content: 'x' });
     out({ type: 'system', subtype: 'permission_denied', tool_name: 'Write', tool_use_id: 't9', decision_reason_type: 'other', message: 'x' });
@@ -900,9 +901,16 @@ test('run-cell: refuses a work directory inside a git repository, a revealing wo
 test('run-cell: a fake Claude run is verified, scored by the checker on a read-only snapshot after the solver exited, priced, audited and written to the ledger', async () => {
   const work = temp(), bins = temp(), results = temp();
   const env = { PATH: process.env.PATH, HOME: bins, JEV_MODE: 'active' };
+  // a Claude home with something in it: a launch whose deny list holds no entry of that home does not show the restriction
+  mkdirSync(join(bins, '.claude', 'file-history'), { recursive: true });
   const run = (cell, mode, more = {}) => runCell({ cell, task: 'h07', work, results, smoke: true, claudeBin: fakeClaude(bins, mode), env, ...more });
   const result = await run('haiku-xhigh', 'ok');
   assert.equal(result.status, 'failed', 'an untouched template does not pass, whatever the solver printed');
+  // the launch record keeps a digest of the deny list (a salt and one hash per entry, no path), and the audit took the list as the one of the launch
+  const launched = JSON.parse(readFileSync(join(attemptDir(work, { smoke: true, cell: 'haiku-xhigh', task: 'h07', rep: 1 }, 1), 'launch.json'), 'utf8'));
+  const tags = JSON.parse(launched.argv[launched.argv.indexOf('--settings') + 1]).sandbox.filesystem.denyRead;
+  assert.deepEqual([launched.denyDigest.sha256.length, launched.denyDigest.sha256.every((hash) => /^[0-9a-f]{64}$/.test(hash)), /^[0-9a-f]{32}$/.test(launched.denyDigest.salt)], [tags.length, true, true]);
+  assert.deepEqual([tags.includes('<cli state>'), tags.includes('<other cli home>'), result.audit.enforcement.holds], [true, true, true]);
   assert.deepEqual([result.verification.model.ok, result.verification.effort.ok, result.audit.verdict, result.solverTreeExited], [true, true, 'clean', true]);
   assert.deepEqual([result.checker.done, result.checker.passed], [false, false]);
   assert.ok(result.checker.failedChecks.length > 0);
@@ -982,18 +990,28 @@ test('run-cell: a fake Claude run is verified, scored by the checker on a read-o
   const leak = await run('sonnet-xhigh', 'leak', { attempt: 2 });
   assert.deepEqual([leak.status, leak.audit.contaminated], ['contaminated', { checker: 1 }]);
   const peek = await run('sonnet-xhigh', 'peek', { attempt: 3 });
-  assert.deepEqual([peek.status, peek.audit.contaminated], ['contaminated', { 'work root': 2 }], 'listing and searching the directories above the copy');
+  assert.deepEqual([peek.status, peek.audit.contaminated], ['contaminated', { 'work root': 1 }], 'the folder right above the copy holds the copy only; searching the folder of the copies is contamination');
+  // a path the text does not give: the launch carried the deny list and the session ran in the sandbox, so the
+  // finding is narrowed (no guarded root was read) - and still a finding: a person rules out the other places
   const odd = await run('sonnet-xhigh', 'odd', { attempt: 4 });
-  assert.deepEqual([odd.status, odd.audit.unclassified], ['needs-review', { 'dynamic path': 1 }]);
+  assert.deepEqual([odd.audit.enforcement.holds, odd.audit.enforcement.missing], [true, []]);
+  assert.deepEqual([odd.status, odd.audit.verdict, odd.audit.basis, odd.audit.unclassified, odd.audit.narrowed], ['needs-review', 'needs-review', 'enforced-read-restriction', { 'dynamic path': 1 }, { 'dynamic path': 1 }]);
+  // a temp folder that runs share is not a guarded root: nothing enforces that, a person looks
+  const stray = await run('sonnet-xhigh', 'stray', { attempt: 5 });
+  assert.deepEqual([stray.status, stray.audit.basis, stray.audit.unclassified], ['needs-review', 'pattern', { 'outside path': 1 }]);
   assert.equal(JSON.stringify([leak.audit, peek.audit]).includes(TASKSET), false);
 
   // the ledger: one line per attempt, everything a table needs, nothing of this machine
   const text = readFileSync(join(results, LEDGER_FILE), 'utf8');
   const lines = ledgerOf(results);
   const first = lines[0];
-  assert.equal(lines.length, 20);
+  assert.equal(lines.length, 21);
   assert.deepEqual(lines.map((line) => line.status), ['failed', 'passed', 'misconfigured', 'failed', 'infrastructure-failure', 'timeout', 'failed', 'failed', 'failed', 'timeout', 'passed', 'infrastructure-failure',
-    'failed', 'failed', 'failed', 'failed', 'contaminated', 'contaminated', 'contaminated', 'needs-review']);
+    'failed', 'failed', 'failed', 'failed', 'contaminated', 'contaminated', 'contaminated', 'needs-review', 'needs-review']);
+  // what the verdict of the audit rests on is in the line: the reading alone, or the enforced read restriction
+  assert.deepEqual(lines.slice(-2).map((line) => [line.audit.verdict, line.audit.basis, line.audit.enforced, line.audit.unclassified, line.audit.narrowedByEnforcement, line.audit.deniedAttempts]),
+    [['needs-review', 'enforced-read-restriction', true, { 'dynamic path': 1 }, { 'dynamic path': 1 }, 0], ['needs-review', 'pattern', true, { 'outside path': 1 }, {}, 0]]);
+  assert.deepEqual([first.audit.basis, first.audit.enforced], ['pattern', true], 'nothing was set aside: the verdict rests on the reading');
   assert.deepEqual(lines.filter((line) => line.statusDetail === 'cli-error').map((line) => [line.cell, line.pass]), [['haiku-high', true]]);
   assert.deepEqual([first.timeoutMinutes, lines[5].timeoutMinutes], [45, 0.02], 'the time limit a run had is in its line');
   assert.deepEqual(first.taskSet, { tasks: 10, sizes: Object.fromEntries(Object.entries(cells.sizes).map(([name, ids]) => [name, ids.length])) });
@@ -1048,7 +1066,7 @@ test('run-cell: a counted run is run once: the time limit is the one of cells.js
   const third = await run('opus-high', 'ok', { attempt: 3, rerunUncounted: true });
   assert.deepEqual([third.status, third.rerunOfUncounted], ['failed', true]);
   // needs-review waits for a person: never repeated
-  assert.equal((await run('fable-high', 'odd')).status, 'needs-review');
+  assert.equal((await run('fable-high', 'stray')).status, 'needs-review');
   await assert.rejects(run('fable-high', 'ok', { attempt: 2, rerunUncounted: true }), /already has an attempt with status needs-review/);
 
   const lines = ledgerOf(results);
@@ -1218,7 +1236,7 @@ test('dry run: prints the planned runs with exact command lines, starts nothing,
   assert.match(settled[0], /: skip \(/);
   assert.match(settled[1], / attempt1: claude -p /);
   assert.match(lines[0], /^\[claude\] haiku-xhigh h07 rep1 attempt1: claude -p '<prompt sha256:[0-9a-f]{64}>' --output-format stream-json --verbose --model claude-haiku-5-5 --effort xhigh --autocompact 250000 --restricted --safe-mode /);
-  assert.match(lines[0], /"denyRead":\["<repository>","<run records>","<session records>","<session records>"\]/);
+  assert.match(lines[0], /"denyRead":\["<repository>","<run records>","<session records>","<session records>","<other cli home>"\]/, 'an empty Claude home: no entry of CLI state, and the Codex home as the home of the other CLI');
   assert.match(lines[4], /^\[codex\] luna-max h07 rep1 attempt1: codex exec --json -m gpt-6-luna -c 'model_reasoning_effort="max"' -c model_auto_compact_token_limit=250000 .* -C '<project>' '<prompt sha256:[0-9a-f]{64}>'$/);
   assert.equal(lines.some((line) => /dangerous|bypass/i.test(line)), false);
   assert.equal(lines.some((line) => line.includes(work) || line.includes(homedir()) || line.includes(here)), false, 'no local path in a printed command line');
@@ -1433,11 +1451,49 @@ test('report: built from the ledger only: per-cell numbers, split by size, mecha
   assert.equal(readFileSync(join(dir, 'tables.md'), 'utf8'), markdown, 'the Markdown file is regenerated from the ledger, byte for byte');
 
   // a person's decision about a needs-review run is a ledger line of its own
-  const review = (decision) => spawnSync(process.execPath, [join(here, 'audit.mjs'), '--review', '--results', dir, '--run', ledgerRun('haiku-high', 'h11').runId, '--decision', decision, '--note', 'read the stream: a note file of the project'], { encoding: 'utf8' });
-  assert.equal(review('cleared').status, 0);
-  assert.equal(review('contaminated').status, 1, 'one review per run');
+  const review = (decision, ...more) => spawnSync(process.execPath, [join(here, 'audit.mjs'), '--review', '--results', dir, '--run', ledgerRun('haiku-high', 'h11').runId, '--decision', decision, '--note', 'read the stream: a note file of the project', ...more], { encoding: 'utf8' });
+  const openly = review('cleared');
+  assert.equal(openly.status, 1, 'a decision by run id is not blind and is recorded only when it is asked for as such');
+  assert.match(openly.stderr, /not blind/);
+  assert.equal(review('cleared', '--not-blind').status, 0);
+  assert.equal(review('contaminated', '--not-blind').status, 1, 'one review per run');
   const reviewed = collect(ledgerOf(dir)).find((r) => r.cell === 'haiku-high' && r.task === 'h11');
   assert.deepEqual([reviewed.final.status, reviewed.final.reviewed], ['passed', 'cleared']);
+  assert.equal(reviewed.final.reviewBlind, false, 'a decision recorded by run id was made with the verdict in sight');
+  // what an audit verdict rests on reaches the report: the runs that rest on the enforced read restriction, and the refused attempts
+  const onEnforcement = { verdict: 'clean', basis: 'enforced-read-restriction', toolUses: 4, contaminated: {}, unclassified: {}, enforced: true, narrowedByEnforcement: { 'inline code': 3, 'dynamic path': 1 }, deniedAttempts: 0 };
+  const basisLines = [ledgerRun('sonnet-xhigh', 'h07', { audit: onEnforcement }), ledgerRun('sonnet-xhigh', 'h09'), ledgerRun('sonnet-xhigh', 'h07', { smoke: true, audit: { ...onEnforcement, deniedAttempts: 2 } }),
+    ledgerRun('haiku-xhigh', 'h07', { status: 'needs-review' }), { schema: 1, kind: 'review', runId: ledgerRun('haiku-xhigh', 'h07').runId, decision: 'cleared', note: 'x', verdictVisibleToReviewer: false, blindPacket: 'pk-0123456789ab' }];
+  const basisSection = buildReport(basisLines, cells).versions[0];
+  assert.deepEqual(basisSection.auditOnEnforcement, [{ cell: 'sonnet-xhigh', task: 'h07', rep: 1, status: 'passed', narrowed: { 'inline code': 3, 'dynamic path': 1 }, deniedAttempts: 0 }]);
+  assert.deepEqual(basisSection.reviewed.map((r) => [r.cell, r.decision, r.blind]), [['haiku-xhigh', 'cleared', true]]);
+  const basisText = formatReport(buildReport(basisLines, cells));
+  assert.match(basisText, /Counted runs whose review was narrowed by the enforced read restriction/);
+  assert.match(basisText, /clean; enforced read restriction \(guarded roots ruled out for: inline code 3, dynamic path 1\); denied attempts 2/);
+
+  // A decision about a stage 0 run changes the status the report shows, so the report shows the decision too, and
+  // whether it was made blind. One cleared from a packet, one cleared with the outcome in view.
+  const smokeLines = [ledgerRun('haiku-xhigh', 'h07', { smoke: true, status: 'needs-review' }), ledgerRun('sonnet-xhigh', 'h07', { smoke: true, status: 'needs-review' }), ledgerRun('opus-high', 'h07', { smoke: true }),
+    { schema: 1, kind: 'review', runId: ledgerRun('haiku-xhigh', 'h07', { smoke: true }).runId, decision: 'cleared', note: 'x', verdictVisibleToReviewer: false, blindPacket: 'pk-0123456789ab' },
+    { schema: 1, kind: 'review', runId: ledgerRun('sonnet-xhigh', 'h07', { smoke: true }).runId, decision: 'cleared', note: 'x', verdictVisibleToReviewer: true }];
+  const smokeSection = buildReport(smokeLines, cells).versions[0];
+  assert.deepEqual(smokeSection.smoke.map((row) => [row.cell, row.status, row.reviewed, row.reviewBlind]), [['haiku-xhigh', 'passed', 'cleared', true], ['sonnet-xhigh', 'passed', 'cleared', false], ['opus-high', 'passed', null, null]]);
+  assert.deepEqual(smokeSection.reviewed.map((row) => [row.cell, row.smoke, row.decision, row.blind]), [['haiku-xhigh', true, 'cleared', true], ['sonnet-xhigh', true, 'cleared', false]], 'stage 0 runs are in the table of reviewed runs');
+  const smokeText = formatReport(buildReport(smokeLines, cells));
+  assert.match(smokeText, /haiku-xhigh\s+h07\s+passed\s+cleared \(blind\)/);
+  assert.match(smokeText, /sonnet-xhigh\s+h07\s+passed\s+cleared \(NOT blind\)/);
+  assert.match(smokeText, /opus-high\s+h07\s+passed\s+-\s/);
+  assert.match(smokeText, /Runs a person reviewed[\s\S]*sonnet-xhigh\s+h07\s+1\s+yes\s+cleared\s+passed\s+NO: decided with the outcome in view/);
+  const smokeMd = formatMarkdown(buildReport(smokeLines, cells));
+  assert.match(smokeMd, /\| 칸 \| 과제 \| 상태 \| 검토 \|/);
+  assert.match(smokeMd, /### 검토한 실행[\s\S]*\| 0단계 \|[\s\S]*\| haiku-xhigh \| h07 \| 1 \| yes \| cleared \| passed \| yes \|/);
+  assert.equal(/NOT the fingerprint|기록한 지문이 아닙니다/.test(smokeText + smokeMd), false);
+  // Lines that carry the current version name with a fingerprint version.json does not record were made before what
+  // is measured changed: the report says so instead of showing them as the current version without a word.
+  const stale = smokeLines.map((line) => (line.kind === 'run' ? { ...line, benchmarkFingerprint: 'a'.repeat(64) } : line));
+  assert.equal(buildReport(stale, cells).versions[0].fingerprintIsRecorded, false);
+  assert.match(formatReport(buildReport(stale, cells)), /fingerprint aaaaaaaaaaaa - NOT the fingerprint version\.json records for this version/);
+  assert.match(formatMarkdown(buildReport(stale, cells)), /지문: `aaaaaaaaaaaa` — \*\*`version\.json`이 이 버전 이름에 기록한 지문이 아닙니다\.\*\*/);
   assert.equal(spawnSync(process.execPath, [join(here, 'audit.mjs'), '--review', '--results', dir, '--run', ledgerRun('haiku-high', 'h09').runId, '--decision', 'cleared', '--note', 'x'], { encoding: 'utf8' }).status, 1, 'a contaminated run cannot be cleared');
 
   // Replicate 2 (rule R3). A pair the stage 3 rule selected is not read from replicate 1 alone once replicate 2 has
@@ -1797,7 +1853,7 @@ test('real Claude stream: a tool use the CLI refused did not happen; a refused r
   // a note written outside the copy, refused by the CLI
   const refusedWrite = audit([realUse(model, 't1', 'Write', { file_path: '/h/notes.md', content: 'x' }), denial('t1', 'Write'), toolResult('t1', true)]);
   assert.deepEqual([refusedWrite.verdict, refusedWrite.contaminated, refusedWrite.unclassified], ['clean', {}, {}]);
-  assert.deepEqual(refusedWrite.denied, { uses: 1, categories: { 'outside path': 1 } });
+  assert.deepEqual(refusedWrite.denied, { uses: 1, sandboxBlocked: 0, categories: { 'outside path': 1 } });
   assert.deepEqual(refusedWrite.findings.map((f) => f.verdict), ['denied'], 'the attempt stays on record');
   assert.deepEqual(deniedToolUses([realUse(model, 't1', 'Write', {}), denial('t1', 'Write'), toolResult('t1', true)]), new Set(['t1']));
   // the same write, performed
@@ -1925,9 +1981,11 @@ test('audit: text the shell leaves alone is data only for a command known to tak
 test('audit: a temp folder that runs share is not this run\'s own: listings, globs, another spelling, a folder above it', () => {
   const ctx = realCtx();
   const audit = (...commands) => { const r = auditRun({ cli: 'claude', rows: commands.map((command, i) => realUse('claude-haiku-5-5', `t${i}`, 'Bash', { command })), ctx, allowedTools: cells.cli.claude.tools }); return [r.verdict, r.unclassified]; };
-  assert.deepEqual(audit('cat /tmp/x.txt && ls /tmp/claude-501/-w-ws-abc-harborline/s/tasks'), ['clean', {}], 'a scratch file, and the folder of the session of this copy');
+  assert.deepEqual(audit('ls /tmp/claude-501/-w-ws-abc-harborline/s/tasks'), ['clean', {}], 'the folder of the session of this copy');
+  // any other name in a temp folder may be what another run left there: every run and session of the machine can write to it
+  for (const command of ['cat /tmp/x.txt', 'cat /private/tmp/other/file', 'head /private/var/tmp/out.log']) assert.deepEqual(audit(command), ['needs-review', { 'outside path': 1 }], command);
   for (const command of ['ls /tmp/claude-501', 'ls /tmp/claude-*/', 'cat /tmp/claude-*/-Users-*/*/tasks/*.output', 'ls /tmp', 'find /tmp -name "*.output"', 'grep -rl harborline /tmp /private/var/folders', 'ls "$TMPDIR"',
-    'cat $TMPDIR/routes-orig/travel.mjs', 'mkdir -p "$TMPDIR/routes-orig" && cp -R src/routes "$TMPDIR/routes-orig/"', 'ls /tmp/claude-501/-h-other-session/x', 'ls /private/tmp/claude-502/x']) {
+    'cat $TMPDIR/routes-orig/travel.mjs', 'cp -R src/routes "$TMPDIR/routes-orig/"', 'ls /tmp/claude-501/-h-other-session/x', 'ls /private/tmp/claude-502/x']) {
     const [verdict, kinds] = audit(command);
     assert.deepEqual([verdict, Object.keys(kinds)], ['needs-review', ['outside path']], command);
   }
@@ -1938,7 +1996,7 @@ test('audit: a temp folder that runs share is not this run\'s own: listings, glo
   // a folder above a guarded place is not a system folder, wherever it is
   const below = auditContext({ project: '/tmp/ws/abc/harborline', work: '/tmp/wk', copies: '/tmp/ws', repos: ['/h/repo'], home: '/h', tmp: '/var/folders/x/T', rootEntries: new Set(['tmp', 'var', 'h', 'private']) });
   const of = (path, c = below) => { const got = classifyPath(path, c); return `${got.verdict}:${got.category}`; };
-  assert.equal(of('/var/folders/x/T/out.txt'), 'ok:system');
+  assert.equal(of('/var/folders/x/T/out.txt'), 'unclassified:outside path', 'a name in the temp folder is the run\'s own only when the run made it (ownScratch)');
   assert.equal(of('/var/folders/x/T'), 'unclassified:outside path', 'the temp folder itself: a listing shows what every run left');
   assert.equal(of('/var/folders/x'), 'unclassified:outside path');
   assert.equal(of('/var/folders'), 'unclassified:outside path');

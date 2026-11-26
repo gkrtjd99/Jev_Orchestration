@@ -33,13 +33,13 @@
 // The runner itself makes no network call and reads no key or auth file.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { sep } from 'node:path';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HARNESS_VERSION, LEDGER_FILE, UNSAFE_ARGUMENT, appendLedger, attemptDir, benchmarkFingerprint, buildPrompt, cellInfo, childEnv, cliProblem, copiesRoot, copyTemplate, enclosingGitRepo, here, isInside, loadCells, loadTaskSet,
   parseArgs, parseJsonl, readAttempts, readJson, readLedger, recordsRoot, repositoryRoots, revealingPathPart, round6, scrub, sha256, treeHash } from './lib.mjs';
-import { auditContext, auditRun, auditSymlinks } from './audit.mjs';
+import { SETTINGS_KEYS, auditContext, auditRun, auditSymlinks, denyDigest, onlyKnownKeys } from './audit.mjs';
 import { priceClaudeRequests, readClaudeStream, resultModelUsage } from './claude-usage.mjs';
 import { FOREIGN_ITEMS, codexUsage, priceCodexUnits, readCodexRollout, readCodexStream, readStderrEvidence } from './codex-usage.mjs';
 
@@ -50,8 +50,8 @@ const PROMPT = Symbol('prompt'), PROJECT = Symbol('project');
 /**
  * The command line of one run. Returns { bin, argv, recorded }: `argv` is what is executed, `recorded` is the same
  * list with the prompt replaced by its hash and every local path by a placeholder (that form goes into files).
- * `deny` is [{ category, path }]: what the solver must not read (the repository with the task set and the checker,
- * a private task set, the records of the runs, the session records of the CLIs).
+ * `deny` is [{ category, path, file? }]: what the solver must not read (denyList: the repository with the task set
+ * and the checker, a private task set, the records of the runs, the session records and the other state of the CLIs).
  *   claude  --restricted confines the file tools to the project copy; the Bash sandbox and the permission rules get
  *           the deny list through --settings.
  *   codex   `exec` has no option that limits reads (workspace-write limits writes). `cli.codex.extraConfig` is a
@@ -68,7 +68,7 @@ export function buildLaunch({ cells, cell, prompt, projectDir, deny = [], codexE
     const settings = (pathOf) => {
       const out = {};
       if (c.bash === 'sandbox') out.sandbox = { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, ...(c.denyRead && deny.length ? { filesystem: { denyRead: deny.map(pathOf) } } : {}) };
-      if (c.denyRead && deny.length) out.permissions = { deny: deny.map((entry) => `Read(/${pathOf(entry)}/**)`) };
+      if (c.denyRead && deny.length) out.permissions = { deny: deny.map((entry) => `Read(/${pathOf(entry)}${entry.file ? '' : '/**'})`) };
       return JSON.stringify(out);
     };
     const preApproved = c.tools.filter((tool) => tool !== 'Bash' || c.bash === 'allow');
@@ -93,6 +93,75 @@ export function buildLaunch({ cells, cell, prompt, projectDir, deny = [], codexE
   return { bin: cell.cli, argv, recorded };
 }
 
+/**
+ * What a solver must not read, as [{ category, path, file? }]. For a Claude run this list is ENFORCED: it is the
+ * `sandbox.filesystem.denyRead` of the launch (the operating system refuses the read to every process of the Bash
+ * tool) and the `Read(...)` deny rules of the file tools. The audit treats exactly these paths as guarded roots.
+ *   repository       every checkout the task set and the checker can be read from (lib.mjs repositoryRoots: the
+ *                    checkout of this folder, the main checkout of a linked worktree, every other linked worktree)
+ *   private tasks    the folder of a private task set
+ *   run records      the work folder (when the copies are inside it: its records folder only, so that the copy
+ *                    itself stays readable) and the results folder when it is outside all of the above
+ *   session records  the transcripts of the Claude CLI (`projects`) and the sessions of the Codex CLI, in every
+ *                    home of `otherHomes` too
+ *   cli state        everything else of the Claude home of the run except the names of `keep` (cells.json
+ *                    `cli.claude.denyReadKeeps`: what the sandboxed shell itself reads): file history, prompt history,
+ *                    pasted text, logs; and every entry of the home folder whose name starts with `.claude` (the
+ *                    settings file and the copies the CLI keeps of it)
+ *   other cli home   for a Claude run, of which it needs nothing: the whole of every other home of a CLI
+ *                    (`otherHomes`: the Codex home of the runner's own environment - where the Codex runs of the
+ *                    experiment keep their sessions -, the default Codex home, the default Claude home when the run
+ *                    uses another one) and the folder of the desktop app
+ * Every path is listed as written and as what it really is (a symbolic link resolved): a rule on one spelling of a
+ * linked folder does not hold for the other.
+ * NOT in the list: the folder of the project copies. A deny rule on it would deny the copy the solver works in,
+ * and a rule that re-allows one folder inside a denied one has not been confirmed for this CLI. The copies of
+ * other runs are kept apart by the unlistable folder (mode 0300) and their random names only (PROTOCOL.md 4.2).
+ * Not in it either: the temp folders, the rest of the home folder, and an entry a CLI creates in its home after the
+ * list was made. This is why the list narrows a review and never replaces one (audit.mjs NARROWED_BY_ENFORCEMENT).
+ * Names of the Claude home and of the home folder are listed, no file is opened.
+ *   otherHomes   [{ path, sessions: 'projects' | 'sessions' }]
+ */
+export function denyList({ cli, repos = [], privateTasks = null, work, copies = null, results = null, home = null, claudeHome = null, codexHome = null, otherHomes = [], keep = [] }) {
+  const out = [];
+  const real = (path) => { try { return realpathSync(path); } catch { return path; } };
+  const add = (category, path, file = false) => { for (const p of new Set(path ? [path, real(path)] : [])) if (!out.some((entry) => entry.path === p || (!entry.file && isInside(p, entry.path)))) out.push(file ? { category, path: p, file: true } : { category, path: p }); };
+  const names = (dir) => { try { return readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)); } catch { return []; } };
+  const isDir = (dir, entry) => { try { return statSync(join(dir, entry.name)).isDirectory(); } catch { return entry.isDirectory(); } };
+  for (const path of repos) add('repository', path);
+  add('private tasks', privateTasks);
+  add('run records', copies && isInside(copies, work) ? recordsRoot(work) : resolve(work));
+  add('run records', results);
+  add('session records', claudeHome && join(claudeHome, 'projects'));
+  if (cli !== 'claude') add('session records', codexHome && join(codexHome, 'sessions'));
+  if (claudeHome) for (const entry of names(claudeHome)) if (entry.name !== 'projects' && !keep.includes(entry.name)) add('cli state', join(claudeHome, entry.name), !isDir(claudeHome, entry));
+  // the settings file of the CLI and what it leaves next to it (`.claude.json`, `.claude.json.backup...`)
+  const homes = [claudeHome, codexHome, ...otherHomes.map((other) => other.path)].filter(Boolean).flatMap((path) => [path, real(path)]);
+  if (home) for (const entry of names(home)) if (/^\.claude/.test(entry.name) && !homes.includes(join(home, entry.name)) && !homes.includes(real(join(home, entry.name)))) add('cli state', join(home, entry.name), !isDir(home, entry));
+  const others = [...(cli === 'claude' && codexHome ? [{ path: codexHome, sessions: 'sessions' }] : []), ...otherHomes];
+  for (const other of others) {
+    add('session records', join(other.path, other.sessions));
+    if (cli !== 'claude') continue;
+    // a home that holds the Claude home of the run cannot be denied whole: every entry of it but the one that leads there
+    if (claudeHome && [other.path, real(other.path)].some((path) => isInside(claudeHome, path) || isInside(real(claudeHome), path))) { for (const entry of names(other.path)) if (!isInside(claudeHome, join(other.path, entry.name)) && !isInside(real(claudeHome), real(join(other.path, entry.name)))) add('other cli home', join(other.path, entry.name), !isDir(other.path, entry)); }
+    else add('other cli home', other.path);
+  }
+  if (cli === 'claude' && home && existsSync(join(home, 'Library', 'Application Support', 'Claude'))) add('other cli home', join(home, 'Library', 'Application Support', 'Claude'));
+  return out;
+}
+
+/**
+ * Every home a CLI of this experiment may keep sessions in, as [{ path, sessions }]: the Claude and the Codex home
+ * the RUNNER's environment names (CLAUDE_CONFIG_DIR, CODEX_HOME) and the two default ones, always all four. `base`
+ * is the environment the runner was started with, not the one a child gets: childEnv drops CODEX_HOME for a Claude
+ * child, and the Codex runs of the same experiment keep the other vendor's solutions to the same tasks there.
+ */
+export function experimentHomes(base, home) {
+  const all = [{ path: base?.CLAUDE_CONFIG_DIR, sessions: 'projects' }, { path: home && join(home, '.claude'), sessions: 'projects' }, { path: base?.CODEX_HOME, sessions: 'sessions' }, { path: home && join(home, '.codex'), sessions: 'sessions' }]
+    .filter((entry) => typeof entry.path === 'string' && entry.path).map((entry) => ({ ...entry, path: resolve(entry.path) }));
+  return all.filter((entry, i) => all.findIndex((other) => other.path === entry.path) === i);
+}
+
 /** The first executable file called `name` on PATH, or null. A shell alias is not a file and is never found. */
 export function findOnPath(name, pathValue = process.env.PATH ?? '') {
   for (const dir of pathValue.split(delimiter)) {
@@ -109,9 +178,7 @@ const sameModel = (requested, observed, cli) => observed === requested || (cli =
 
 /** Names of environment variables and words in a settings text that could set an effort or a model behind the command line. */
 const OVERRIDE_NAME = /EFFORT|THINKING|ANTHROPIC_MODEL|ANTHROPIC_DEFAULT_|SUBAGENT_MODEL/i;
-/** The keys of the --settings text buildLaunch writes. A recorded text with any other key is not the runner's. */
-const SETTINGS_KEYS = { sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: true, filesystem: { denyRead: true } }, permissions: { deny: true } };
-const onlyKnownKeys = (value, shape) => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every((key) => Object.hasOwn(shape, key) && (shape[key] === true || onlyKnownKeys(value[key], shape[key])));
+// The keys of the --settings text buildLaunch writes are SETTINGS_KEYS (audit.mjs): a recorded text with any other key is not the runner's.
 const settingsAreTheRunners = (text) => { try { return onlyKnownKeys(JSON.parse(String(text)), SETTINGS_KEYS); } catch { return false; } };
 
 /**
@@ -455,8 +522,12 @@ const projectNameOf = (template) => {
  *   ctx, links       the audit context and the symbolic links of the snapshot (auditContext, auditSymlinks)
  *   checker          the checker's verdict or null      price         the model's entry of prices.json
  *   codexHome        the Codex home of the run (for the one skills folder that is the CLI's own)
+ *   deny             the deny list of the launch (denyList), or null: what the audit takes as OS-enforced for a
+ *                    Claude run whose own records show the restriction was in force (audit.mjs enforcementOf)
+ *   denyDigest       what launch.json keeps of that list (audit.mjs denyDigest): without it, or with another list,
+ *                    the restriction is not taken as shown
  */
-export function assessRun({ cells, cell, rows, badLines = 0, stderrText = '', rolloutRows = null, launch, ran, ctx, links = [], checker, price, codexHome = null, homeCustomisation = [] }) {
+export function assessRun({ cells, cell, rows, badLines = 0, stderrText = '', rolloutRows = null, launch, ran, ctx, links = [], checker, price, codexHome = null, homeCustomisation = [], deny = null, denyDigest: digest = null }) {
   let usage, cost, compactions, maxRequestInputTokens, verification, failed, failureTexts, modelRequests, extra, requestSizes = null;
   const noCost = (base, note) => ({ usd: null, lowerUsd: null, upperUsd: null, overTier: base.overTier ?? null, notes: [...base.notes, note] });
   if (cell.cli === 'claude') {
@@ -537,7 +608,8 @@ export function assessRun({ cells, cell, rows, badLines = 0, stderrText = '', ro
   }
 
   // the answer-leak audit of what the solver's tools touched
-  const audit = auditRun({ cli: cell.cli, rows, rolloutRows: rolloutRows ?? [], allowedTools: cells.cli.claude.tools, ctx, links, cwdRecorded: cell.cli !== 'codex' || rolloutRows !== null });
+  const audit = auditRun({ cli: cell.cli, rows, rolloutRows: rolloutRows ?? [], allowedTools: cells.cli.claude.tools, ctx, links, cwdRecorded: cell.cli !== 'codex' || rolloutRows !== null,
+    enforcement: deny ? { argv: launch?.argv ?? [], deny, digest } : null });
   if (badLines > 0 && audit.verdict === 'clean') { audit.verdict = 'needs-review'; audit.unclassified['unreadable stream lines'] = badLines; }
   const decided = decideStatus({ verification, failed, timedOut: ran.timedOut, failureTexts, stderrTail: stderrText.slice(-2000), modelRequests, audit, checker, treeExited: ran.treeExited });
   return { usage, cost, compactions, maxRequestInputTokens, verification, extra, requestSizes, audit, ...decided };
@@ -570,7 +642,11 @@ export function ledgerLine(result) {
       // what a Claude session was started with beyond the command line, by name: runs of one comparison can be told apart
       builtinPlugins: Array.isArray(result.builtinPlugins) ? [...result.builtinPlugins].sort() : null, otherModels: Array.isArray(result.otherModelsInResult) ? result.otherModelsInResult.map((id) => String(id).slice(0, 80)) : null, observedModels: result.verification.model.observed.map((v) => String(v).slice(0, 80)),
       observedEfforts: result.verification.effort.observed.map((v) => String(v).slice(0, 40)), problems: result.verification.problems, warnings: result.verification.warnings },
-    audit: { verdict: result.audit.verdict, toolUses: result.audit.toolUses, contaminated: result.audit.contaminated, unclassified: result.audit.unclassified, deniedUses: result.audit.denied?.uses ?? null },
+    // `basis`: 'pattern' (the reading of the tool calls alone) or 'enforced-read-restriction' (the records show the OS
+    // refused reads of the guarded roots: findings the reading cannot follow are narrowed to the places the deny list
+    // does not hold - they stay in `unclassified` and are counted in `narrowedByEnforcement` as well).
+    audit: { verdict: result.audit.verdict, basis: result.audit.basis ?? 'pattern', toolUses: result.audit.toolUses, contaminated: result.audit.contaminated, unclassified: result.audit.unclassified, deniedUses: result.audit.denied?.uses ?? null,
+      enforced: result.audit.enforcement?.holds ?? null, narrowedByEnforcement: result.audit.narrowed ?? null, deniedAttempts: result.audit.enforcement?.deniedAttempts ?? null, ownScratchPaths: result.audit.ownScratch ?? null },
     solverProcesses: result.solverProcesses ?? null, privateTaskSet: result.privateTaskSet,
   };
 }
@@ -612,8 +688,16 @@ export async function runCell(options) {
   if (revealing) throw new Error(`the work directory would put the project copy at a path that tells what it is for (it contains "${taskset.private && taskset.taskIds.includes(revealing) ? 'a task id' : revealing}"): choose a neutral path`);
   const home = env.HOME ?? null;
   const claudeHome = env.CLAUDE_CONFIG_DIR ?? (home ? join(home, '.claude') : null), codexHome = env.CODEX_HOME ?? (home ? join(home, '.codex') : null);
-  const deny = [...repos.map((path) => ({ category: 'repository', path })), ...(taskset.private ? [{ category: 'private tasks', path: taskset.root }] : []),
-    { category: 'run records', path: recordsRoot(work) }, ...[claudeHome && join(claudeHome, 'projects'), codexHome && join(codexHome, 'sessions')].filter(Boolean).map((path) => ({ category: 'session records', path }))];
+  // Every home a CLI of this experiment keeps sessions in, whatever the child of THIS run is given: the environment
+  // of a Claude child has no CODEX_HOME, but the Codex runs of the same experiment wrote their sessions there.
+  const allHomes = experimentHomes(options.env ?? process.env, home);
+  const ownHome = cell.cli === 'claude' ? claudeHome : codexHome;
+  const otherHomes = allHomes.filter((entry) => (!ownHome || real(entry.path) !== real(resolve(ownHome))) && (cell.cli !== 'claude' || !codexHome || real(entry.path) !== real(resolve(codexHome))));
+  const deny = denyList({ cli: cell.cli, repos, privateTasks: taskset.private ? taskset.root : null, work, copies, results: options.results ? real(resolve(options.results)) : null, home, claudeHome, codexHome, otherHomes,
+    keep: cells.cli.claude.denyReadKeeps ?? [] });
+  const digest = denyDigest(deny);
+  // A deny rule on the copy or on a folder above it would stop the solver from reading its own project.
+  if (deny.some((entry) => isInside(projectDir, entry.path))) throw new Error('the project copy would be inside a folder the solver must not read (the repository, the work folder, the results folder or a CLI home): choose another --copies');
   const dir = attemptDir(work, { smoke, cell: cell.id, task: taskset.label(task), rep }, attempt);
   // The time limit is part of the benchmark: only a smoke run (never counted) may use another one.
   const timeoutMinutes = options.timeoutMinutes === undefined || options.timeoutMinutes === null ? cells.run.timeoutMinutes : Number(options.timeoutMinutes);
@@ -626,7 +710,9 @@ export async function runCell(options) {
   const built = buildLaunch({ cells, cell, prompt, projectDir, deny, codexEphemeral: options.codexEphemeral === true });
   const binFile = options[`${cell.cli}Bin`] ? resolve(options[`${cell.cli}Bin`]) : findOnPath(cell.cli);
   const launchRecord = { benchmarkVersion: taskset.benchmarkVersion, benchmarkFingerprint: fingerprint, harnessVersion: HARNESS_VERSION, cell: cell.id, model: cell.modelId, cli: cell.cli, effort: cell.effort,
-    task: taskset.label(task), rep, attempt, smoke, bin: binFile ? basename(binFile) : null, argv: built.recorded, promptSha256: sha256(prompt), timeoutMinutes, autoCompactTokens: cells.run.autoCompactTokens, envNames };
+    task: taskset.label(task), rep, attempt, smoke, bin: binFile ? basename(binFile) : null, argv: built.recorded, promptSha256: sha256(prompt), timeoutMinutes, autoCompactTokens: cells.run.autoCompactTokens, envNames,
+    // what the launch carried as its deny list, without a path: a salt and one hash per entry (audit.mjs denyDigest)
+    denyDigest: digest };
   if (options.dryRun) return { dryRun: true, ...launchRecord, notRunnable };
   if (!binFile) throw new Error(`no ${cell.cli} executable on PATH`);
   if (notRunnable.length) throw new Error(notRunnable.join('; '));
@@ -638,7 +724,10 @@ export async function runCell(options) {
   const rerunUncounted = options.rerunUncounted === true;
   const repeatable = rerunUncounted ? ['infrastructure-failure', 'misconfigured', 'contaminated'] : ['infrastructure-failure'];
   const ledgerFile = join(results, LEDGER_FILE);
-  const earlier = (existsSync(ledgerFile) ? readLedger(ledgerFile) : []).filter((line) => line.kind === 'run' && line.benchmarkVersion === taskset.benchmarkVersion && (line.smoke === true) === smoke
+  const ledgerLines = existsSync(ledgerFile) ? readLedger(ledgerFile) : [];
+  // One version name stands for one fingerprint in a ledger: lines made before what is measured changed stay in their own folder.
+  if (ledgerLines.some((line) => line.kind === 'run' && line.benchmarkVersion === taskset.benchmarkVersion && line.benchmarkFingerprint !== fingerprint)) throw new Error('the ledger of --results holds runs of this benchmark version with another fingerprint: what is measured changed since, so these runs go into a results folder of their own');
+  const earlier = ledgerLines.filter((line) => line.kind === 'run' && line.benchmarkVersion === taskset.benchmarkVersion && (line.smoke === true) === smoke
     && line.cell === cell.id && line.task === taskLabel && (line.rep ?? 1) === rep);
   if (earlier.some((line) => (line.attempt ?? 1) === attempt)) throw new Error('the ledger already holds this attempt: an attempt is never run twice');
   if (!smoke) {
@@ -670,7 +759,8 @@ export async function runCell(options) {
   let snapshot = false, links = [];
   const ctx = auditContext({ project: projectDir, work, copies, repos, taskset: taskset.private ? null : taskset.root, checkers: taskset.checkersDir, privateTasks: taskset.private ? taskset.root : null,
     // The Claude CLI gives its sandboxed Bash a TMPDIR of its own (a per-user folder, seen in stage 0), not the one of the runner.
-    home, cliHomes: [claudeHome, codexHome].filter(Boolean), tmp: cell.cli === 'claude' && typeof process.getuid === 'function' ? `/tmp/claude-${process.getuid()}` : env.TMPDIR ?? null });
+    // <copies>/<random>/ holds the copy and nothing else, and the solver cannot write there: reading it shows nothing.
+    ownParent: true, home, cliHomes: [...new Set([claudeHome, codexHome, ...allHomes.map((entry) => entry.path)].filter(Boolean))], tmp: cell.cli === 'claude' && typeof process.getuid === 'function' ? `/tmp/claude-${process.getuid()}` : env.TMPDIR ?? null });
   if (ran.treeExited) {
     cpSync(projectDir, snapshotDir, { recursive: true, verbatimSymlinks: true });
     // Links are kept as they are, never followed: one that points out of the copy is a finding of the audit (step 4).
@@ -705,7 +795,7 @@ export async function runCell(options) {
 
   // 4. what the run left behind is read: usage and cost, model and effort, the answer-leak audit, the status.
   const { usage, cost, compactions, maxRequestInputTokens, verification, extra, requestSizes, audit, status, infraReason, detail } = assessRun({ cells, cell, rows, badLines, stderrText, rolloutRows,
-    launch: { argv: built.recorded, envNames }, ran, ctx, links, checker, price, codexHome, homeCustomisation });
+    launch: { argv: built.recorded, envNames }, ran, ctx, links, checker, price, codexHome, homeCustomisation, deny, denyDigest: digest });
   writeFileSync(join(dir, 'audit.json'), JSON.stringify(audit, null, 2) + '\n');
 
   const tier = price?.tier ?? null;
