@@ -8,7 +8,9 @@
 //   node sandbox-selftest.mjs [--skip-project-tests] [--skip-cli] [--keep]
 //     --skip-project-tests   do not run `npm test` of a copy of the project template inside the sandbox (the
 //                            capability check then runs without it)
-//     --skip-cli             do not run `claude --version` and `codex --version` inside a sandbox built for them
+//     --skip-cli             do not run `claude --version` and `codex --version` inside a sandbox built for them, nor the
+//                            login check of each (`claude auth status`, `codex login status`: PASS or FAIL when the
+//                            operator is logged in, a STATE line when not; only the exit status is read)
 //     --keep                 leave the temp folder in place
 // No model is called and no host is contacted: the only outward attempts are connections the sandbox must refuse
 // (to 192.0.2.1, an address reserved for documentation) and requests the proxy must refuse. The "allowed host" of
@@ -16,14 +18,30 @@
 // It cannot run inside a sandboxed shell (sandboxes do not nest): it says so and exits with status 2.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { here, loadCells, loadTaskSet, parseArgs, repositoryRoots } from './lib.mjs';
-import { CAPABILITY_CHECKS, SANDBOX_EXEC, buildProfile, profileDenies, profileSummary, proxyEnv, resolveTools, runCapability, runSelfTest, sandboxUsable, specProblems, startProxy } from './outer-sandbox.mjs';
+import { CAPABILITY_CHECKS, SANDBOX_EXEC, buildProfile, profileDenies, profileSummary, proxyEnv, resolveTools, runCapability, runLoginCheck, runSelfTest, sandboxUsable, specProblems, startProxy } from './outer-sandbox.mjs';
 import { denyList, findOnPath, outerSpec, selfTestChecks } from './run-cell.mjs';
+
+const namesIn = (dir) => { try { return readdirSync(dir).sort(); } catch { return []; } };
+/**
+ * Moves every entry of `cliHome` that is not in `before` (names) into a new folder `makeDest()` returns, and returns
+ * { names, dest } (dest null when nothing was moved). The commands of this script that start the Codex CLI
+ * (`--version`, the login check) make entries in its home (`tmp`, a shell snapshot); the runner starts a Codex run
+ * only while the home holds nothing but the login and the declared entries, so they are taken out again: moved, not
+ * deleted, and only what was not there before.
+ */
+export function moveNewHomeEntries(cliHome, before, makeDest) {
+  const names = namesIn(cliHome).filter((name) => !before.includes(name));
+  if (names.length === 0) return { names, dest: null };
+  const dest = makeDest();
+  for (const name of names) { const from = join(cliHome, name), to = join(dest, name); try { renameSync(from, to); } catch { cpSync(from, to, { recursive: true, verbatimSymlinks: true }); rmSync(from, { recursive: true, force: true }); } }
+  return { names, dest };
+}
 
 /** Runs every check. `print(line)` gets one line per rule. Resolves to { ran, passed, failed, skipped: why | null }. */
 export async function sandboxSelfTest({ projectTests = true, cli = true, keep = false, print = () => {} } = {}) {
@@ -171,11 +189,28 @@ export async function sandboxSelfTest({ projectTests = true, cli = true, keep = 
       catch (error) { say(false, `a profile can be built for ${name}`, String(error.message)); continue; }
       const cliProfile = join(records, `${name}.sb`);
       writeFileSync(cliProfile, buildProfile(cliSpec));
+      // what the Codex CLI makes in its home while it answers the commands below leaves that home again (kept outside this script's temp folder)
+      const homeBefore = name === 'codex' ? namesIn(ownHome) : null;
+      const tidy = () => {
+        if (!homeBefore) return;
+        try { const moved = moveNewHomeEntries(ownHome, homeBefore, () => mkdtempSync(join(realpathSync(tmpdir()), 'selftest-codex-home-'))); if (moved.dest) print(`STATE the codex commands of this script made ${moved.names.length} entr${moved.names.length === 1 ? 'y' : 'ies'} in the CLI home (${moved.names.join(', ')}): moved out to ${moved.dest}, the home holds what it held before`); }
+        catch (error) { say(false, 'what the codex commands of this script made in the CLI home is moved out again', String(error.message).slice(0, 120)); }
+      };
       const out = spawnSync(SANDBOX_EXEC, ['-f', cliProfile, realpathSync(bin), '--version'], { encoding: 'utf8', env: { ...env, ...(process.env.CLAUDE_CONFIG_DIR && name === 'claude' ? { CLAUDE_CONFIG_DIR: ownHome } : {}), ...(process.env.CODEX_HOME && name === 'codex' ? { CODEX_HOME: ownHome } : {}) }, cwd: project, timeout: 60000 });
       say(out.status === 0 && /\d+\.\d+\.\d+/.test(out.stdout), `${name} --version runs inside a sandbox built for it`, out.status === 0 ? out.stdout.trim().split('\n').at(-1).slice(0, 60) : `exit ${out.status}: ${out.stderr.trim().split('\n').at(-1)?.slice(0, 200) ?? ''}`);
-      // whether the stored login can be read from inside is the CLI's own answer: its exit status only, nothing it prints
-      if (name === 'codex') { const login = spawnSync(SANDBOX_EXEC, ['-f', cliProfile, realpathSync(bin), 'login', 'status'], { encoding: 'utf8', env: { ...env, ...(process.env.CODEX_HOME ? { CODEX_HOME: ownHome } : {}) }, cwd: project, timeout: 60000 }); print(`STATE codex login status inside the sandbox: exit ${login.status}`); }
-    } else print('SKIP  claude --version and codex --version (--skip-cli)');
+      // The login check every run passes before its CLI is started (cells.json `cli.<name>.loginCheck`): the CLI's own
+      // answer, by its exit status only - nothing it prints is read. First outside the sandbox: is the operator logged
+      // in at all? If so the same command inside the profile must say the same (PASS or FAIL); if not, a STATE line.
+      // Both go through the proxy of this script, which lets no real host through.
+      // (with the names of the user the runner passes to a run: the Claude CLI looks its login up by the user's name)
+      const who = Object.fromEntries(['USER', 'LOGNAME', 'SHELL'].filter((key) => process.env[key]).map((key) => [key, process.env[key]]));
+      const words = cells.cli[name].loginCheck, cliEnv = { ...env, ...who, ...(process.env.CLAUDE_CONFIG_DIR && name === 'claude' ? { CLAUDE_CONFIG_DIR: ownHome } : {}), ...(process.env.CODEX_HOME && name === 'codex' ? { CODEX_HOME: ownHome } : {}) };
+      const outside = await runLoginCheck({ wrapper: null, bin: realpathSync(bin), words, env: { ...cliEnv, TMPDIR: realpathSync(tmpdir()) }, cwd: realpathSync(tmpdir()) });
+      if (!outside.loggedIn) { tidy(); print(`STATE ${name} is not logged in on this machine (\`${name} ${words.join(' ')}\` outside the sandbox: ${outside.got}): the login check inside the sandbox was not made`); continue; }
+      const login = await runLoginCheck({ profileFile: cliProfile, bin: realpathSync(bin), words, env: cliEnv, cwd: project });
+      say(login.loggedIn, `${name} reaches its stored login inside a sandbox built for it (\`${name} ${words.join(' ')}\`, as before every run)`, login.got);
+      tidy();
+    } else print('SKIP  claude --version, codex --version and the login check of each (--skip-cli)');
     return { ran: true, passed, failed, skipped: null };
   } finally {
     if (proxy) await proxy.close();

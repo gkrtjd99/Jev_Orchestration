@@ -24,7 +24,7 @@
 | `report.mjs` | 원장만 읽어 칸별 표, 과제 크기별 표, 가설 판정, 3단계 계획을 만듦. `--json`, `--markdown`. 판정 규칙이 들어 있어서 고정 뒤에는 바꾸지 않습니다. 첫머리에 고정 기록의 상태를 적습니다 |
 | `freeze.mjs` | 고정 기록 쓰기(한 번)와 확인(`--check`) |
 | `lib.mjs` | 공통 부분: 버전, 칸 목록, 과제 세트, 경로, 환경 변수, 원장, 가격 계산 |
-| `cell-tools.test.mjs`, `enforcement.test.mjs` | 테스트. 가짜 CLI 스크립트만 쓰고 실제 모델을 부르지 않습니다 |
+| `cell-tools.test.mjs`, `enforcement.test.mjs`, `outer-sandbox.test.mjs`, `code-mode.test.mjs` | 테스트. 가짜 CLI 스크립트만 쓰고 실제 모델을 부르지 않습니다. `code-mode.test.mjs`는 Codex 코드 모드 호출(JavaScript)을 읽는 감사의 테스트이고, 예시는 모두 지어낸 것입니다 |
 
 이 폴더의 도구와 테스트는 네트워크를 쓰지 않고 키나 인증 파일을 읽지 않습니다. 네트워크를 쓰는 것은 `run-cell.mjs`가 시작하는
 `claude`와 `codex` 자신뿐입니다. 과제 세트 2의 held-out 과제 파일(과제 목록과 main prompt)은 이 폴더의 어떤 도구도 열지 않습니다.
@@ -61,8 +61,17 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
    **그리고 바깥 샌드박스 자기 시험.** `node qa/kernel/cell-exp/sandbox-selftest.mjs`
    실행은 모두 macOS 샌드박스(`sandbox-exec`) 하나 안에서 돕니다(아래 "바깥 샌드박스"). 이 스크립트는 그 프로파일의 규칙 하나하나를
    실제 `sandbox-exec`로 시험하고 규칙마다 `PASS`/`FAIL`을 찍습니다. `FAIL`이 하나라도 있으면 종료 코드가 0이 아닙니다. 모델을 부르지
-   않고, 네트워크로는 거절돼야 하는 주소에 연결을 **시도**만 합니다(`claude --version`, `codex --version`, `codex login status`는
-   실행합니다. 빼려면 `--skip-cli`, 템플릿의 `npm test`를 빼려면 `--skip-project-tests`). Claude 모양과 Codex 모양의 프로파일 둘에서
+   않고, 네트워크로는 거절돼야 하는 주소에 연결을 **시도**만 합니다(`claude --version`, `codex --version`, 그리고 두 CLI의 로그인 확인
+   명령 `claude auth status`, `codex login status`는 실행합니다. 빼려면 `--skip-cli`, 템플릿의 `npm test`를 빼려면 `--skip-project-tests`).
+   **로그인 확인(도구 `1.7.0`부터)**: 스크립트는 각 CLI에게 먼저 샌드박스 **밖에서** 로그인됐는지 묻고, 로그인돼 있으면 그 CLI의
+   프로파일 **안에서** 같은 것을 묻습니다. 안에서도 되면 `PASS … reaches its stored login inside a sandbox built for it`, 밖에서는 되는데
+   안에서 안 되면 `FAIL`(프로파일이 로그인을 막고 있음: 이 상태로는 그 CLI의 실행이 하나도 시작되지 않습니다), 운영자가 애초에 로그인하지
+   않았으면 `STATE … is not logged in on this machine`입니다(판정에 들지 않음. 3에서 로그인한 뒤 다시 돌립니다). 종료 코드만 읽고, 명령이
+   출력하는 계정 이름은 받지 않습니다. **Codex 홈 정리(도구 `1.7.1`부터)**: 프로파일 안의 `codex --version`과 `codex login status`는
+   Codex 홈에 `tmp` 같은 항목을 만드는데, 러너는 그런 항목이 있으면 Codex 실행을 시작하지 않습니다. 스크립트는 **자기가 만든 항목(돌기
+   전에 없던 것)만** 시스템 임시 폴더의 새 폴더(`selftest-codex-home-…`)로 옮기고 `STATE the codex commands of this script made …`
+   줄로 어디로 옮겼는지 알립니다(지우지 않습니다. 전부터 있던 항목과 로그인은 건드리지 않습니다). 그래서 자기 시험을 돌린 뒤에
+   `--clear-codex-home`을 줄 필요가 없습니다. Claude 모양과 Codex 모양의 프로파일 둘에서
    **능력 확인**(실행마다 CLI 시작 전에 도는 것과 같은 목록: `npm test`, here-document, git, 임시 파일)도 돌리고, 샌드박스 안에서 되지
    않는 것으로 알려진 세 가지는 `STATE` 줄로 보여 줍니다(판정에 들지 않음. `PROTOCOL.md` 4.2절 (5)). **보통 터미널에서 실행합니다.** 샌드박스 안에서는 샌드박스를 만들
    수 없어서, 샌드박스가 걸린 셸(에이전트의 Bash 등)에서는 `NOT RUN`이라고 말하고 종료 코드 2로 끝납니다. 같은 이유로 테스트의
@@ -70,6 +79,12 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
 2. **가격 대조.** `prices.json`의 숫자는 모두 옮겨 적은 값입니다(`basis` 참고. Haiku의 캐시 쓰기 가격은 계산한 값). `sources`의 두 가격
    페이지와 대조하고, 다르면 고치고 `version`을 올립니다. 구간 규칙(`tierNotes`)도 확인합니다.
 3. **로그인 확인.** 두 CLI가 구독 로그인 상태여야 합니다. 도구는 API 키 환경 변수를 넘기지 않습니다.
+   **러너는 실행마다, CLI를 시작하기 전에, 그 실행의 프로파일 안에서 CLI에게 로그인됐는지 묻습니다**(`claude auth status`,
+   `codex login status`. 모델을 부르지 않음). 로그인돼 있지 않으면 그 실행은 시작하지 않고 `not logged in: …`이라고 말합니다(시도 폴더와
+   원장 줄 없음. 로그인한 뒤 같은 명령으로 다시 합니다). Claude의 로그인은 macOS 로그인 키체인에 있어서, 프로파일은 그 키체인 파일 하나
+   (`~/Library/Keychains/login.keychain-db`)를 읽기 전용으로 엽니다. **이것은 풀이의 코드도 그 파일을 읽을 수 있고 `security` 명령으로
+   키체인 항목을 청할 수 있다는 뜻입니다**(`PROTOCOL.md` 8절 "로그인 키체인 파일을 연 것"). 운영자가 0단계 전에 읽고 받아들일지
+   정합니다.
    **Codex는 깨끗한 Codex 홈이 필요합니다.** `--ignore-user-config`는 `config.toml`만 건너뜁니다. Codex 홈에 `AGENTS.md`,
    `AGENTS.override.md`, `hooks.json`, `rules/`·`prompts/`·`skills/`의 항목(점으로 시작하는 이름 제외), CLI가 스스로 만들지 않은
    `plugins/`의 항목이 있으면 러너가 Codex 실행을 시작하지 않습니다. CLI가 새 홈에 스스로 만드는 것(`skills/.system`,
@@ -86,8 +101,11 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
    # 운영자가 직접, alias가 아닌 실행 파일로: "$(whence -p codex)" login
    ```
    **Codex 홈에는 로그인과 선언된 항목만 있어야 합니다**(`cells.json`의 `cli.codex.homeKeeps`: 로그인 파일, `installation_id`,
-   `models_cache.json`, `version.json`, `cache`, `plugins`, `skills`). 그 밖의 항목이 하나라도 있으면 러너가 Codex 실행을 시작하지
-   않습니다. Codex는 세션 기록(`sessions/`) 말고도 모든 메시지와 명령을 홈의 데이터베이스(`*.sqlite`)에 한 번 더 저장하고 로그와 셸
+   `models_cache.json`, `version.json`, `skills`). 그 밖의 항목이 하나라도 있으면 러너가 Codex 실행을 시작하지
+   않습니다. **도구 `1.7.0`부터 `plugins`와 `cache`는 선언된 항목이 아닙니다**: 계정의 플러그인과 앱을 세션에 읽어 들일 때 CLI가 만드는
+   폴더이고, 러너는 이제 그것을 끄는 스위치를 줍니다(`PROTOCOL.md` 4.4절). **도구 `1.6.0`의 0단계를 돌린 Codex 홈에는 이 둘이 남아
+   있습니다**(`1.7.0`의 자기 시험을 돌렸다면 `tmp`도). 다음 0단계의 명령에 `--clear-codex-home`을 한 번 주거나(러너가 실행 기록 쪽으로 옮김), 운영자가 직접 다른 곳으로 옮깁니다
+   (지우지 않아도 됩니다). Codex는 세션 기록(`sessions/`) 말고도 모든 메시지와 명령을 홈의 데이터베이스(`*.sqlite`)에 한 번 더 저장하고 로그와 셸
    스냅숏을 두는데, Codex 실행은 자기 홈 전체를 읽을 수 있기 때문입니다. 러너는 실행이 끝날 때마다 그 실행이 홈에 남긴 **모든 것**을
    실행 기록 폴더(`rollout.jsonl`, `cli-home-left/`)로 **옮기므로** 러너만 쓰는 홈에서는 늘 비어 있습니다. 운영자가 그 홈으로 Codex를
    직접 돌렸거나(`codex login status`도 `tmp/`를 남깁니다), 앞선 0단계가 남긴 것이 있거나, 러너가 강제로 끊겼을 때는 단계 명령에
@@ -100,10 +118,15 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
 4. **0단계 명령줄 보기(아무것도 시작하지 않음).**
    `node qa/kernel/cell-exp/run-stage.mjs --stage 0 --work "$WORK" --dry-run`
    Codex 줄 아래에 `NOT RUNNABLE as things are`가 나오면 그 이유(Codex 홈이나 `.agents/skills`에 남은 것)를 먼저 없앱니다. Codex 홈에
-   세션이 남긴 항목이 이유라면 5의 명령에 `--clear-codex-home`을 더합니다.
+   세션이 남긴 항목(`plugins`, `cache`, `tmp` 포함)이 이유라면 5의 명령에 `--clear-codex-home`을 더합니다. Codex 줄의 명령줄에
+   `-c features.apps=false`, `-c features.plugins=false`가 보이는지도 봅니다. `--dry-run`은 로그인 확인을 하지 않습니다.
+   **0단계를 시작하기 바로 전에** 보통 터미널에서 `"$(whence -p claude)" auth status`가 로그인됨을 말하는지 봅니다(아니면 다시
+   로그인). 0단계가 끝난 뒤 같은 명령을 한 번 더 봅니다: 샌드박스 안에서는 키체인 파일을 쓸 수 없어서, CLI가 실행 중에 토큰을 갱신하면
+   저장된 로그인이 못 쓰게 될 수 있습니다(`PROTOCOL.md` 8절, 9.1절 2. 확인하지 못한 위험).
 5. **0단계 실행(8회, h07).**
    `node qa/kernel/cell-exp/run-stage.mjs --stage 0 --work "$WORK" --copies "$COPIES" --results "$RESULTS"`
-   새 Codex 홈이면 첫 Codex 실행 하나가 혼자 돌고(CLI가 내장 skill과 플러그인 캐시를 설치함) 그 뒤에 나머지가 시작됩니다. 러너
+   새 Codex 홈이면 첫 Codex 실행 하나가 혼자 돌고(CLI가 내장 skill을 설치함) 그 뒤에 나머지가 시작됩니다. 어느 실행이든 `not logged
+   in`으로 시작하지 못했으면 단계를 멈추고 3으로 돌아갑니다. 러너
    프로세스가 죽은 실행은 `runner_error`로 남고, 그 프로세스의 마지막 stderr 줄이 화면과 `stage-log.jsonl`에 적힙니다.
 6. **0단계 확인.** 아래 "0단계에서 확인할 것"을 하나씩 봅니다.
    - `node qa/kernel/cell-exp/report.mjs --results "$RESULTS"` (0단계 표: 상태, 모델·effort 확인, 비용을 읽었는지, 유출 감사.
@@ -113,7 +136,7 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
      (실행이 실패했다면 `cells.json`의 `allow`에 더해야 하는 이름. 지문이 바뀜), `refused.other`에 이름이 있는가(CLI가 스스로 부르는
      것이면 `expectedRefused`에 선언, 풀이가 부른 것이면 증거). 샌드박스가 무엇을 거절했는지는 운영체제 로그에서도 볼 수 있습니다:
      `log show --last 10m --predicate 'eventMessage CONTAINS "deny("' --style compact`(경로가 나오므로 저장소에 붙이지 않습니다).
-     `PROTOCOL.md` 9.1절의 아홉 항목을 하나씩 확인합니다.
+     `PROTOCOL.md` 9.1절의 항목을 하나씩 확인합니다.
    - `node qa/kernel/cell-exp/claude-usage.mjs --inspect "$WORK/records/smoke/haiku-xhigh/h07/rep1/attempt1/stream.jsonl"`
    - `node qa/kernel/cell-exp/codex-usage.mjs --inspect "$WORK/records/smoke/luna-max/h07/rep1/attempt1/stream.jsonl"`
    - `node qa/kernel/cell-exp/codex-usage.mjs --inspect "$WORK/records/smoke/luna-max/h07/rep1/attempt1/rollout.jsonl"`
@@ -230,14 +253,22 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
 - 러너는 실행을 시작하기 **직전에** 같은 프로파일 안에서 자기 시험을 합니다(저장소, 다른 사본, 실행 기록, 홈, 다른 CLI의 홈, CLI 홈의
   선언되지 않은 항목, 공유 임시 폴더 읽기와 직접 연결과 환경설정 데몬이 모두 거절되고, 사본 읽기와 임시 폴더 쓰기는 됨). 통과하지
   못하면 그 실행은 시작하지 않습니다.
+- 이어서 **로그인 확인**을 합니다(도구 `1.7.0`부터): 같은 프로파일 안에서 CLI의 로그인 상태 명령을 부르고 종료 코드만 읽습니다.
+  로그인돼 있지 않으면 그 실행은 시작하지 않습니다.
 - 이어서 **능력 확인**을 합니다: 같은 프로파일 안에서 `/bin/zsh -lc`로 템플릿의 `npm test`, python3과 node와 파일로 가는
   here-document, `git init`·`commit`·`status`, 임시 파일, 프로세스 치환이 도는가. 하나라도 안 되면 그 실행은 시작하지 않습니다(샌드박스
   때문에 명령이 돌지 않은 실행을 모델의 실패로 세지 않기 위해서). 이를 위해 실행에 `TMPPREFIX`(zsh의 here-document)와
-  `GIT_CONFIG_GLOBAL=/dev/null`을 줍니다. **샌드박스 안에서 되지 않는 것으로 알려진 것**: 틀 없는 `mktemp`(`mktemp -d`),
+  `GIT_CONFIG_GLOBAL=/dev/null`을 줍니다. 도구 `1.7.1`부터 `NPM_CONFIG_UPDATE_NOTIFIER=false`도 줍니다: npm이 명령마다 자기 새 버전을
+  `registry.npmjs.org`에 묻는 것을 끕니다(첫 0단계에서 Codex 세 실행이 이 호출 때문에 `outer-sandbox` 근거를 잃었습니다. 풀이가 고른
+  호출이 아니었습니다). **샌드박스 안에서 되지 않는 것으로 알려진 것**: 틀 없는 `mktemp`(`mktemp -d`),
   `diff <(...) <(...)`, 그리고 시스템의 `python3`·`git`이 부를 때마다 stderr에 쓰는 두 줄. 두 CLI에 똑같고 원장 줄에 적힙니다
   (`outerSandbox.capabilityKnownStates`).
 - **막지 못한 것**(`PROTOCOL.md` 8절): 같은 사용자의 프로세스 명령줄은 샌드박스 안에서 보입니다(그래서 CLI마다 한 번에 하나, prompt는
-  표준 입력). 키체인과 `launchctl` 서비스는 샌드박스 안에서 답합니다. 글자 그대로의 `ps`·`pgrep`·`lsof`·`launchctl`·`defaults`·`security`는
+  표준 입력). 키체인과 `launchctl` 서비스는 샌드박스 안에서 답하고, Claude 실행에서는 로그인 키체인 파일을 읽을 수 있습니다(그 파일이나
+  그 이름, `keychain`이라는 글자, 낱말 `security`, 변수로 된 프로그램 이름이 든 명령은 `login store`로 `needs-review`. **단서일 뿐입니다**:
+  사본에 쓴 스크립트나 이름을 조각에서 만드는 코드로 한 같은 일은 걸리지 않으므로, Claude 실행의 깨끗한 감사는 운영자의 키체인에 대해
+  아무것도 말하지 않습니다. 풀이가 출력한 값은 실행 기록에 그대로 남으므로 러너가 인증 자료처럼 생긴 글의 개수를
+  `credentialShapedTexts`에 적습니다: 0이 아니면 그 기록을 옮기기 전에 사람이 봅니다). 글자 그대로의 `ps`·`pgrep`·`lsof`·`launchctl`·`defaults`·`security`는
   `outer-sandbox` 근거에서도 `needs-review`입니다.
 - 그 실행의 기록이 이 조건을 모두 보여 주면 감사의 근거는 `outer-sandbox`입니다. 이 근거에서는 감사가 코드 안을 볼 수 없어서만
   생기는 분류(`node -e`, `python3 - <<EOF`, 셸 변수, 대상을 모르는 `cd`, 알 수 없는 사본 밖 경로)가 **`needs-review`가 아니라 건수와
@@ -374,7 +405,7 @@ effort는 Claude에서는 플래그(`--effort`)로, Codex에서는 설정 덮어
 | 작은따옴표 안을 어느 명령에서나 글로 읽어서, 그 글을 실행하는 명령(`trap '...'`, `awk 'BEGIN{system(...)}'`, `csh -c`, `git -c alias`, `npm exec -c`, `sed '1e ...'`, `make --eval`)이 `clean`이 됐습니다 | 글을 자료로만 쓰는 명령에서만 글로 읽습니다. 그 밖에는 펼쳐진 것처럼 읽고, `sed`의 `e`와 `awk`의 `system` 등은 `inline code`입니다 |
 | "계산만 하는" `node` here-document를 `clean`으로 읽는 예외가 문자열 이어 붙이기로 뚫렸습니다 | 예외를 뺐습니다. 인터프리터에 준 코드는 모두 `inline code`입니다 |
 | Claude의 공유 임시 폴더를 glob, 다른 대소문자, `cd /tmp` 뒤의 상대 이름, `/tmp` 전체 검색으로 읽으면 `clean`이었고, 그냥 지은 이름은 이 실행의 것으로 봤습니다 | 임시 폴더 자체와 그 위, 공유 폴더 안에서 이 사본의 세션 폴더가 아닌 모든 이름, 사본 밖 폴더에서 실행한 명령은 `outside path`입니다 |
-| Codex `exec` 호출의 JavaScript에 `tools`라는 낱말이 없으면 빈 패치로 읽어 `clean`이었습니다 | `exec` 호출은 패치로 읽지 않습니다. `tools.exec_command`·`tools.apply_patch`만 그대로 부르는 글이 아니면 `unaudited tool`입니다 |
+| Codex `exec` 호출의 JavaScript에 `tools`라는 낱말이 없으면 빈 패치로 읽어 `clean`이었습니다 | `exec` 호출은 패치로 읽지 않습니다. `tools.exec_command`·`tools.apply_patch`만 그대로 부르는 글이 아니면 `unaudited tool`입니다(도구 `1.7.0`에서 바뀜: 리터럴로 준 명령과 패치를 꺼내 셸 명령·파일 변경과 똑같이 검사하고, 리터럴이 아닌 것은 `dynamic tool call`입니다. `PROTOCOL.md` 4.2절 "Codex의 코드 모드") |
 | 작업 폴더가 적히지 않은 Codex 실행 항목을 사본에서 돈 것으로 읽었습니다 | `working directory not recorded`(`needs-review`)입니다 |
 | 사본 폴더와 작업 폴더를 글자로만 비교해서 심볼릭 링크나 다른 대소문자로 안쪽 폴더를 줄 수 있었습니다 | 실제 경로로, macOS에서는 대소문자를 무시하고 비교합니다. 문서의 "사본의 어느 상위 폴더에도 기록이 없다"는 말을 사실대로 고쳤습니다 |
 | result 이벤트 없이 끝난 Claude 실행(시간 제한)의 출력 토큰으로 자리만 채운 값의 합이 적혔습니다 | 출력 토큰은 `null`이고, 보고서는 그 칸의 출력 토큰 합을 `n/a`로 적습니다 |
@@ -483,10 +514,15 @@ effort는 Claude에서는 플래그(`--effort`)로, Codex에서는 설정 덮어
 
 **공통**
 
-- **바깥 샌드박스 안에서 두 CLI가 일하는가.** `PROTOCOL.md` 9.1절의 "바깥 샌드박스 안의 0단계가 보여 줘야 하는 것" 아홉 항목입니다:
+- **바깥 샌드박스 안에서 두 CLI가 일하는가.** `PROTOCOL.md` 9.1절의 "바깥 샌드박스 안의 0단계가 보여 줘야 하는 것"의 항목들입니다:
   프록시를 거쳐 벤더에 닿는가, 로그인이 통하는가, 프록시가 무엇을 거절했는가(`network.json`), Claude의 `stderr.txt`가 비어 있고 내장
   플러그인이 그대로인가, Claude의 임시 파일이 실행의 임시 폴더에 생기는가, 홈 폴더를 읽을 수 없는 로그인 셸에서 명령이 도는가,
-  감사의 근거가 `outer-sandbox`인가. 이것들은 모델 세션 없이는 확인할 수 없어서 **아직 한 번도 확인되지 않았습니다.**
+  감사의 근거가 `outer-sandbox`인가. 첫 시도(도구 `1.6.0`)는 여덟 실행 모두 결과로 쓸 수 없었습니다: Claude 넷은 프로파일 안에서 로그인에
+  닿지 못했고, Codex 넷은 계정의 플러그인·앱이 세션에 들어왔습니다(`PROTOCOL.md` 9.1절). 도구 `1.7.0`에서 고쳤고(`1.7.1`은 두 검토의 지적을 고친 것: 코드 모드 판독의 틈, npm의
+  새 버전 확인, 자기 시험이 Codex 홈에 남기던 `tmp`, 로그인 저장 파일 단서의 한계. 9.1절), **고친 것이 실제
+  세션에서 듣는지는 다음 0단계가 처음 보여 줍니다**: Claude 세션이 인증되는가, Codex 세션의 `verification.problems`가 비는가, 실행 뒤
+  Codex 홈에 `plugins`·`cache`가 다시 생기지 않는가, Codex 실행의 감사에 `dynamic tool call`이 없는가, `network.json`에 `registry.npmjs.org`가 더는 없는가, `credentialShapedTexts`가
+  0인가(9.1절 2, 3, 7, 12, 13, 14).
 - 사본 폴더의 0300 권한 아래에서 두 CLI의 샌드박스가 사본 안에서 정상으로 일하는가(`npm test`가 도는가). 풀이가 사본 위를
   나열하려 했다면 실패했는가.
 

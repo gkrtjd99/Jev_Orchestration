@@ -34,7 +34,7 @@
 // shell alias can add a flag).
 //   <copies>/<random>/tmp/   with the outer sandbox: the temp folder of the run (TMPDIR), new and empty, next to the copy
 //   outer-sandbox.sb, outer-sandbox.json, network.json   in the attempt folder: the profile, what it says as data
-//     (with the self-test and the capability check), and what the proxy let through and refused
+//     (with the self-test, the login check and the capability check), and what the proxy let through and refused
 //   <copies>/<random>.sb     the same profile at a path that names no cell and no task: the one `sandbox-exec -f` is
 //                            given (its command line can be read by the run). Removed when the run ends.
 //   cli-home-left/           in the attempt folder: what the run left in the home of its CLI, moved out when it ended
@@ -52,12 +52,12 @@ import { homedir, tmpdir } from 'node:os';
 import { sep } from 'node:path';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HARNESS_VERSION, LEDGER_FILE, UNSAFE_ARGUMENT, appendLedger, attemptDir, benchmarkFingerprint, buildPrompt, cellInfo, childEnv, cliProblem, copiesRoot, copyTemplate, enclosingGitRepo, here, isInside, loadCells, loadTaskSet,
+import { HARNESS_VERSION, LEDGER_FILE, UNSAFE_ARGUMENT, appendLedger, attemptDir, benchmarkFingerprint, buildPrompt, cellInfo, childEnv, cliProblem, copiesRoot, copyTemplate, credentialShaped, enclosingGitRepo, here, isInside, loadCells, loadTaskSet,
   parseArgs, parseJsonl, readAttempts, readJson, readLedger, recordsRoot, repositoryRoots, revealingPathPart, round6, scrub, sha256, treeHash } from './lib.mjs';
 import { SETTINGS_KEYS, auditContext, auditRun, auditSymlinks, denyDigest, onlyKnownKeys } from './audit.mjs';
 import { priceClaudeRequests, readClaudeStream, resultModelUsage } from './claude-usage.mjs';
 import { FOREIGN_ITEMS, codexUsage, priceCodexUnits, readCodexRollout, readCodexStream, readStderrEvidence } from './codex-usage.mjs';
-import { NETWORK_FILE, PROFILE_FILE, SANDBOX_EXEC, SPEC_FILE, buildProfile, installRoot, profileSpec, profileSummary, proxyEnv, resolveTools, runCapability, runSelfTest, sandboxUsable, startProxy } from './outer-sandbox.mjs';
+import { NETWORK_FILE, PROFILE_FILE, SANDBOX_EXEC, SPEC_FILE, buildProfile, installRoot, profileSpec, profileSummary, proxyEnv, resolveTools, runCapability, runLoginCheck, runSelfTest, sandboxUsable, startProxy } from './outer-sandbox.mjs';
 
 /** Flags that must never appear in a launch. Checked on every argv this file builds. */
 export const FORBIDDEN_FLAGS = Object.freeze(['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust']);
@@ -211,6 +211,9 @@ export function experimentHomes(base, home) {
  *                       logs there under names no option fixes. The runner starts a Codex run only while the home
  *                       holds nothing but `cli.codex.homeKeeps`, one at a time, and moves everything else out when
  *                       the run ends (homeLeftovers, moveHomeLeftovers).
+ *   login store the file outside the home of the CLI that holds its stored login (cells.json `cli.<name>.loginStore`,
+ *               paths below the home folder): readable as that one file. Declared for Claude only, whose login is an
+ *               item of the macOS login keychain; without it the CLI inside the sandbox is not logged in.
  *   prefixes    claude only: the settings file of the CLI and what it leaves beside it under the same name -
  *               `<home>/.claude.json` with the default home (it lives next to that home, not in it), `.claude.json`
  *               inside a home named by CLAUDE_CONFIG_DIR.
@@ -229,7 +232,8 @@ export function outerSpec({ cells, cli, home, runFolder, deny, claudeHome = null
   // what the writable folders of the Claude home hold now belongs to other sessions
   const homeDeny = cli !== 'claude' ? [] : (c.homeWrites ?? []).flatMap((name) => names(join(ownHome, name)).map((entry) => ({ category: 'cli state', path: join(ownHome, name, entry.name), ...(isDir(join(ownHome, name), entry) ? {} : { file: true }) })));
   return profileSpec({ home, runFolder, guarded, installs: [...toolRoots.map((entry) => ({ category: 'tool', path: entry.path })), { category: 'cli install', path: installRoot(real(cliBin)) }],
-    cliHome: { path: ownHome, read: cli === 'claude' ? c.denyReadKeeps ?? [] : null, write: cli === 'claude' ? c.homeWrites ?? [] : null, denyRead: homeDeny }, prefixes: settingsFile ? [{ category: 'cli settings file', prefix: settingsFile }] : [], proxyPort });
+    cliHome: { path: ownHome, read: cli === 'claude' ? c.denyReadKeeps ?? [] : null, write: cli === 'claude' ? c.homeWrites ?? [] : null, denyRead: homeDeny }, prefixes: settingsFile ? [{ category: 'cli settings file', prefix: settingsFile }] : [],
+    loginStore: home ? (cells.cli[cli].loginStore ?? []).map((path) => join(home, path)) : [], proxyPort });
 }
 
 /**
@@ -412,6 +416,9 @@ export function verifyRun({ cells, cell, claude = null, codex = null, launch = n
     add(models, codex.stderr.models, 'stderr summary'); add(efforts, codex.stderr.efforts, 'stderr summary');
     const reroutes = codex.stream.reroutes + (codex.rollout?.reroutes ?? 0) + codex.stderr.reroutes;
     if (reroutes > 0) problems.push('the session reports a model reroute');
+    // A folder the switches of the launch should have kept the CLI from making was in its home when the run ended
+    // (cells.json `cli.codex.homeNotExpected`). What decides is the session's own account below; this says where to look.
+    if (codex.homeReappeared?.length) warnings.push(`the CLI made ${codex.homeReappeared.join(', ')} in its home during the run: a switch that keeps the plugins and apps of the account out of a session may not have held`);
     if (codex.homeCustomisation?.length) problems.push(`user-level customisation (${codex.homeCustomisation.join(', ')}): no option of codex exec is known to keep it out`);
     // What the session itself says it was given (rollout `world_state`). The check before the start looks at folders;
     // this one looks at the session, wherever the CLI took the material from.
@@ -705,6 +712,7 @@ const projectNameOf = (template) => {
  *   ctx, links       the audit context and the symbolic links of the snapshot (auditContext, auditSymlinks)
  *   checker          the checker's verdict or null      price         the model's entry of prices.json
  *   codexHome        the Codex home of the run (for the one skills folder that is the CLI's own)
+ *   homeReappeared   names of `cli.codex.homeNotExpected` that were in the Codex home when the run ended (a warning)
  *   deny             the deny list of the launch (denyList), or null: what the audit takes as OS-enforced for a
  *                    Claude run whose own records show the restriction was in force (audit.mjs enforcementOf)
  *   denyDigest       what launch.json keeps of that list (audit.mjs denyDigest): without it, or with another list,
@@ -713,7 +721,7 @@ const projectNameOf = (template) => {
  *                    (`outer`), the text of the profile, what it says as data and the record of the proxy - the files
  *                    of the attempt folder. The audit decides from them whether the run ran inside it (outerBasisOf).
  */
-export function assessRun({ cells, cell, rows, badLines = 0, stderrText = '', rolloutRows = null, launch, ran, ctx, links = [], checker, price, codexHome = null, homeCustomisation = [], deny = null, denyDigest: digest = null, outer = null, tempOutside = false }) {
+export function assessRun({ cells, cell, rows, badLines = 0, stderrText = '', rolloutRows = null, launch, ran, ctx, links = [], checker, price, codexHome = null, homeCustomisation = [], homeReappeared = [], deny = null, denyDigest: digest = null, outer = null, tempOutside = false }) {
   let usage, cost, compactions, maxRequestInputTokens, verification, failed, failureTexts, modelRequests, extra, requestSizes = null;
   const noCost = (base, note) => ({ usd: null, lowerUsd: null, upperUsd: null, overTier: base.overTier ?? null, notes: [...base.notes, note] });
   if (cell.cli === 'claude') {
@@ -774,7 +782,7 @@ export function assessRun({ cells, cell, rows, badLines = 0, stderrText = '', ro
   } else {
     const stream = readCodexStream(rows);
     const rollout = rolloutRows === null ? null : readCodexRollout(rolloutRows);
-    const codex = { stream, rollout, stderr: readStderrEvidence(stderrText), homeCustomisation, systemSkills: codexHome ? join(codexHome, 'skills', '.system') : null };
+    const codex = { stream, rollout, stderr: readStderrEvidence(stderrText), homeCustomisation, homeReappeared, systemSkills: codexHome ? join(codexHome, 'skills', '.system') : null };
     verification = verifyRun({ cells, cell, codex, launch: { ...launch, stderr: stderrText } });
     const u = codexUsage({ stream, rollout });
     cost = priceCodexUnits(u.units, price, u.granularity);
@@ -843,12 +851,12 @@ export function ledgerLine(result) {
       outerSandbox: result.audit.outer?.holds ?? null, coveredByOuterSandbox: result.audit.covered ?? null, deniedByOuterSandbox: result.audit.outer?.deniedAttempts ?? null },
     // the outer sandbox of the run: the hash of the profile, rule counts, whether the self-test passed, and what the proxy saw
     outerSandbox: result.outerSandbox ? { wrapper: result.outerSandbox.wrapper, profileSha256: result.outerSandbox.profileSha256, counts: result.outerSandbox.counts, selfTestPassed: result.outerSandbox.selfTest?.passed === true,
-      selfTestChecks: result.outerSandbox.selfTest?.checks?.length ?? 0, capabilityPassed: result.outerSandbox.capability?.passed === true, homeRule: result.outerSandbox.homeRule ?? null,
+      selfTestChecks: result.outerSandbox.selfTest?.checks?.length ?? 0, capabilityPassed: result.outerSandbox.capability?.passed === true, loginChecked: result.outerSandbox.loginCheck?.loggedIn === true, homeRule: result.outerSandbox.homeRule ?? null,
       // known states of the capability check (not required): what stays refused inside the sandbox, the same for both CLIs
       capabilityKnownStates: (result.outerSandbox.capability?.checks ?? []).filter((check) => !check.required).map((check) => ({ name: check.name, works: check.ok })),
       homeEntriesMovedOut: result.outerSandbox.homeEntriesMovedOut ?? null, runTempEntries: result.outerSandbox.runTempEntries ?? null, testDouble: result.outerSandbox.testDouble === true, tools: result.outerSandbox.tools ?? null,
       network: result.outerSandbox.network ? { allowed: result.outerSandbox.network.allowed, refusedVendor: result.outerSandbox.network.refused.vendor, refusedExpected: result.outerSandbox.network.refused.expected, refusedOther: result.outerSandbox.network.refused.other } : null } : null,
-    solverProcesses: result.solverProcesses ?? null, privateTaskSet: result.privateTaskSet,
+    solverProcesses: result.solverProcesses ?? null, privateTaskSet: result.privateTaskSet, credentialShapedTexts: result.credentialShapedTexts ?? null,
   };
 }
 
@@ -1038,6 +1046,15 @@ export async function runCell(options) {
       const record = { spec, tools: tools.tools, pathEntriesDropped: tools.dropped, selfTest };
       writeFileSync(join(dir, SPEC_FILE), JSON.stringify(record, null, 2) + '\n');
       if (!selfTest.passed) throw new Error(`the outer sandbox did not pass its self-test, the run was not started (${[...selfTest.checks.filter((check) => !check.ok).map((check) => `${check.name}: ${check.got}`), ...selfTest.missing.map((category) => `no check of ${category}`), selfTest.error].filter(Boolean).join('; ')})`);
+      // The login check: the CLI itself says, inside this profile and with this environment, whether it reaches its
+      // stored login (its exit status only; nothing it prints is read). A CLI that is not logged in would end every
+      // run of a stage in milliseconds: the run is not started, and nothing is recorded as an attempt.
+      const loginWords = cells.cli[cell.cli].loginCheck;
+      const login = await (outerTest ? outerTest.loginCheck ?? (async () => ({ loggedIn: true, got: 'exit 0' })) : runLoginCheck)({ wrapper: outerTest?.wrapper ?? SANDBOX_EXEC, profileFile: execProfile, bin: realpathSync(binFile), words: loginWords, env, cwd: runTmp });
+      // what the check left behind is not the session's: the temp folder of the run is new again, and a Codex home holds the declared entries again
+      rmSync(runTmp, { recursive: true, force: true }); mkdirSync(runTmp);
+      if (cell.cli === 'codex' && codexHome) moveHomeLeftovers(codexHome, homeAside(), codexKeeps);
+      if (login.loggedIn !== true) throw new Error(`not logged in: \`${cell.cli} ${loginWords.join(' ')}\` inside the outer sandbox ended with ${String(login.got).slice(0, 40)}. The run was not started and no attempt was recorded. Log in with the CLI in a plain terminal, then check with sandbox-selftest.mjs (it runs the same command inside a profile built the same way)`);
       // The capability check: what a solver's commands need works inside this profile, with this environment, in a
       // second copy of the template (the solver's own copy stays untouched). A run whose commands the sandbox would
       // break is not started: its failures would be counted as the model's.
@@ -1051,7 +1068,9 @@ export async function runCell(options) {
       proxy.reset();
       outer = { wrapper: basename(SANDBOX_EXEC), ...summary, tools: tools.tools, pathEntriesDropped: tools.dropped, testDouble: outerTest !== null,
         selfTest: { passed: true, profileSha256: selfTest.profileSha256, checks: selfTest.checks.map(({ name, category, expect, ok }) => ({ name, category, expect, ok })) },
-        capability: { passed: true, checks: capability.checks.map(({ name, required, ok }) => ({ name, required, ok })) } };
+        capability: { passed: true, checks: capability.checks.map(({ name, required, ok }) => ({ name, required, ok })) },
+        // the CLI said it was logged in, inside this profile, right before the run (its exit status, nothing it printed)
+        loginCheck: { loggedIn: true, command: loginWords.join(' ') } };
       exec = built.command(outerTest?.wrapper ?? SANDBOX_EXEC, realpathSync(binFile));
       if (cell.cli === 'claude' && claudeHome) homeBefore = entriesNow(claudeHome, claudeWrites);
     } catch (error) { await giveUp(String(error.message ?? error)); }
@@ -1071,8 +1090,10 @@ export async function runCell(options) {
   //   codex   the session record (it becomes rollout.jsonl), then every entry that is not the login or a declared one:
   //           the databases (they hold every message and command of the session a second time), logs, shell snapshots
   //   claude  what appeared in the writable folders of the home during the run
-  let movedSessions = null, homeLeft = null;
+  let movedSessions = null, homeLeft = null, homeReappeared = [];
   if (outerMode && cell.cli === 'codex' && codexHome) {
+    // entries the switches of the launch are there to keep the CLI from making (the cache of account plugins, the list of account apps)
+    homeReappeared = (cells.cli.codex.homeNotExpected ?? []).filter((name) => existsSync(join(codexHome, name)));
     let threadId = null; try { threadId = readCodexStream(parseJsonl(readFileSync(streamFile, 'utf8')).rows).threadId; } catch { /* no stream */ }
     movedSessions = moveSessions(codexHome, dir, threadId);
     homeLeft = moveHomeLeftovers(codexHome, join(dir, 'cli-home-left'), codexKeeps);
@@ -1114,21 +1135,25 @@ export async function runCell(options) {
   const priceVersion = `${prices.version ?? 'unversioned'}+${sha256(JSON.stringify(prices)).slice(0, 12)}`;
 
   // A Codex session leaves its record (rollout) in the Codex home: copied to the records, read from there.
-  let rolloutRows = null, rolloutSha256 = null;
+  let rolloutRows = null, rolloutSha256 = null, rolloutTextKept = '';
   if (cell.cli === 'codex') {
     const rolloutSource = movedSessions ? movedSessions.rollout : built.argv.includes('--ephemeral') || !codexHome ? null : findRollout(codexHome, readCodexStream(rows).threadId);
     if (rolloutSource) {
       if (!movedSessions) copyFileSync(rolloutSource, join(dir, 'rollout.jsonl'));
       const rolloutText = readFileSync(join(dir, 'rollout.jsonl'), 'utf8');
-      rolloutSha256 = sha256(rolloutText); rolloutRows = parseJsonl(rolloutText).rows;
+      rolloutSha256 = sha256(rolloutText); rolloutRows = parseJsonl(rolloutText).rows; rolloutTextKept = rolloutText;
     }
   }
 
   // 4. what the run left behind is read: usage and cost, model and effort, the answer-leak audit, the status.
   const { usage, cost, compactions, maxRequestInputTokens, verification, extra, requestSizes, audit, status, infraReason, detail } = assessRun({ cells, cell, rows, badLines, stderrText, rolloutRows,
-    launch: { argv: built.recorded, envNames, wrapper: launchRecord.wrapper }, ran, ctx, links, checker, price, codexHome, homeCustomisation, deny, denyDigest: digest,
+    launch: { argv: built.recorded, envNames, wrapper: launchRecord.wrapper }, ran, ctx, links, checker, price, codexHome, homeCustomisation, homeReappeared, deny, denyDigest: digest,
     outer: outer ? { record: outer, profileText: readFileSync(profileFile, 'utf8'), spec: readJson(join(dir, SPEC_FILE)).spec, network } : null, tempOutside });
   writeFileSync(join(dir, 'audit.json'), JSON.stringify(audit, null, 2) + '\n');
+  // What a tool of the run printed stays in the records as it is. Texts shaped like a credential are counted (never
+  // shown): above zero, a person looks before anything of these records is passed on (PROTOCOL.md section 8).
+  const credentialShapedTexts = credentialShaped(streamText) + credentialShaped(stderrText) + credentialShaped(rolloutTextKept);
+  if (credentialShapedTexts > 0) verification.warnings.push(`${credentialShapedTexts} text(s) shaped like a credential in the stream, the stderr or the session record of the run: look at the records before anything of them is copied or shown`);
 
   const tier = price?.tier ?? null;
   // Requests whose input (all of it, cache reads and writes included) is above a size. null = sizes not known per request.
@@ -1149,7 +1174,7 @@ export async function runCell(options) {
     usage, cost: { usd: cost.usd, lowerUsd: cost.lowerUsd, upperUsd: cost.upperUsd, notes: cost.notes }, priceVersion,
     compactions, maxRequestInputTokens, priceTier: tier ? { above: tier.above, requests: cost.overTier } : null,
     requestsOver272k: over(272000), requestsOver100k: over(100000),
-    verification, audit, solverTreeExited: ran.treeExited, solverProcesses: ran.processes, streamBadLines: badLines, streamSha256, rolloutSha256,
+    verification, audit, credentialShapedTexts, solverTreeExited: ran.treeExited, solverProcesses: ran.processes, streamBadLines: badLines, streamSha256, rolloutSha256,
     cliVersion, bin: basename(binFile), wrapper: launchRecord.wrapper, argv: built.recorded, promptSha256: sha256(prompt), envNames, copiesApartFromRecords: Boolean(options.copies),
     // the outer sandbox of the run: the hash of its profile, rule counts by category, the self-test, what the proxy saw. No path.
     outerSandbox: outer ? { ...outer, network, sessionsMovedOut: movedSessions ? { rollout: movedSessions.rollout !== null, others: movedSessions.others } : null, homeEntriesMovedOut: homeLeft, runTempEntries } : null, ...extra,

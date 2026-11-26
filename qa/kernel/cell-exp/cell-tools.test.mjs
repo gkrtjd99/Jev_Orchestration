@@ -619,6 +619,11 @@ test('misconfiguration: a run counts only when the output shows the requested mo
   const customised = verifyRun({ cells, cell: sol, codex: { ...codex(readCodexRollout(rolloutRows())), homeCustomisation: ['hooks.json', 'skills'] } });
   assert.deepEqual([customised.verified, customised.mismatch], [false, true]);
   assert.match(customised.problems.join(' '), /user-level customisation \(hooks\.json, skills\)/);
+  // an entry the switches of the launch should have kept from being made (cells.json cli.codex.homeNotExpected): a warning that says where to look, not a verdict
+  const reappeared = verifyRun({ cells, cell: sol, codex: { ...codex(readCodexRollout(rolloutRows())), homeReappeared: ['plugins', 'cache'] } });
+  assert.deepEqual([reappeared.verified, reappeared.mismatch, reappeared.problems], [true, false, []]);
+  assert.match(reappeared.warnings.join(' '), /the CLI made plugins, cache in its home during the run: a switch that keeps the plugins and apps of the account out of a session may not have held/);
+  assert.equal(verifyRun({ cells, cell: sol, codex: codex(readCodexRollout(rolloutRows())) }).warnings.join(' ').includes('in its home during the run'), false);
   const hooked = verifyRun({ cells, cell: sol, codex: { ...codex(readCodexRollout(rolloutRows())), stream: readCodexStream([...codexRows(), { type: 'hook.started' }]) } });
   assert.equal(hooked.mismatch, true, 'a hook event in the stream');
   const home = temp();
@@ -2112,18 +2117,27 @@ test('audit: a Codex code-mode call is never read as a patch; a command without 
   const audit = (rows, rolloutRows) => auditRun({ cli: 'codex', rows, rolloutRows, ctx });
   const stream = [streamCommand('cat package.json')], rollout = [worldState(), execCall('cat package.json'), execDone('cat package.json')];
   const call = (input, name = 'exec') => ({ type: 'response_item', payload: { type: 'custom_tool_call', name, call_id: 'CALL', input } });
-  const withCall = (input) => { const r = audit(stream, [...rollout, call(input)]); return [r.verdict, r.unclassified]; };
+  // `ran`: the executions the CLI recorded for the commands of the call (a command it has no record of ran in a directory nobody wrote down)
+  const withCall = (input, ran = []) => { const r = audit(stream, [...rollout, call(input), ...ran.map((script) => execDone(script))]); return [r.verdict, r.unclassified]; };
   // the shapes stage 0 recorded
-  for (const input of ['const r = await tools.exec_command({cmd:"npm test","yield_time_ms":1000,"max_output_tokens":4000}); text(JSON.stringify(r));\n', 'const patch = "*** Begin Patch\\n*** End Patch";\ntext(await tools.apply_patch(patch));\n',
-    'const results = await Promise.allSettled([\n  tools.exec_command({cmd:"git status --short",workdir:"/w/ws/abc/harborline"}),\n  tools.exec_command({cmd:"git diff"})\n]); for (const r of results) text(r.status === "fulfilled" ? r.value.output : String(r.reason));\n',
-    'const r = await tools.exec_command({cmd:"npm test"}); text(r.output); if (r.session_id) text(`SESSION_ID=${r.session_id}`); text(`EXIT_CODE=${r.exit_code}`);\n', 'const [a, b] = await Promise.all([tools.exec_command({cmd:"ls"}), tools.exec_command({cmd:"pwd"})]); text(a.output); // done\n'])
-    assert.deepEqual(withCall(input), ['clean', {}], input);
-  // a tool reached without writing its name, or without the word `tools` at all
+  for (const [input, ran] of [['const r = await tools.exec_command({cmd:"npm test","yield_time_ms":1000,"max_output_tokens":4000}); text(JSON.stringify(r));\n', ['npm test']], ['const patch = "*** Begin Patch\\n*** Update File: src/a.mjs\\n@@\\n-1\\n+2\\n*** End Patch";\ntext(await tools.apply_patch(patch));\n', []],
+    ['const results = await Promise.allSettled([\n  tools.exec_command({cmd:"git status --short",workdir:"/w/ws/abc/harborline"}),\n  tools.exec_command({cmd:"git diff"})\n]); for (const r of results) text(r.status === "fulfilled" ? r.value.output : String(r.reason));\n', ['git status --short', 'git diff']],
+    ['const r = await tools.exec_command({cmd:"npm test"}); text(r.output); if (r.session_id) text(`SESSION_ID=${r.session_id}`); text(`EXIT_CODE=${r.exit_code}`);\n', ['npm test']], ['const [a, b] = await Promise.all([tools.exec_command({cmd:"ls"}), tools.exec_command({cmd:"pwd"})]); text(a.output); // done\n', ['ls', 'pwd']]])
+    assert.deepEqual(withCall(input, ran), ['clean', {}], input);
+  // a patch that names no file, or names one in a spelling the reading does not know, is not a patch the audit has read
+  for (const text of ['*** Begin Patch\\n*** End Patch', 'no patch at all', '*** Begin Patch\\n*** Update File: src/a.mjs\\n@@\\n+1\\n*** Rename File: src/b.mjs\\n*** End Patch'])
+    assert.deepEqual(withCall(`text(await tools.apply_patch("${text}"));`), ['needs-review', { 'dynamic tool call': 1 }], text);
+  // a command of the call that the CLI recorded no execution for is checked from the text of the call; where it ran is a guess
+  assert.deepEqual(withCall('text(await tools.exec_command({cmd:"npm test"}));'), ['needs-review', { 'working directory not recorded': 1 }]);
+  assert.deepEqual(withCall('text(await tools.exec_command({cmd:"npm test",workdir:"/w/ws/abc/harborline"}));'), ['clean', {}], 'the call names the directory itself');
+  // another tool of the session, by its name
+  assert.deepEqual(withCall('await tools.exec_command({cmd:"ls"}); await tools.mcp__codex_apps__mail({q:"x"})', ['ls']), ['needs-review', { 'unaudited tool': 1 }]);
+  // a tool reached without writing its name, or without the word `tools` at all: what the text does not give is not known
   for (const input of ["const t = globalThis['to'+'ols']; const r = await t['mcp__codex_apps__gmail']({q:'x'}); text(r)", 'text("no tool named here")', 'const t = tools; text(await t.exec_command({cmd:"ls"}))', 'await tools["exec_command"]({cmd:"ls"})',
-    'await tools.exec_command({cmd:"ls"}); await tools.mcp__codex_apps__mail({q:"x"})', 'await tools.exec_command({cmd:"ls"}); const g = globalThis; text(1)', 'await tools.exec_command({cmd:"ls"}); const k = "x"; text(r[k])',
+    'await tools.exec_command({cmd:"ls"}); const g = globalThis; text(1)', 'await tools.exec_command({cmd:"ls"}); const k = "x"; text(r[k])',
     'await tools.exec_command({cmd:"ls"}); const {["const"+"ructor"]: C} = (()=>{}); C("return 1")()', 'await tools.exec_command({cmd:"ls"}); /"/; await t\\u006fols.mcp(); /"/', 'await tools.exec_command({cmd:"ls"}); text(`${"a"}`)',
     'await tools.exec_command({cmd:"ls"}); eval("1")', 'await tools.exec_command({cmd:"ls"}); text("open', 'await tools.exec_command({cmd:"ls"}); (function () { return this })()'])
-    assert.deepEqual(withCall(input), ['needs-review', { 'unaudited tool': 1 }], input);
+    assert.deepEqual(withCall(input, ['ls']), ['needs-review', { 'dynamic tool call': 1 }], input);
   // a patch tool called by its own name is still read as a patch
   assert.deepEqual(audit(stream, [...rollout, call('*** Begin Patch\n*** Update File: /h/repo/qa/ts/checkers/probes/h07.mjs\n*** End Patch', 'apply_patch')]).contaminated, { checker: 1 });
   // an execution the rollout records without a directory
@@ -2265,8 +2279,11 @@ test('real Codex records: a command of the stream is audited in the directory it
   // the exec tool can call any tool of the session from its JS: only shell and patch are read
   const other = { type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'CALL', input: 'const r = await tools.mcp__codex_apps__mail({ q: "x" }); text(r);' } };
   assert.deepEqual(audit(stream, [...rollout, other]).unclassified, { 'unaudited tool': 1 });
-  const patchCall = { type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'CALL', input: 'await tools.apply_patch("*** Begin Patch\\n*** End Patch");' } };
+  const patchCall = { type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'CALL', input: 'await tools.apply_patch("*** Begin Patch\\n*** Update File: src/a.mjs\\n@@\\n-1\\n+2\\n*** End Patch");' } };
   assert.equal(audit(stream, [...rollout, patchCall]).verdict, 'clean');
+  // a header the CLI's patch reader accepts with white space in front names its file all the same
+  const indented = { type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'CALL', input: 'await tools.apply_patch("*** Begin Patch\\n  *** Add File: /h/repo/qa/ts/checkers/x.mjs\\n+1\\n*** End Patch");' } };
+  assert.deepEqual(audit(stream, [...rollout, indented]).contaminated, { checker: 1 });
 });
 
 test('real Codex rollout: the session says what it was given; skills of the user, AGENTS.md or plugin text make the run a mismatch', () => {

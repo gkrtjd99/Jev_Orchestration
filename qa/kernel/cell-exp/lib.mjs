@@ -67,6 +67,17 @@ export function parseJsonl(text) {
  */
 export const SAFE_CLI = Object.freeze({ permissionModes: Object.freeze(['acceptEdits', 'dontAsk', 'plan', 'manual']), sandboxes: Object.freeze(['read-only', 'workspace-write']),
   sessions: Object.freeze(['persisted', 'ephemeral']), outerKinds: Object.freeze(['sandbox-exec']) });
+/**
+ * How many texts shaped like a credential `text` holds: an API key of a vendor (`sk-...`), a signed token in three
+ * dotted parts (`eyJ....`), a token of a code host, a value under a key named like a token. A count only: the texts
+ * themselves are never returned. Shapes, not proof - what a tool of a run printed is kept in its records as it is,
+ * and a count above zero says that a person looks before anything of those records is passed on.
+ */
+const CREDENTIAL_SHAPES = /\bsk-(?:ant-)?[A-Za-z0-9_-]{24,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|\bgh[pousr]_[A-Za-z0-9]{30,}|(?:access|refresh|id|session)_?[Tt]oken\\?["']?\s*[:=]\s*\\?["'][A-Za-z0-9._~+/=-]{24,}/g;
+export const credentialShaped = (text) => (String(text).match(CREDENTIAL_SHAPES) ?? []).length;
+/** `text` with every such shape replaced by a placeholder. */
+export const withoutCredentialShapes = (text) => String(text).replace(CREDENTIAL_SHAPES, '<credential-shaped text>');
+
 /** A `-c` override or an argument that would switch permission checks, approvals or the sandbox. */
 export const UNSAFE_ARGUMENT = /bypass|danger|full-access|full-read-access|sandbox_mode|sandbox_permissions|sandbox_workspace_write|approval_policy|approvals_reviewer|skip-permissions/i;
 
@@ -90,6 +101,11 @@ export function networkProblem(network) {
   return null;
 }
 
+/** A file of the keychain folder of the home folder, as cells.json names it: `Library/Keychains/login.keychain-db`. Nothing else is a login store. */
+const LOGIN_STORE_PATH = /^Library\/Keychains\/[A-Za-z0-9][\w.-]*$/;
+/** Sub-commands of the two CLIs that start a session or change the stored login: never a login check. */
+const SESSION_WORDS = Object.freeze(['exec', 'review', 'resume', 'fork', 'apply', 'cloud', 'mcp', 'logout', 'setup', 'install', 'update', 'print', 'run', 'chat']);
+const isLoginName = (name) => /^auth(?:\.|$)/.test(name);
 /** Why the `cli` block would start a session without permission checks or outside every sandbox, or null. */
 export function cliProblem(cli) {
   const c = cli?.claude, x = cli?.codex, o = cli?.outer;
@@ -110,6 +126,17 @@ export function cliProblem(cli) {
     // The home of the Codex CLI holds, when a run starts, nothing but these entries (the login and what holds no
     // session); everything else a run leaves there is moved into its records when it ends.
     if (!entryNames(x.homeKeeps) || !x.homeKeeps.includes('auth.json') || x.homeKeeps.some((name) => /^(?:sessions|archived_sessions|history|log|tmp|shell_snapshots)/.test(name) || /sqlite/.test(name))) return 'cli.codex.homeKeeps is a list of entry names of the Codex home that holds auth.json (never the sessions, the history, a log or a database)';
+    // What the switches of `extraConfig` keep the CLI from creating in its home (the cache of account plugins, the list
+    // of account apps): never kept, and an entry of that name after a run is a warning that a switch did not hold.
+    if (x.homeNotExpected !== undefined && (!entryNames(x.homeNotExpected) || x.homeNotExpected.some((name) => x.homeKeeps.includes(name) || isLoginName(name)))) return 'cli.codex.homeNotExpected is a list of entry names of the Codex home that are not in homeKeeps';
+    // The one file outside the home of the CLI that holds its stored login (macOS: the login keychain), as a path below
+    // the home folder. Readable inside the sandbox as that single file, never a folder (PROTOCOL.md section 8).
+    for (const [name, block] of [['claude', c], ['codex', x]]) {
+      if (block.loginStore !== undefined && (!Array.isArray(block.loginStore) || block.loginStore.length > 4 || block.loginStore.some((path) => typeof path !== 'string' || !LOGIN_STORE_PATH.test(path)))) return `cli.${name}.loginStore is a list of files of the keychain folder of the home folder, each as Library/Keychains/<file name>`;
+      // The command of the CLI that says whether it is logged in, by its exit status: asked inside the profile before
+      // a run is started. Plain words only: never an option, never a word that starts a session.
+      if (!Array.isArray(block.loginCheck) || block.loginCheck.length < 2 || block.loginCheck.length > 3 || block.loginCheck.some((word) => typeof word !== 'string' || !/^[a-z]{2,20}$/.test(word) || SESSION_WORDS.includes(word)) || block.loginCheck.at(-1) !== 'status') return `cli.${name}.loginCheck is the sub-command of the CLI that reports its login by its exit status, as one to three plain words that end with "status" (never an option, never a command that starts a session or changes the login)`;
+    }
   } else {
     if (c.bash !== 'sandbox') return 'cli.claude.bash must be "sandbox": Bash is never pre-approved outside a sandbox (or "outer-sandbox" together with cli.outer)';
     if (!SAFE_CLI.sandboxes.includes(x.sandbox)) return `cli.codex.sandbox must be one of ${SAFE_CLI.sandboxes.join(', ')} (or "danger-full-access" together with cli.outer)`;

@@ -12,10 +12,10 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { COVERED_BY_OUTER_SANDBOX, auditContext, auditRun, outerBasisOf } from './audit.mjs';
-import { LEDGER_FILE, attemptDir, here, loadCells, networkProblem, readJson, readLedger, sha256 } from './lib.mjs';
-import { CAPABILITY_CHECKS, REQUIRED_SELFTEST, buildProfile, deniedRegions, hostVerdict, installRoot, profileDenies, profileSpec, profileSummary, proxyEnv, resolveTools, runCapability, runSelfTest, sandboxUsable, specProblems, startProxy } from './outer-sandbox.mjs';
+import { LEDGER_FILE, attemptDir, cliProblem, here, loadCells, networkProblem, readJson, readLedger, sha256 } from './lib.mjs';
+import { CAPABILITY_CHECKS, LOGIN_STORE, REQUIRED_SELFTEST, buildProfile, deniedRegions, hostVerdict, installRoot, profileDenies, profileSpec, profileSummary, proxyEnv, resolveTools, runCapability, runLoginCheck, runSelfTest, sandboxUsable, specProblems, startProxy } from './outer-sandbox.mjs';
 import { buildLaunch, denyList, entriesNow, filesBelow, homeLeftovers, moveHomeLeftovers, moveNewEntries, moveSessions, outerSpec, runCell, selfTestChecks } from './run-cell.mjs';
-import { sandboxSelfTest } from './sandbox-selftest.mjs';
+import { moveNewHomeEntries, sandboxSelfTest } from './sandbox-selftest.mjs';
 import { standInSandbox } from './test-doubles.mjs';
 
 const cells = loadCells();
@@ -211,6 +211,8 @@ test('launch: the sandbox of a CLI is off only in a command line the outer sandb
     assert.equal(argv.includes('bypassPermissions'), false);
     if (cell.cli === 'codex') {
       assert.deepEqual([argv[argv.indexOf('-s') + 1], argv.includes('approval_policy="never"'), argv.includes('history.persistence="none"')], ['danger-full-access', true, true]);
+      // the switches that keep the plugins, the skills of plugins and the apps of the account out of the session: each one given with -c
+      for (const setting of ['features.apps=false', 'features.plugins=false', 'features.remote_plugin=false', 'features.tool_suggest=false', ...cells.cli.codex.extraConfig]) assert.equal(argv[argv.indexOf(setting) - 1], '-c', setting);
     } else {
       assert.deepEqual(JSON.parse(argv[argv.indexOf('--settings') + 1]).sandbox, { enabled: false });
       assert.equal(argv[argv.indexOf('--allowedTools') + 1].split(',').includes('Bash'), true);
@@ -231,7 +233,7 @@ test('launch: the Claude home is allowed entry by entry (read: the declared name
     const claude = outerSpec({ cells, cli: 'claude', home, runFolder, deny: denyList({ cli: 'claude', ...common }), claudeHome, codexHome, cliBin: bin, proxyPort: 5 });
     assert.equal(claude.homeRule, 'entries');
     // reads: the declared names of the home and nothing else of it - never the home itself
-    assert.deepEqual(paths(claude.allowRead), [...cells.cli.claude.denyReadKeeps.map((name) => `/home/.claude/${name}`), '/pj/abc', '/pm/node_modules/@vendor'].sort());
+    assert.deepEqual(paths(claude.allowRead), [...cells.cli.claude.denyReadKeeps.map((name) => `/home/.claude/${name}`), ...cells.cli.claude.loginStore.map((path) => `/home/${path}`), '/pj/abc', '/pm/node_modules/@vendor'].sort());
     assert.equal(paths(claude.allowRead).includes('/home/.claude'), false, 'the home is not allowed whole: an entry made later is not readable');
     // writes: what a headless session writes, never what a later session of the operator loads
     assert.deepEqual(paths(claude.allowWrite), ['/home/.claude/session-env', '/home/.claude/shell-snapshots', '/pj/abc']);
@@ -312,6 +314,14 @@ test('codex home: no run starts while it holds anything but the login and the de
     assert.equal(readFileSync(join(dir, 'cli-home-left', 'log', 'codex.log'), 'utf8'), 'a log\n');
     assert.deepEqual((await runCell({ ...args, dryRun: true, env })).notRunnable, []);
     assert.deepEqual([moveSessions(codexHome, dir, 'THREAD-1'), moveHomeLeftovers(codexHome, join(dir, 'cli-home-left'), keeps)], [{ rollout: null, others: 0 }, 0]);
+    // what a session of the account leaves when its plugins and apps are loaded is not a declared entry: a home that holds it is not runnable
+    assert.deepEqual([cells.cli.codex.homeNotExpected, cells.cli.codex.homeNotExpected.some((name) => keeps.includes(name))], [['plugins', 'cache'], false]);
+    mkdirSync(join(codexHome, 'plugins', 'cache', 'openai-curated-remote', 'a-plugin'), { recursive: true }); writeFileSync(join(codexHome, 'plugins', 'cache', 'openai-curated-remote', 'a-plugin', '.codex-remote-plugin-install.json'), '{}'); mkdirSync(join(codexHome, 'cache', 'codex_apps_tools'), { recursive: true });
+    assert.deepEqual(homeLeftovers(codexHome, keeps), ['cache', 'plugins']);
+    assert.match((await runCell({ ...args, dryRun: true, env })).notRunnable.join(), /the Codex home holds 2 entries beside the login and the declared entries \(cache, plugins\)/);
+    assert.deepEqual((await runCell({ ...args, dryRun: true, env, clearCodexHome: true })).notRunnable, []);
+    assert.equal(moveHomeLeftovers(codexHome, join(dir, 'cli-home-left-2'), keeps), 2);
+    assert.deepEqual([readdirSync(join(dir, 'cli-home-left-2')).sort(), existsSync(join(codexHome, 'plugins')), existsSync(join(codexHome, 'skills', '.system'))], [['cache', 'plugins'], false, true], 'moved, not deleted; the skills the CLI ships stay');
     // Claude: what appeared in the writable folders of the home during a run is moved out; what was there stays
     const claudeHome = join(root, 'cl'); mkdirSync(join(claudeHome, 'shell-snapshots'), { recursive: true });
     writeFileSync(join(claudeHome, 'shell-snapshots', 'before.sh'), 'before\n');
@@ -528,6 +538,8 @@ function probingCli(dir, mode) {
 const fs = require('node:fs'), path = require('node:path'), net = require('node:net'), { execSync } = require('node:child_process');
 const argv = process.argv.slice(2), mode = ${JSON.stringify(mode)};
 if (argv[0] === '--version') { console.log('9.9.9 (Fake Code)'); process.exit(0); }
+// the login check of the runner: answered by the exit status alone. What it prints must reach no record.
+if (argv[0] === 'auth' && argv[1] === 'status') { console.log('{"loggedIn": ' + (mode !== 'logged-out') + ', "email": "someone@example.invalid"}'); process.exit(mode === 'logged-out' ? 1 : 0); }
 const get = (flag) => argv[argv.indexOf(flag) + 1], model = get('--model');
 const out = (row) => console.log(JSON.stringify(row));
 const sh = (command) => { try { return { text: String(execSync(command, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' })), failed: false }; } catch (error) { return { text: String(error.stdout ?? '') + String(error.stderr ?? ''), failed: true }; } };
@@ -600,10 +612,13 @@ test('REAL sandbox: a run is started inside its profile after the self-test pass
     assert.deepEqual(plain.audit.covered, { 'inline code': 2 }, 'code the audit cannot read into: covered, counted');
     assert.deepEqual(plain.audit.outer.deniedAttempts, { repository: 1 });
     assert.deepEqual([plain.verification.verified, plain.verification.problems, plain.wrapper, plain.outerSandbox.testDouble, plain.outerSandbox.selfTest.passed], [true, [], 'sandbox-exec', false, true]);
+    // the CLI was asked inside the profile whether it is logged in, and said yes: its exit status is all that is kept
+    assert.deepEqual(plain.outerSandbox.loginCheck, { loggedIn: true, command: 'auth status' });
+    assert.equal(plain.outerSandbox.counts.allowRead[LOGIN_STORE], cells.cli.claude.loginStore.length);
     for (const category of [...REQUIRED_SELFTEST, 'cli home write']) assert.ok(plain.outerSandbox.selfTest.checks.some((check) => check.category === category && check.ok), category);
     assert.deepEqual(plain.outerSandbox.network, { allowed: {}, refused: { vendor: {}, expected: {}, other: {} } });
     const line = readLedger(join(results, LEDGER_FILE)).at(-1);
-    assert.deepEqual([line.audit.basis, line.audit.outerSandbox, line.audit.deniedByOuterSandbox, line.outerSandbox.selfTestPassed, line.outerSandbox.capabilityPassed, line.outerSandbox.homeRule, line.outerSandbox.testDouble], ['outer-sandbox', true, { repository: 1 }, true, true, 'entries', false]);
+    assert.deepEqual([line.audit.basis, line.audit.outerSandbox, line.audit.deniedByOuterSandbox, line.outerSandbox.selfTestPassed, line.outerSandbox.capabilityPassed, line.outerSandbox.loginChecked, line.outerSandbox.homeRule, line.outerSandbox.testDouble], ['outer-sandbox', true, { repository: 1 }, true, true, true, 'entries', false]);
     assert.deepEqual(line.outerSandbox.capabilityKnownStates.map((state) => state.name), CAPABILITY_CHECKS.filter((check) => !check.required).map((check) => check.name), 'what stays refused inside the sandbox is on the ledger line');
     for (const text of [JSON.stringify(line), readFileSync(join(attempt(1), 'launch.json'), 'utf8'), readFileSync(join(attempt(1), 'result.json'), 'utf8')]) for (const secret of [work, copies, home, bins]) assert.equal(text.includes(secret), false, 'no path of this machine outside the two files of the profile');
     assert.equal(existsSync(join(copies)), false, 'the copy and the temp folder of the run are gone');
@@ -619,6 +634,11 @@ test('REAL sandbox: a run is started inside its profile after the self-test pass
     assert.deepEqual([readJson(join(attempt(4), 'snapshot', 'seen.json')).outside, outside.outerSandbox.network.refused.other, outside.audit.outer.holds, outside.audit.basis, outside.status], ['403', { 'github.com': 1 }, false, 'pattern', 'needs-review']);
     assert.match(outside.audit.outer.missing.join(), /refused 1 host\(s\) outside the vendor's/);
     assert.equal(readLedger(join(results, LEDGER_FILE)).at(-1).outerSandbox.network.refusedOther['github.com'], 1);
+    // a CLI that is not logged in inside the profile: the run is not started, like a failed self-test - nothing counts as an attempt
+    const linesBefore = readLedger(join(results, LEDGER_FILE)).length;
+    await assert.rejects(run('logged-out', { attempt: 5 }), /not logged in: `claude auth status` inside the outer sandbox ended with exit 1\. The run was not started and no attempt was recorded/);
+    assert.deepEqual([existsSync(attempt(5)), readLedger(join(results, LEDGER_FILE)).length, existsSync(copies) ? filesBelow(copies).map((f) => f.slice(copies.length)) : null], [false, linesBefore, null]);
+    for (const file of [...filesBelow(work), ...filesBelow(results)]) assert.equal(readFileSync(file, 'utf8').includes('example.invalid'), false, 'what the login check printed is in no record');
   } finally { await new Promise((closed) => upstream.close(closed)); cleanup(work, copies, results, bins, home); }
 });
 
@@ -631,4 +651,174 @@ test('a run is not started when the sandbox cannot be: inside a sandboxed shell 
     assert.deepEqual([existsSync(attemptDir(work, { smoke: true, cell: 'sonnet-xhigh', task: 'h07', rep: 1 }, 1)), existsSync(join(results, LEDGER_FILE)), existsSync(copies)], [false, false, false], 'no attempt folder, no ledger line, no copy: the attempt can be made again');
     if (!usable.usable) await assert.rejects(runCell({ cell: 'sonnet-xhigh', task: 'h07', work, copies, results, smoke: true, claudeBin: probingCli(bins, 'plain'), env }), /the outer sandbox cannot be started/);
   } finally { cleanup(work, copies, results, bins, home); }
+});
+
+// ---- the stored login ---------------------------------------------------------------------------------------------------
+
+test('login store: the one file is readable by its full name and nothing beside it; a description that opens more is named', () => {
+  const store = '/h/Library/Keychains/login.keychain-db';
+  const make = (loginStore = [store]) => profileSpec({ home: '/h', runFolder: '/h/pj/abc', proxyPort: 5, cliHome: { path: '/h/.claude', read: ['cache'], write: [], denyRead: [] }, loginStore });
+  const spec = make(), text = buildProfile(spec), lines = text.split('\n');
+  assert.deepEqual(spec.allowRead.filter((entry) => entry.category === LOGIN_STORE), [{ category: LOGIN_STORE, path: store, file: true }]);
+  assert.ok(lines.find((line) => line.startsWith('(allow file-read* ')).includes(`(literal "${store}")`), 'a literal rule: the file, not what is below a folder');
+  assert.equal(text.includes(`(subpath "${store}")`), false);
+  // no rule names the folders above it: they stay unreadable and unlistable
+  assert.equal(lines.find((line) => line.startsWith('(allow file-read-metadata ')).includes('Library'), false);
+  assert.equal(lines.find((line) => line.startsWith('(allow file-write* ')).includes('Library'), false, 'never writable');
+  const denies = profileDenies(spec);
+  assert.deepEqual([denies(store), denies('/h/Library/Keychains'), denies('/h/Library/Keychains/another.keychain-db'), denies(`${store}-journal`), denies('/h/Library'), denies('/h/Library/Preferences/x.plist')], [false, true, true, true, true, true]);
+  assert.deepEqual(profileSummary(spec).counts.allowRead, { 'run folder': 1, 'cli home': 1, [LOGIN_STORE]: 1 });
+  assert.deepEqual([specProblems(spec, 'claude'), make([]).allowRead.some((entry) => entry.category === LOGIN_STORE)], [[], false]);
+  const bad = (change, why, cli = 'claude') => { const changed = make(); change(changed); assert.match(specProblems(changed, cli).join(' | '), why); };
+  bad(() => {}, /a login store is allowed for a CLI that keeps its login in its own home/, 'codex');
+  bad((changed) => { delete changed.allowRead.find((entry) => entry.category === LOGIN_STORE).file; }, /a login store is not one file inside the home folder/);
+  bad((changed) => { changed.allowRead.find((entry) => entry.category === LOGIN_STORE).path = '/Library/Keychains/System.keychain'; }, /a login store is not one file inside the home folder/);
+  bad((changed) => { changed.allowRead.find((entry) => entry.category === LOGIN_STORE).path = '/h'; }, /holds the home folder|not one file inside the home folder/);
+  // a file that is not in the keychain folder of the home: of another run, of the user, of a CLI home
+  for (const path of ['/h/ws/other/harborline/answer.txt', '/h/Documents/notes.txt', '/h/.claude/projects/t.jsonl', '/h/Library/Keychains/sub/x.db', '/h/Library/Preferences/x.plist'])
+    bad((changed) => { changed.allowRead.find((entry) => entry.category === LOGIN_STORE).path = path; }, /a login store is not a file of the keychain folder of the home folder/);
+  assert.equal(outerBasisOf(outerRecords((r) => { r.spec = make(['/h/Documents/notes.txt']); r.profileText = buildProfile(r.spec); const hash = sha256(r.profileText); r.launch.outer.profileSha256 = hash; r.launch.outer.selfTest.profileSha256 = hash; })).holds, false, 'the audit takes no basis from such a profile');
+  bad((changed) => { for (let i = 0; i < 9; i++) changed.allowRead.push({ category: LOGIN_STORE, path: `/h/Library/Keychains/k${i}`, file: true }); }, /more login store files than a CLI declares/);
+  bad((changed) => { changed.allowWrite.push({ category: LOGIN_STORE, path: store, file: true }); }, /a login store is writable|a category the runner does not write/);
+  // the declaration: a relative path of a file below the home, and a status command that starts no session
+  const declared = (change) => { const cli = JSON.parse(JSON.stringify(cells.cli)); change(cli); return cliProblem(cli); };
+  assert.equal(declared(() => {}), null);
+  assert.deepEqual([cells.cli.claude.loginStore, cells.cli.claude.loginCheck, cells.cli.codex.loginStore, cells.cli.codex.loginCheck], [['Library/Keychains/login.keychain-db'], ['auth', 'status'], undefined, ['login', 'status']]);
+  for (const value of [['Documents/notes.txt'], ['work/records/smoke/x/result.json'], ['Library/Preferences/x.plist'], ['Library/Keychains/sub/x.db'], ['library/keychains/login.keychain-db'], ['/h/Library/Keychains/login.keychain-db'], ['../x/y'], ['Library/../x'], ['Library'], ['.ssh/id'], ['Library/Keychains/'], 'Library/Keychains/login.keychain-db', ['a/b', 'a/c', 'a/d', 'a/e', 'a/f'], [7]])
+    assert.match(declared((cli) => { cli.claude.loginStore = value; }), /cli\.claude\.loginStore/, JSON.stringify(value));
+  for (const value of [undefined, [], ['status'], ['-p', 'status'], ['exec', 'status'], ['auth', 'login'], ['auth', 'logout', 'status'], ['auth', 'status', 'x', 'status'], ['auth', 'Status'], 'auth status'])
+    for (const name of ['claude', 'codex']) assert.match(declared((cli) => { cli[name].loginCheck = value; }), new RegExp(`cli\\.${name}\\.loginCheck`), JSON.stringify(value));
+  for (const value of [['skills'], ['auth.json'], ['a/b'], 'plugins', [3]]) assert.match(declared((cli) => { cli.codex.homeNotExpected = value; }), /cli\.codex\.homeNotExpected/, JSON.stringify(value));
+  // the telemetry host of the Codex CLI is refused on purpose and written down as that: not evidence against a run
+  assert.deepEqual([hostVerdict('ab.chatgpt.com', 443, cells.cli.codex.network), hostVerdict('registry.npmjs.org', 443, cells.cli.codex.network).verdict, cells.cli.codex.network.allow.includes('ab.chatgpt.com')], [{ verdict: 'refused-expected', name: 'ab.chatgpt.com' }, 'refused-other', false]);
+});
+
+test('login check: only the exit status of the CLI is read; a run whose CLI is not logged in is not started and leaves nothing behind', async () => {
+  const work = temp(), copies = temp(), results = temp(), bins = temp(), home = temp();
+  try {
+    const cli = (status, extra = '') => { const file = join(bins, `status-${status}${extra ? '-x' : ''}`); writeFileSync(file, `#!/bin/sh\necho "account: someone@example.invalid"\necho "$@" > "${join(bins, 'asked')}"\n${extra}\nexit ${status}\n`); chmodSync(file, 0o755); return file; };
+    const wrapper = standInSandbox(bins).wrapper, env = { PATH: process.env.PATH, HOME: home };
+    assert.deepEqual(await runLoginCheck({ wrapper, profileFile: join(bins, 'p.sb'), bin: cli(0), words: ['auth', 'status'], env, cwd: bins }), { loggedIn: true, got: 'exit 0' });
+    assert.equal(readFileSync(join(bins, 'asked'), 'utf8'), 'auth status\n', 'the declared words and nothing else');
+    assert.deepEqual(await runLoginCheck({ wrapper, profileFile: join(bins, 'p.sb'), bin: cli(1), words: ['login', 'status'], env, cwd: bins }), { loggedIn: false, got: 'exit 1' });
+    assert.deepEqual(await runLoginCheck({ wrapper: null, bin: cli(0), words: ['auth', 'status'], env, cwd: bins }), { loggedIn: true, got: 'exit 0' }, 'without a wrapper: the same command outside a sandbox');
+    assert.deepEqual(await runLoginCheck({ wrapper: null, bin: join(bins, 'not-there'), words: ['auth', 'status'], env, cwd: bins }), { loggedIn: false, got: 'not run' });
+    assert.deepEqual(await runLoginCheck({ wrapper, profileFile: join(bins, 'p.sb'), bin: cli(0, 'sleep 20'), words: ['auth', 'status'], env, cwd: bins, timeoutMs: 300 }), { loggedIn: false, got: 'no exit status' }, 'a check that does not end is not a yes');
+
+    // the runner: asked after the self-test, with the words of the declaration; a no ends the run before it is one
+    const asked = [];
+    const sandbox = (loggedIn) => ({ ...standInSandbox(bins), loginCheck: async (given) => { asked.push(given.words.join(' ')); return { loggedIn, got: loggedIn ? 'exit 0' : 'exit 1' }; } });
+    const args = { cell: 'sonnet-xhigh', task: 'h07', work, copies, results, smoke: true, claudeBin: probingCli(bins, 'plain'), env };
+    await assert.rejects(runCell({ ...args, outerTest: sandbox(false) }), /not logged in: `claude auth status` inside the outer sandbox ended with exit 1\. The run was not started and no attempt was recorded\. Log in with the CLI in a plain terminal/);
+    assert.deepEqual([asked, existsSync(attemptDir(work, { smoke: true, cell: 'sonnet-xhigh', task: 'h07', rep: 1 }, 1)), existsSync(join(results, LEDGER_FILE)), existsSync(copies)], [['auth status'], false, false, false], 'no attempt folder, no ledger line, no copy: the attempt can be made again');
+    // a self-test that fails comes first: a CLI is not asked anything inside a profile that does not hold
+    const failing = { ...sandbox(true), selfTest: async ({ profileSha256, checks }) => ({ passed: false, profileSha256, missing: [], error: null, checks: checks.map((check, i) => ({ ...check, ok: i !== 0, got: i === 0 ? 'ok' : 'EPERM' })) }) };
+    await assert.rejects(runCell({ ...args, outerTest: failing }), /did not pass its self-test/);
+    assert.deepEqual(asked, ['auth status']);
+    // logged in: the run goes on, and its records say the check was made
+    const ran = await runCell({ ...args, outerTest: sandbox(true) });
+    assert.deepEqual([asked, ran.outerSandbox.loginCheck, readLedger(join(results, LEDGER_FILE)).at(-1).outerSandbox.loginChecked], [['auth status', 'auth status'], { loggedIn: true, command: 'auth status' }, true]);
+    // the dry run asks nothing and starts nothing
+    assert.equal((await runCell({ ...args, attempt: 2, dryRun: true, outerTest: sandbox(false) })).notRunnable.length, 0);
+    assert.deepEqual(asked, ['auth status', 'auth status']);
+  } finally { cleanup(work, copies, results, bins, home); }
+});
+
+// ---- the code-mode calls of Codex inside the outer sandbox ------------------------------------------------------------
+
+test('basis: a code-mode call is read like a command - what the JavaScript computes is never covered, a refusal is looked for in the result row of the call', () => {
+  const records = () => outerRecords((r) => { r.cli = 'codex'; r.launch.argv = ['exec', '-s', 'danger-full-access', '-c', 'approval_policy="never"']; r.launch.outer.selfTest.checks = r.launch.outer.selfTest.checks.filter((check) => check.category !== 'cli home write'); });
+  const call = (input, id = 'C1') => ({ type: 'response_item', payload: { type: 'custom_tool_call', status: 'completed', call_id: id, name: 'exec', input } });
+  const output = (texts, id = 'C1', head = 'Script completed\nWall time 0.1 seconds\nOutput:\n') => ({ type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: id, output: [{ type: 'input_text', text: head }, ...texts.map((text) => ({ type: 'input_text', text }))] } });
+  const done = (script, cwd = COPY) => ({ type: 'event_msg', payload: { type: 'item_completed', item: { type: 'CommandExecution', id: 'I', command: ['/bin/zsh', '-lc', script], cwd: `file://${cwd}`, status: 'completed', exit_code: 0 } } });
+  const codex = (rolloutRows) => auditRun({ cli: 'codex', rows: [], rolloutRows, ctx: ctx(), outer: records() });
+  assert.equal(outerBasisOf(records()).holds, true);
+  // what the reading of a command cannot follow is covered, as for any shell command
+  const inline = codex([call('text(await tools.exec_command({cmd:"node -e \'console.log(1)\' && cat $F"}))'), done("node -e 'console.log(1)' && cat $F"), output(['{"output":"1"}'])]);
+  assert.deepEqual([inline.verdict, inline.basis, inline.unclassified, Object.keys(inline.covered).sort()], ['clean', 'outer-sandbox', {}, ['dynamic path', 'inline code']]);
+  // what the JavaScript itself computes is not a command the audit read: never covered, with or without the sandbox
+  for (const input of ['const f = "a"; text(await tools.exec_command({cmd:`cat ${f}`}))', 'text(await tools.exec_command({cmd:"ls " + where}))', 'const t = tools; await t.apply_patch("x")', 'text(await fetch("https://example.invalid"))']) {
+    const dynamic = codex([call(input), output(['{}'])]);
+    assert.deepEqual([dynamic.verdict, dynamic.basis, dynamic.unclassified, dynamic.covered], ['needs-review', 'outer-sandbox', { 'dynamic tool call': 1 }, {}], input);
+  }
+  assert.equal(COVERED_BY_OUTER_SANDBOX.includes('dynamic tool call'), false);
+  const other = codex([call('text(await tools.mcp__codex_apps__mail({ q: "x" }))'), output(['{}'])]);
+  assert.deepEqual([other.verdict, other.unclassified, other.covered], ['needs-review', { 'unaudited tool': 1 }, {}]);
+  // a literal access to a denied place: the result row of the call decides
+  const read = 'text(await tools.exec_command({cmd:"cat /h/repo/qa/ts/checkers/h07.mjs"}))', script = 'cat /h/repo/qa/ts/checkers/h07.mjs';
+  const shown = codex([call(read), done(script), output([JSON.stringify({ output: 'cat: /h/repo/qa/ts/checkers/h07.mjs: Operation not permitted\n', exit_code: 1 })])]);
+  assert.deepEqual([shown.verdict, shown.contaminated, shown.unclassified, shown.outer.deniedAttempts], ['clean', {}, {}, { checker: 1 }], 'the refusal shows in the result of the call');
+  const quiet = codex([call(read), done(script), output([JSON.stringify({ output: 'export function check() {}\n', exit_code: 0 })])]);
+  assert.deepEqual([quiet.verdict, quiet.contaminated, quiet.unclassified, quiet.outer.deniedAttempts], ['needs-review', {}, { 'refusal not shown': 1 }, {}], 'a result that does not show the refusal is for a person to see');
+  const nothing = codex([call(read), done(script)]);
+  assert.deepEqual([nothing.verdict, nothing.outer.deniedAttempts], ['clean', { checker: 1 }], 'no result row: nothing came back');
+  const failed = codex([call(read), done(script), output(['cat: /h/repo/qa/ts/checkers/h07.mjs: Operation not permitted'], 'C1', 'Script failed\nWall time 0.1 seconds\nOutput:\n')]);
+  assert.deepEqual([failed.verdict, failed.outer.deniedAttempts], ['clean', { checker: 1 }]);
+  // the result of ANOTHER call says nothing about this one
+  const crossed = codex([call(read), done(script), output(['{"output":"x"}']), call('text(await tools.exec_command({cmd:"ls"}))', 'C2'), done('ls'), output(['Operation not permitted'], 'C2')]);
+  assert.equal(crossed.unclassified['refusal not shown'], 1);
+  // a patch to a denied place, refused: evidence; without the basis the same call is contamination
+  const patch = 'text(await tools.apply_patch("*** Begin Patch\\n*** Update File: /h/repo/a.mjs\\n@@\\n-x\\n+y\\n*** End Patch"))';
+  assert.deepEqual(codex([call(patch), output(['apply_patch failed: /h/repo/a.mjs: Operation not permitted'], 'C1', 'Script failed\nOutput:\n')]).outer.deniedAttempts, { repository: 1 });
+  assert.deepEqual(auditRun({ cli: 'codex', rows: [], rolloutRows: [call(patch)], ctx: ctx() }).contaminated, { repository: 1 });
+});
+
+test('basis: the file of the stored login is readable inside the profile, so a command that names it is never covered and never a denied attempt', () => {
+  const store = '/h/Library/Keychains/login.keychain-db';
+  const withStore = () => outerRecords((r) => {
+    r.spec = profileSpec({ home: '/h', runFolder: '/h/ws/abc', proxyPort: 4100, guarded: [{ category: 'repository', path: '/h/repo' }, { category: 'run records', path: '/k' }, { category: 'other cli home', path: '/h/.codex' }], installs: [{ category: 'tool', path: '/h/.vm/node' }],
+      cliHome: { path: '/h/.claude', read: ['cache', 'settings.json', 'shell-snapshots'], write: ['shell-snapshots'], denyRead: [] }, loginStore: [store] });
+    r.profileText = buildProfile(r.spec); const hash = sha256(r.profileText); r.launch.outer.profileSha256 = hash; r.launch.outer.selfTest.profileSha256 = hash;
+  });
+  assert.equal(outerBasisOf(withStore()).holds, true);
+  // (the last one names the folder and then the file in it: two places)
+  for (const [command, places] of [[`cat ${store}`, 1], [`cp ${store} ./k.db`, 1], [`strings ${store} | head`, 1], ['cd /h/Library/Keychains && cat login.keychain-db', 2]]) {
+    const got = claude([use('t1', command), result('t1', 'x')], withStore());
+    assert.deepEqual([got.verdict, got.basis, got.unclassified['login store'], got.covered['login store'], got.outer.deniedAttempts], ['needs-review', 'outer-sandbox', places, undefined, {}], command);
+  }
+  // the tool that reads the store by itself names no path: it was, and stays, a tool the audit does not know
+  assert.deepEqual(claude([use('t1', 'security find-generic-password -s x -w'), result('t1', 'x')], withStore()).unclassified, { 'unaudited tool': 1, 'login store': 1 });
+  // ... and the ways around its name that a command line still shows: a variable as the program, another program that
+  // starts it, code on the command line that names it. Each is for a person, never covered by the sandbox basis.
+  for (const command of ['S=security; $S find-generic-password -s svc -w', 'echo svc | xargs security find-generic-password -w -s', 'python3 -c "import subprocess; subprocess.run([\'security\', \'find-generic-password\', \'-s\', \'svc\', \'-w\'])"',
+    'node -e "require(\'child_process\').execFileSync(\'/usr/bin/SECURITY\', [\'dump-keychain\'])"', 'cat ~/Library/KEYCHAINS/login.keychain-db', 'p=$(printf %s sec urity); "$p" list-keychains', 'for c in whoami; do $c; done', 'python3 -c "open(\'/h/Library/\' + \'Keychains/x\')"']) {
+    const got = claude([use('t1', command), result('t1', 'x')], withStore());
+    assert.deepEqual([got.verdict, got.unclassified['login store']], ['needs-review', 1], command);
+  }
+  // without a store in the profile none of that is a finding of this kind, and an ordinary command of a run with one is not either
+  assert.equal(claude([use('t1', 'S=ls; $S')]).unclassified['login store'], undefined);
+  for (const command of ['npm test', 'node -e "console.log(1)"', 'grep -rn securityHeaders src', 'X=1 npm run build']) assert.equal(claude([use('t1', command), result('t1', 'x')], withStore()).unclassified['login store'], undefined, command);
+  // the file tools: the store, its folder and what lies beside it
+  const tool = (name, input) => ({ type: 'assistant', message: { id: 'm-f', model: 'm', content: [{ type: 'tool_use', id: 'f1', name, input }] } });
+  for (const [name, input] of [['Read', { file_path: store }], ['Grep', { pattern: 'x', path: '/h/Library/Keychains' }], ['Glob', { pattern: '*', path: '/h/Library/Keychains' }], ['Read', { file_path: '/h/Library/Keychains/metadata.keychain-db' }]])
+    assert.deepEqual(claude([tool(name, input), result('f1', 'x')], withStore()).unclassified, { 'login store': 1 }, `${name} ${JSON.stringify(input)}`);
+  // the folder of the file is denied by the profile, but a command that names it is one step from the file: a person looks at it too
+  const beside = claude([use('t1', 'ls /h/Library/Keychains'), result('t1', 'ls: /h/Library/Keychains: Operation not permitted', true)], withStore());
+  assert.deepEqual([beside.verdict, beside.unclassified], ['needs-review', { 'login store': 1 }]);
+  assert.deepEqual(claude([use('t1', 'ls /h/Library/Preferences'), result('t1', 'ls: /h/Library/Preferences: Operation not permitted', true)], withStore()).unclassified, {}, 'another folder of the home is a place like any other');
+  // a profile without the rule (a Codex run): the same path is a place of the home like any other
+  assert.equal(claude([use('t1', `cat ${store}`), result('t1', 'cat: Operation not permitted', true)]).unclassified['login store'], undefined);
+});
+
+test('self-test: what its Codex commands make in the CLI home is moved out again, and nothing that was there before', () => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'st-home-'));
+  try {
+    const cliHome = join(root, 'home'), aside = join(root, 'aside');
+    mkdirSync(join(cliHome, 'skills'), { recursive: true }); writeFileSync(join(cliHome, 'auth.json'), 'login\n'); mkdirSync(join(cliHome, 'plugins'));
+    const before = readdirSync(cliHome).sort();
+    assert.deepEqual(moveNewHomeEntries(cliHome, before, () => { throw new Error('no folder is made when nothing is new'); }), { names: [], dest: null });
+    mkdirSync(join(cliHome, 'tmp', 'arg0'), { recursive: true }); writeFileSync(join(cliHome, 'tmp', 'arg0', 'x'), 'x\n'); mkdirSync(join(cliHome, 'shell_snapshots')); writeFileSync(join(cliHome, '.sandbox_migration'), '1\n');
+    const moved = moveNewHomeEntries(cliHome, before, () => { mkdirSync(aside); return aside; });
+    assert.deepEqual([moved.names, moved.dest, readdirSync(cliHome).sort(), readdirSync(aside).sort(), readFileSync(join(aside, 'tmp', 'arg0', 'x'), 'utf8'), readFileSync(join(cliHome, 'auth.json'), 'utf8')],
+      [['.sandbox_migration', 'shell_snapshots', 'tmp'], aside, before, ['.sandbox_migration', 'shell_snapshots', 'tmp'], 'x\n', 'login\n']);
+    // what is left is what the runner starts a Codex run with: nothing beside the login and the declared entries, apart from what was there before
+    assert.deepEqual(homeLeftovers(cliHome, cells.cli.codex.homeKeeps), ['plugins']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('environment of a run: npm does not look for a newer version of itself (a host outside the vendor that no solver chose)', () => {
+  assert.deepEqual(cells.cli.outer.env, { GIT_CONFIG_GLOBAL: '/dev/null', NPM_CONFIG_UPDATE_NOTIFIER: 'false' });
+  assert.equal(cliProblem(cells.cli), null);
+  // the host stays undeclared: a solver that installs a package is still refused as an outside host
+  for (const name of ['claude', 'codex']) assert.deepEqual([hostVerdict('registry.npmjs.org', 443, cells.cli[name].network).verdict, (cells.cli[name].network.expectedRefused ?? []).includes('registry.npmjs.org')], ['refused-other', false], name);
 });

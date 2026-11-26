@@ -18,7 +18,7 @@
     "stage3MaxRuns": 40
   },
   "cli": {
-    "outer": { "kind": "sandbox-exec", "tools": ["node", "npm", "npx", "git", "python3"], "env": { "GIT_CONFIG_GLOBAL": "/dev/null" } },
+    "outer": { "kind": "sandbox-exec", "tools": ["node", "npm", "npx", "git", "python3"], "env": { "GIT_CONFIG_GLOBAL": "/dev/null", "NPM_CONFIG_UPDATE_NOTIFIER": "false" } },
     "claude": {
       "tools": ["Bash", "Read", "Edit", "Write", "Glob", "Grep"],
       "bash": "outer-sandbox",
@@ -29,15 +29,21 @@
       "denyReadKeeps": ["shell-snapshots", "session-env", "settings.json", "policy-limits.json", "policy-limits.json.signature.json", "policy-limits.json.stamp.json", "remote-settings.json", "remote-settings.json.signature.json", "remote-settings.json.synced-at", "plugins", "cache", ".claude.json"],
       "homeWrites": ["shell-snapshots", "session-env"],
       "builtinPlugins": ["cc-plugin-sec-default", "cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy", "cc-plugin-plugin-authoring", "cc-plugin-easel"],
+      "loginStore": ["Library/Keychains/login.keychain-db"],
+      "loginCheck": ["auth", "status"],
       "network": { "allow": ["api.anthropic.com", "platform.claude.com"], "vendorSuffixes": ["anthropic.com", "claude.ai", "claude.com"], "expectedRefused": ["http-intake.logs.us5.datadoghq.com"] }
     },
     "codex": {
       "sandbox": "danger-full-access",
       "approvalPolicy": "never",
       "session": "persisted",
-      "extraConfig": ["history.persistence=\"none\"", "web_search=\"disabled\""],
-      "homeKeeps": ["auth.json", "auth.json.lock", "auth.lock", "installation_id", "models_cache.json", "version.json", "cache", "plugins", "skills"],
-      "network": { "allow": ["chatgpt.com", "auth.openai.com", "api.openai.com"], "vendorSuffixes": ["openai.com", "chatgpt.com", "oaistatic.com", "openai.org"], "expectedRefused": [] }
+      "extraConfig": ["history.persistence=\"none\"", "web_search=\"disabled\"",
+        "features.apps=false", "features.plugins=false", "features.remote_plugin=false", "features.plugin_sharing=false", "features.tool_suggest=false", "features.skill_mcp_dependency_install=false",
+        "analytics.enabled=false", "otel.metrics_exporter=\"none\""],
+      "homeKeeps": ["auth.json", "auth.json.lock", "auth.lock", "installation_id", "models_cache.json", "version.json", "skills"],
+      "homeNotExpected": ["plugins", "cache"],
+      "loginCheck": ["login", "status"],
+      "network": { "allow": ["chatgpt.com", "auth.openai.com", "api.openai.com"], "vendorSuffixes": ["openai.com", "chatgpt.com", "oaistatic.com", "openai.org"], "expectedRefused": ["ab.chatgpt.com"] }
     }
   },
   "models": {

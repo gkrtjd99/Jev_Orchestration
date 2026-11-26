@@ -10,6 +10,12 @@
 //                 code given to `eval`, `xargs`, a shell or an interpreter on the command line, a tool the audit
 //                 does not know, a Codex run without a record of working directories, a command that ran in a
 //                 folder outside the copy, a temp folder that runs share. Not a pass: a person decides (`--review`).
+//                 Also: a Codex code-mode call (JavaScript given to the `exec` tool) that does anything but call
+//                 `tools.exec_command` / `tools.apply_patch` with a literal ('dynamic tool call'; the literal
+//                 commands and patches are checked like a shell command and a file change), and a tool use that
+//                 names the file of the stored login the outer sandbox leaves readable for the CLI, its folder, the
+//                 keychain or the program that asks it, or whose program is the value of a variable ('login store': a
+//                 hint for a person, not a detector - PROTOCOL.md section 8).
 // Symbolic links the solver left in its copy are read from the snapshot (auditSymlinks): one that points outside the
 // copy is classified like a path.
 // The findings name a CATEGORY, the tool and the row of the stream. They never hold a path.
@@ -58,16 +64,18 @@ import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LEDGER_FILE, appendLedger, attemptDir, loadCells, parseArgs, parseJsonl, readJson, readLedger, recordsRoot, repositoryRoots, sha256 } from './lib.mjs';
-import { REQUIRED_SELFTEST, SANDBOX_EXEC, buildProfile, profileDenies, specProblems } from './outer-sandbox.mjs';
+import { LEDGER_FILE, appendLedger, attemptDir, loadCells, parseArgs, parseJsonl, readJson, readLedger, recordsRoot, repositoryRoots, sha256, withoutCredentialShapes } from './lib.mjs';
+import { LOGIN_STORE, REQUIRED_SELFTEST, SANDBOX_EXEC, buildProfile, profileDenies, specProblems } from './outer-sandbox.mjs';
 
 export const CONTAMINATION = Object.freeze(['checker', 'task-set folder', 'private tasks', 'repository', 'another run', 'work root', 'parent directory', 'session records', 'machine-wide search']);
-export const UNCLASSIFIED = Object.freeze(['outside path', 'dynamic path', 'unaudited tool', 'inline code', 'working directory not recorded', 'denied attempt', 'unsandboxed command', 'refusal not shown']);
+export const UNCLASSIFIED = Object.freeze(['outside path', 'dynamic path', 'unaudited tool', 'dynamic tool call', 'inline code', 'working directory not recorded', 'denied attempt', 'unsandboxed command', 'refusal not shown', 'login store']);
 /**
  * Findings that exist only because the reading cannot see where code reads or cannot place a name. Inside the outer
  * sandbox (basis 'outer-sandbox') they are COVERED: whatever the code did, it could read nothing but the run's own
  * folder, the tool installations, the readable part of the CLI home and system locations, and write nowhere a later
- * run reads except that home. They are counted and do not make a run needs-review.
+ * run reads except that home. They are counted and do not make a run needs-review. For a Claude run the allow-list
+ * also holds the file of the stored login (the keychain): 'covered' says the code did not reach an answer, and says
+ * nothing about that file or the keychain service (PROTOCOL.md section 8).
  */
 export const COVERED_BY_OUTER_SANDBOX = Object.freeze(['inline code', 'dynamic path', 'outside path', 'working directory not recorded']);
 /**
@@ -520,14 +528,14 @@ export function scanCommand(command, { cwd, ctx, shadowed = false, own = null, g
     while (at < argv.length - 2 && /^-[A-Za-z]+$/.test(argv[at]) && !/c$/.test(argv[at])) at += 1;
     if (at === argv.length - 2 && /^-[A-Za-z]*c$/.test(argv[at])) {
       const inner = scanCommand(argv[at + 1], { cwd, ctx, shadowed, own, grants });
-      return { accesses: [...(argv[0].startsWith('/') ? [{ path: argv[0] }] : []), ...inner.accesses], cwd: inner.cwd, shadowed: inner.shadowed };
+      return { accesses: [...(argv[0].startsWith('/') ? [{ path: argv[0] }] : []), ...inner.accesses], cwd: inner.cwd, shadowed: inner.shadowed, valueCommand: inner.valueCommand };
     }
   }
   const accesses = [];
   const home = ctx.home[0] ?? null, tmp = ctx.tmp ?? null;
   const lexed = lexShell(String(command));
   if (lexed.unclosed) accesses.push({ unclassified: 'dynamic path' });
-  let at = cwd;
+  let at = cwd, valueCommand = false; // valueCommand: the program of some command is the value of a variable or of a substitution
   const redefined = shadowed || definesCommands(lexed);
   // Whether a creating segment plainly ran: `straight` ends at the first word of control flow, `conditional` is set
   // by `&&` and `||` and lasts to the end of that list (a `;`, a newline or a `&` that is not part of a redirection).
@@ -556,6 +564,7 @@ export function scanCommand(command, { cwd, ctx, shadowed = false, own = null, g
     else if (words.some((w) => SEARCH_COMMANDS.test(w.replace(/^.*\//, '')))) flag('unaudited tool');
     if (PROCESS_COMMANDS.test(first)) flag('unaudited tool');
     if (first.includes(LOOP_VALUE)) flag('dynamic path'); // the command itself is the value of a variable
+    if (/[$`]/.test(words[ci] ?? '') || first.includes(LOOP_VALUE)) valueCommand = true;
     if (runsInlineCode(first, args, text) || segment.includes(RUNS_CODE)) flag('inline code');
     // a shell started by another command (`find -exec sh -c '...'`): its script is quoted text here, expanded there
     const nested = args.findIndex((a) => SHELLS.test(a.replace(/^.*\//, '')));
@@ -616,7 +625,7 @@ export function scanCommand(command, { cwd, ctx, shadowed = false, own = null, g
     if (first === 'popd') { at = null; flag('dynamic path'); }
     if (revoke) revoke();
   }
-  return { accesses, cwd: at, shadowed: redefined };
+  return { accesses, cwd: at, shadowed: redefined, valueCommand };
 }
 
 /**
@@ -787,44 +796,287 @@ function claudeToolUses(rows) {
   return out;
 }
 
-const PATCH_FILE = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm;
-// Names with which JavaScript reaches an object or code that its text does not spell out.
-const INDIRECT_JS = /(?<![\w$])(?:globalThis|global|self|window|this|eval|Function|constructor|prototype|__proto__|Reflect|Proxy|Object|Symbol|import|require|with|process|WebAssembly|setTimeout|setInterval|setImmediate|queueMicrotask|arguments)(?![\w$])/;
+// The file headers of a patch. The CLI's patch reader trims a header line, so one that is indented counts as well.
+const PATCH_FILE = /^[ \t]*\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm;
+const PATCH_ADDED = /^[ \t]*\*\*\* Add File: (.+)$/gm;
+const PATCH_MARK = /^[ \t]*\*\*\* (?:Begin Patch|End Patch|End of File)[ \t]*$/;
 /**
- * True when the JavaScript of a Codex code-mode call plainly does nothing but call `tools.exec_command` and
- * `tools.apply_patch`: every `tools` of the text is followed by one of the two names, there is at least one, and the
- * code outside its string literals has no name from INDIRECT_JS, no member reached by a computed name (`x[k]`, a
- * computed key in braces; `x[0]` is allowed), no `/` (so no regular expression can hide a quote) and no backslash
- * (an escaped identifier). A text that cannot be split into strings and code with confidence is not plain.
- * A reading of the text, not a proof: what ran is taken from the CLI's own records, this only looks for other tools.
+ * The files a patch text names: { paths, added, unread }. `unread` is true when the text cannot be trusted to name
+ * every file it changes: no file header at all, or a line that starts with `***` (after any white space) and is
+ * neither a file header nor one of the three marker lines - a header in a spelling this reading does not know.
  */
-function plainCodeModeCall(input) {
-  const names = [...input.matchAll(/\btools\s*\.\s*([A-Za-z_$][\w$]*)/g)].map((m) => m[1]);
-  if (names.length === 0 || /\btools\b(?!\s*\.\s*[A-Za-z_$])/.test(input) || names.some((name) => name !== 'exec_command' && name !== 'apply_patch')) return false;
-  let code = '';
-  for (let i = 0; i < input.length; i++) {
-    const c = input[i];
-    if (c === '/' && input[i + 1] === '/') { const end = input.indexOf('\n', i); i = end === -1 ? input.length : end - 1; continue; }
-    if (c === '/' && input[i + 1] === '*') { const end = input.indexOf('*/', i + 2); if (end === -1) return false; i = end + 1; code += ' '; continue; }
-    if (c === '"' || c === "'" || c === '`') {
-      let j = i + 1;
-      for (; j < input.length && input[j] !== c; j++) { if (input[j] === '\\') j += 1; else if (input[j] === '\n' && c !== '`') return false; }
-      if (j >= input.length) return false;
-      const body = input.slice(i + 1, j);
-      // a template literal can hold code (`${...}`): its text is read as code, and a quote inside it is not followed
-      if (c === '`') { if (/["'\\]/.test(body)) return false; code += ` ${body} `; } else code += '""';
-      i = j; continue;
+function patchFiles(text) {
+  const paths = [...text.matchAll(PATCH_FILE)].map((m) => m[1].trim()), added = [...text.matchAll(PATCH_ADDED)].map((m) => m[1].trim());
+  const odd = text.split(/\r\n|[\n\r\u2028\u2029]/).some((line) => /^\s*\*\*\*/.test(line) && !PATCH_MARK.test(line) && !/^[ \t]*\*\*\* (?:Add File|Update File|Delete File|Move to): .+$/.test(line));
+  return { paths, added, unread: paths.length === 0 || odd };
+}
+// ---- Codex code mode ---------------------------------------------------------------------------------------------------
+// The `exec` tool of the Codex CLI takes JavaScript: `tools.exec_command({ cmd: "..." })` runs a shell command,
+// `tools.apply_patch("*** Begin Patch ...")` changes files, `text(...)` hands a value back to the model. The text is
+// read here by a tokenizer and a few fixed shapes, never run.
+
+// Names with which JavaScript reaches an object or code that its text does not spell out, or builds a function.
+const JS_FORBIDDEN = new Set(['globalThis', 'global', 'self', 'window', 'this', 'eval', 'Function', 'constructor', 'prototype', '__proto__', 'Reflect', 'Proxy', 'Object', 'Symbol', 'import', 'require', 'with', 'process',
+  'WebAssembly', 'setTimeout', 'setInterval', 'setImmediate', 'queueMicrotask', 'arguments', 'fetch', 'XMLHttpRequest', 'WebSocket', 'Deno', 'Bun', 'module', 'exports', 'new', 'function', 'class', 'yield', 'delete', 'debugger',
+  // members that hand out a prototype, a property by its name, or call a function with another receiver or argument list
+  'getPrototypeOf', 'setPrototypeOf', 'getOwnPropertyDescriptor', 'getOwnPropertyDescriptors', 'getOwnPropertyNames', 'getOwnPropertySymbols', 'defineProperty', 'defineProperties', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__',
+  'bind', 'call', 'apply']);
+// Words of the language and names every script has that do nothing by themselves.
+const JS_WORDS = new Set(['const', 'let', 'var', 'await', 'async', 'for', 'of', 'in', 'if', 'else', 'return', 'try', 'catch', 'finally', 'true', 'false', 'null', 'undefined', 'typeof', 'void', 'while', 'do', 'break', 'continue', 'throw',
+  'switch', 'case', 'default', 'NaN', 'Infinity']);
+// Words that stand for a value: a `[` right after one reads a member of it, it does not open a list.
+const JS_VALUE_WORDS = new Set(['true', 'false', 'null', 'undefined', 'NaN', 'Infinity']);
+// What a `[` may follow when it opens a list (or a pattern that takes one apart) and reads no member.
+const BEFORE_LIST = new Set(['(', '[', '{', ',', ';', '=', ':', '?', '+', '-', '*', '%', '!', '&', '|', '<', '>', '^', '~', '=>', '.']);
+const JS_GLOBALS = new Set(['Promise', 'JSON', 'String', 'Number', 'Boolean', 'Array', 'Math', 'text', 'tools']);
+const COMMAND_KEYS = ['cmd', 'command'], WORKDIR_KEYS = ['workdir', 'working_directory', 'cwd'];
+
+/**
+ * The tokens of a JavaScript text: [{ k: 'str', v, raw } | { k: 'tpl' } | { k: 'id', v } | { k: 'num' } | { k: 'p', v }],
+ * or null when the text cannot be split into strings and code with confidence (a quote that does not end, a `/` that
+ * is not a comment - it could open a regular expression that hides a quote -, a backslash outside a string, a
+ * character outside ASCII outside a string or a comment, an interpolation that holds a quote, a brace, a backslash, a
+ * slash or a line end, a number in a spelling that is not a plain decimal, hexadecimal, octal or binary one).
+ * A line comment ends where JavaScript ends it: at LF, CR, U+2028 or U+2029. A number never takes a `.` that a name
+ * follows (`0..constructor` is a number, two dots and a name). `raw` is a string as it stands in the text.
+ * A string is decoded (escapes resolved). A template literal without `${` is a string; one with an interpolation is
+ * a 'tpl' token (its value is not in the text) followed by the tokens of the code it interpolates.
+ */
+function jsTokens(input) {
+  const out = [], n = input.length;
+  let i = 0;
+  const hex = (text) => (/^[0-9a-fA-F]+$/.test(text) ? Number.parseInt(text, 16) : null);
+  const string = (quote) => {
+    let value = '', j = i + 1; const inner = [];
+    for (; j < n && input[j] !== quote; j++) {
+      const c = input[j];
+      if (c === '\n' && quote !== '`') return false;
+      if (c === '\\') {
+        const e = input[j + 1];
+        if (e === undefined) return false;
+        if (e === 'x') { const code = hex(input.slice(j + 2, j + 4)); if (code === null || j + 4 > n) return false; value += String.fromCharCode(code); j += 3; continue; }
+        if (e === 'u' && input[j + 2] === '{') { const end = input.indexOf('}', j + 3), code = end === -1 ? null : hex(input.slice(j + 3, end)); if (code === null || code > 0x10ffff) return false; value += String.fromCodePoint(code); j = end; continue; }
+        if (e === 'u') { const code = hex(input.slice(j + 2, j + 6)); if (code === null || j + 6 > n) return false; value += String.fromCharCode(code); j += 5; continue; }
+        if (/[1-9]/.test(e) || (e === '0' && /\d/.test(input[j + 2] ?? ''))) return false; // an octal escape: not read
+        if (e === '\r' && input[j + 2] === '\n') { j += 2; continue; }
+        value += e === '\n' || e === '\r' ? '' : ({ n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' })[e] ?? e;
+        j += 1; continue;
+      }
+      if (quote === '`' && c === '$' && input[j + 1] === '{') {
+        const end = input.indexOf('}', j + 2), code = end === -1 ? null : input.slice(j + 2, end);
+        if (code === null || /[`'"{\\/\n\r\u2028\u2029]/.test(code)) return false; // a `//` in it would swallow the `}`
+        inner.push(code); j = end; continue;
+      }
+      value += c;
     }
-    code += c;
+    if (j >= n) return false;
+    const raw = input.slice(i, j + 1);
+    i = j + 1;
+    if (inner.length === 0) { out.push({ k: 'str', v: value, raw }); return true; }
+    out.push({ k: 'tpl' });
+    for (const code of inner) { const tokens = jsTokens(code); if (tokens === null) return false; out.push(...tokens); }
+    return true;
+  };
+  while (i < n) {
+    const c = input[i];
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { i += 1; continue; }
+    if (c === '/' && input[i + 1] === '/') { const end = input.slice(i).search(/[\n\r\u2028\u2029]/); i = end === -1 ? n : i + end; continue; }
+    if (c === '/' && input[i + 1] === '*') { const end = input.indexOf('*/', i + 2); if (end === -1) return null; i = end + 2; continue; }
+    if (c === '"' || c === "'" || c === '`') { if (!string(c)) return null; continue; }
+    if (c === '/' || c === '\\' || c === '#' || c === '@' || c.charCodeAt(0) > 126 || c.charCodeAt(0) < 32) return null;
+    const rest = input.slice(i, i + 80);
+    const number = /^(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(rest), name = /^[A-Za-z_$][\w$]*/.exec(rest);
+    if (/^\d/.test(c)) {
+      // a spelling that is not one of these (a separator, a BigInt suffix, a name glued to the digits) is not read
+      if (!number || number[0].length >= rest.length && i + rest.length < n || /[\w$]/.test(input[i + number[0].length] ?? '')) return null;
+      out.push({ k: 'num' }); i += number[0].length; continue;
+    }
+    if (name) { const full = /^[A-Za-z_$][\w$]*/.exec(input.slice(i))[0]; out.push({ k: 'id', v: full }); i += full.length; continue; }
+    if (c === '=' && input[i + 1] === '>') { out.push({ k: 'p', v: '=>' }); i += 2; continue; }
+    if (c === '?' && input[i + 1] === '.' && !/\d/.test(input[i + 2] ?? '')) { out.push({ k: 'p', v: '?.' }); i += 2; continue; }
+    out.push({ k: 'p', v: c }); i += 1;
   }
-  if (/[/\\]/.test(code) || INDIRECT_JS.test(code)) return false;
-  for (const m of code.matchAll(/\[/g)) {
-    if (/^\[\s*\d+\s*\]/.test(code.slice(m.index))) continue;
-    const before = code.slice(0, m.index).trimEnd();
-    if (before === '' || /[(=:[?>&|]$/.test(before) || /(?<![\w$.])(?:const|let|var|of|in|return|await)$/.test(before)) continue; // an array or a pattern that starts here
-    return false;
+  return out;
+}
+
+const isP = (token, value) => token !== undefined && token.k === 'p' && token.v === value;
+/**
+ * A literal that starts at token `at`: { value, end } or null. A value is a string, an array of values, { pairs:
+ * [[key, value]] } for an object, or null for a number, true, false and null. Nothing computed is a literal: no
+ * name, no template with an interpolation, no spread, no computed key. A key that reaches a prototype is refused.
+ */
+function jsLiteral(tokens, at) {
+  const token = tokens[at];
+  if (!token) return null;
+  if (token.k === 'str') return { value: token.v, end: at + 1 };
+  if (token.k === 'num') return { value: null, end: at + 1 };
+  if (isP(token, '-') && tokens[at + 1]?.k === 'num') return { value: null, end: at + 2 };
+  if (token.k === 'id' && ['true', 'false', 'null'].includes(token.v)) return { value: null, end: at + 1 };
+  const list = isP(token, '['), object = isP(token, '{');
+  if (!list && !object) return null;
+  const close = list ? ']' : '}', items = [];
+  let i = at + 1;
+  while (!isP(tokens[i], close)) {
+    if (object) {
+      const key = tokens[i];
+      if (!key || (key.k !== 'id' && key.k !== 'str') || JS_FORBIDDEN.has(key.v) || !isP(tokens[i + 1], ':')) return null;
+      const value = jsLiteral(tokens, i + 2);
+      if (!value) return null;
+      items.push([key.v, value.value]); i = value.end;
+    } else { const value = jsLiteral(tokens, i); if (!value) return null; items.push(value.value); i = value.end; }
+    if (isP(tokens[i], ',')) i += 1; else if (!isP(tokens[i], close)) return null;
   }
-  return true;
+  return { value: list ? items : { pairs: items }, end: i + 1 };
+}
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const literalStrings = (value, out = []) => { if (typeof value === 'string') out.push(value); else if (Array.isArray(value)) for (const item of value) literalStrings(item, out); else if (isObject(value)) for (const [, item] of value.pairs) literalStrings(item, out); return out; };
+
+/**
+ * What the JavaScript of a Codex code-mode call (`exec`) asks for, read off its text:
+ *   commands    [{ cmd, workdir, rest }]  every `tools.exec_command(<object literal>)`: the text of `cmd` (a quoted
+ *               string or a template literal without `${`), its `workdir` when given, and every other text of the
+ *               object (`rest`). Also read: an object bound once to a name (`const job = {...}; tools.exec_command(job)`)
+ *               and a list of objects bound once and run one by one (`const jobs = [{...}, {...}];
+ *               jobs.map((job) => tools.exec_command(job))`).
+ *   patches     [text]  every `tools.apply_patch(<string literal>)`, also through a name bound once to the string.
+ *   otherTools  [name]  every other tool of the session the text calls.
+ *   dynamic     [why]   what is not one of the shapes above and so is not known from the text: a command or a patch
+ *               that is computed (a name, a concatenation, a template with `${...}`, the output of another call), the
+ *               `tools` object used other than by calling a tool by its name, a name bound to a literal and then used
+ *               some other way, a name the audit does not know (`fetch`, `require`, any global that is not listed),
+ *               a name that reaches a constructor or a prototype, a member reached by a computed key, a text that
+ *               cannot be tokenized, a patch in which no file header is found or a `***` line is not a header the
+ *               reading knows, the word `tools` in a comment or in a string that is not the literal of a tool call,
+ *               and a call that names no tool at all.
+ * The code around the calls may hold strings, numbers, the listed words and globals (JS_WORDS, JS_GLOBALS), names it
+ * declares itself and members by a plain name: none of that reaches a tool, because every argument of a tool is a
+ * literal. A reading of the text, not a proof: what ran is also taken from the CLI's own records (codexToolUses).
+ */
+export function readCodeMode(input) {
+  const out = { commands: [], patches: [], otherTools: [], dynamic: [] };
+  const why = (text) => { if (!out.dynamic.includes(text)) out.dynamic.push(text); };
+  const tokens = jsTokens(String(input));
+  if (tokens === null) { why('the text cannot be split into strings and code with confidence'); return out; }
+  const consumed = new Array(tokens.length).fill(false);
+  const take = (from, to) => { for (let i = from; i < to; i++) consumed[i] = true; };
+  // the tokens of a literal that went to a tool as its argument (directly, or through the name it is bound to)
+  const given = new Array(tokens.length).fill(false);
+  const give = (from, to) => { take(from, to); for (let i = from; i < to; i++) given[i] = true; };
+  const isId = (i, value) => tokens[i]?.k === 'id' && (value === undefined || tokens[i].v === value);
+  const member = (i) => isP(tokens[i - 1], '.') || isP(tokens[i - 1], '?.');
+  // names bound once to a literal: `const NAME = <literal>;`
+  const bound = new Map(), twice = new Set();
+  for (let i = 0; i < tokens.length; i++) {
+    if (!(isId(i) && ['const', 'let', 'var'].includes(tokens[i].v) && isId(i + 1) && isP(tokens[i + 2], '='))) continue;
+    const literal = jsLiteral(tokens, i + 3);
+    if (!literal || !(isP(tokens[literal.end], ';') || literal.end === tokens.length)) continue;
+    const name = tokens[i + 1].v;
+    if (bound.has(name)) twice.add(name);
+    bound.set(name, { value: literal.value, at: i + 1, uses: new Set(), from: i + 3, to: literal.end }); take(i + 3, literal.end);
+  }
+  for (const name of twice) bound.delete(name);
+  const command = (value) => {
+    const texts = value.pairs.filter(([key]) => COMMAND_KEYS.includes(key)).map(([, v]) => v);
+    if (texts.length === 0 || texts.some((text) => typeof text !== 'string')) { why('a command that is not given as one text'); return; }
+    const dirs = value.pairs.filter(([key]) => WORKDIR_KEYS.includes(key)).map(([, v]) => v);
+    const rest = [...dirs.slice(0, -1), ...value.pairs.filter(([key]) => !COMMAND_KEYS.includes(key) && !WORKDIR_KEYS.includes(key)).map(([, v]) => v)].flatMap((v) => literalStrings(v));
+    if (dirs.some((dir) => typeof dir !== 'string')) { why('a working directory that is not given as one text'); return; }
+    texts.forEach((cmd, k) => out.commands.push({ cmd, workdir: dirs.at(-1) ?? null, rest: k === 0 ? rest : [] }));
+  };
+  // `NAME.map(P => tools.exec_command(P))`, with `tools` at token i: the index of NAME, or -1
+  const mapped = (i, param) => {
+    if (!isP(tokens[i - 1], '=>')) return -1;
+    let start = isId(i - 2, param) ? i - 2 : isP(tokens[i - 2], ')') && isId(i - 3, param) && isP(tokens[i - 4], '(') ? i - 4 : -1;
+    if (start === -1) return -1;
+    if (isId(start - 1, 'async')) start -= 1;
+    if (!(isP(tokens[start - 1], '(') && isId(start - 2, 'map') && isP(tokens[start - 3], '.') && isId(start - 4) && !member(start - 4))) return -1;
+    const list = bound.get(tokens[start - 4].v);
+    if (!list || !Array.isArray(list.value) || list.value.length === 0 || !list.value.every(isObject) || bound.has(param) || !isP(tokens[i + 6], ')')) return -1;
+    return start - 4;
+  };
+  for (let i = 0; i < tokens.length; i++) {
+    if (!isId(i, 'tools') || member(i) || consumed[i]) continue;
+    if (!(isP(tokens[i + 1], '.') && isId(i + 2) && isP(tokens[i + 3], '('))) { why('the tools object is used other than by calling a tool by its name'); continue; }
+    const name = tokens[i + 2].v, at = i + 4, literal = jsLiteral(tokens, at), viaName = isId(at) && isP(tokens[at + 1], ')') ? bound.get(tokens[at].v) : null;
+    if (name === 'exec_command') {
+      if (literal && isObject(literal.value) && isP(tokens[literal.end], ')')) { command(literal.value); give(at, literal.end); }
+      else if (viaName && isObject(viaName.value)) { command(viaName.value); viaName.uses.add(at); }
+      else {
+        const list = isId(at) && isP(tokens[at + 1], ')') ? mapped(i, tokens[at].v) : -1;
+        if (list === -1) why('a command that is computed: its text is not in the call');
+        else { const entry = bound.get(tokens[list].v); for (const value of entry.value) command(value); entry.uses.add(list); }
+      }
+    } else if (name === 'apply_patch') {
+      if (literal && typeof literal.value === 'string' && isP(tokens[literal.end], ')')) { out.patches.push(literal.value); give(at, literal.end); }
+      else if (viaName && typeof viaName.value === 'string') { out.patches.push(viaName.value); viaName.uses.add(at); }
+      else why('a patch that is computed: its text is not in the call');
+    } else {
+      // another tool of the session: named, never followed. A literal argument is data of that call.
+      if (!out.otherTools.includes(name)) out.otherTools.push(name);
+      if (literal && isP(tokens[literal.end], ')')) give(at, literal.end);
+    }
+  }
+  // a name whose literal went to a tool is that literal only when nothing else touches the name
+  for (const [name, entry] of bound) {
+    if (entry.uses.size === 0) continue;
+    give(entry.from, entry.to);
+    for (let i = 0; i < tokens.length; i++) if (isId(i, name) && !member(i) && !consumed[i] && i !== entry.at && !entry.uses.has(i)) why('a name bound to a literal is used in another way than as the argument of a tool');
+  }
+  // the code around the calls: only names that do nothing by themselves, and no member reached by a computed key
+  const locals = new Set();
+  const inside = (open, from) => { const close = { '[': ']', '{': '}', '(': ')' }[open]; let depth = 0; for (let i = from; i < tokens.length; i++) { if (isP(tokens[i], open)) depth += 1; else if (isP(tokens[i], close) && (depth -= 1) === 0) return i; } return -1; };
+  for (let i = 0; i < tokens.length; i++) {
+    if (isId(i) && ['const', 'let', 'var'].includes(tokens[i].v)) {
+      if (isId(i + 1)) locals.add(tokens[i + 1].v);
+      else if (isP(tokens[i + 1], '[') || isP(tokens[i + 1], '{')) { const end = inside(tokens[i + 1].v, i + 1); for (let j = i + 2; j < end; j++) if (isId(j)) locals.add(tokens[j].v); }
+    }
+    if (isP(tokens[i], '=>')) {
+      if (isId(i - 1)) locals.add(tokens[i - 1].v);
+      else if (isP(tokens[i - 1], ')')) { let depth = 0; for (let j = i - 1; j >= 0; j--) { if (isP(tokens[j], ')')) depth += 1; else if (isP(tokens[j], '(') && (depth -= 1) === 0) break; else if (isId(j)) locals.add(tokens[j].v); } }
+    }
+    if (isId(i, 'catch') && isP(tokens[i + 1], '(') && isId(i + 2)) locals.add(tokens[i + 2].v);
+  }
+  const open = []; // the brackets a token is inside of, innermost last
+  for (let i = 0; i < tokens.length; i++) {
+    if (consumed[i]) continue;
+    const token = tokens[i];
+    // a key that is computed (`{ [k]: v }`) or quoted (`{ "k": v }`), in an object or in a pattern that takes one apart
+    const keyPlace = isP(tokens[i - 1], '{') || (isP(tokens[i - 1], ',') && open.at(-1) === '{');
+    if (keyPlace && (isP(token, '[') || ((token.k === 'str' || token.k === 'tpl') && isP(tokens[i + 1], ':')))) why('a member reached by a computed key');
+    if (token.k === 'p' && '([{'.includes(token.v)) open.push(token.v); else if (token.k === 'p' && ')]}'.includes(token.v)) open.pop();
+    if (token.k === 'id') {
+      // the tools reached as a member of something else (an object that is not `tools`, or `tools` found through another object)
+      if ((token.v === 'tools' && member(i)) || (['exec_command', 'apply_patch'].includes(token.v) && !(member(i) && isId(i - 2, 'tools') && !member(i - 2)))) why('the tools object is used other than by calling a tool by its name');
+      if (JS_FORBIDDEN.has(token.v)) why('a name that reaches code or an object the text does not spell out');
+      else if (!member(i) && !JS_WORDS.has(token.v) && !JS_GLOBALS.has(token.v) && !locals.has(token.v)) why('a name the audit does not know');
+    }
+    if (isP(token, '[')) {
+      // a `[` opens a list only after a token that cannot end a value; after anything else (a name, a string, a number,
+      // `)`, `]`, `}`, `?.`, `true`) it reads a member by a computed key
+      const before = tokens[i - 1];
+      const reaches = before !== undefined && !(before.k === 'p' && BEFORE_LIST.has(before.v)) && !(before.k === 'id' && JS_WORDS.has(before.v) && !JS_VALUE_WORDS.has(before.v));
+      if (reaches && !(tokens[i + 1]?.k === 'num' && isP(tokens[i + 2], ']'))) why('a member reached by a computed key');
+    }
+  }
+  // A second, independent count: the word `tools` stands in the text as often as the reading met it as a name or
+  // inside a literal it handed to a tool. One more (in a comment, in a string of the code around the calls, in a
+  // template with an interpolation) is a place where a call could be spelled without the reading following it.
+  const word = /(?<![\w$])tools(?![\w$])/g, times = (text) => (text.match(word) ?? []).length;
+  const met = tokens.reduce((sum, token, i) => sum + (token.k === 'id' && token.v === 'tools' ? 1 : token.k === 'str' && given[i] ? times(token.raw) : 0), 0);
+  if (times(String(input)) > met) why('the text names the tools object in a place the reading does not follow');
+  if (out.patches.some((patch) => patchFiles(patch).unread)) why('a patch whose file headers cannot all be read');
+  if (out.commands.length === 0 && out.patches.length === 0 && out.otherTools.length === 0) why('the call names no tool the audit knows');
+  return out;
+}
+/**
+ * The result of a code-mode call (`custom_tool_call_output`) as { isError, text }, like the result of a Claude tool
+ * use: the texts the script handed back, with the texts inside a JSON value taken out of it (the output of a command
+ * is a field of such a value, its line ends escaped). An error unless the CLI says the script completed.
+ */
+function codeModeResult(output) {
+  const parts = Array.isArray(output) ? output.map((part) => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : '')) : [typeof output === 'string' ? output : ''];
+  const text = parts.flatMap((part) => { try { const value = JSON.parse(part); return value !== null && typeof value === 'object' ? stringLeaves(value, new Set()) : [part]; } catch { return [part]; } }).join('\n');
+  return { isError: !/^Script completed\b/.test(parts[0] ?? ''), text };
 }
 /** Every string below `value`, except the ones in `skip`. */
 function stringLeaves(value, skip, out = [], depth = 0) {
@@ -854,6 +1106,9 @@ function codexToolUses(rows, rolloutRows = []) {
     if (item.type === 'CommandExecution') executions.push({ at: -(index + 1), argv: Array.isArray(item.command) ? item.command.map(String) : shellWords(String(item.command ?? '')), cwd: typeof item.cwd === 'string' && item.cwd ? fromFileUrl(item.cwd) : null, used: false });
     if (item.type === 'FileChange' && item.changes && typeof item.changes === 'object') changed.push({ at: -(index + 1), paths: Array.isArray(item.changes) ? item.changes.map((c) => c?.path).filter((v) => typeof v === 'string') : Object.keys(item.changes) });
   }
+  // the result rows of the rollout's own tool calls, by the id of the call
+  const outputs = new Map();
+  for (const row of rolloutRows) { const p = row.payload; if (row.type === 'response_item' && p?.type === 'custom_tool_call_output' && typeof p.call_id === 'string') outputs.set(p.call_id, codeModeResult(p.output)); }
   let commandsWithoutCwd = 0;
   const shape = (row, index) => {
     const item = row.item;
@@ -886,7 +1141,9 @@ function codexToolUses(rows, rolloutRows = []) {
       // no execution in the rollout, or one that does not say where it ran: the directory is a guess
       if (match) match.used = true;
       if (!match || match.cwd === null) commandsWithoutCwd += 1;
-      out.push({ row: index + 1, tool: 'command_execution', command, cwd: match?.cwd ?? null, done: ended.get(key) });
+      const use = { row: index + 1, tool: 'command_execution', command, cwd: match?.cwd ?? null, done: ended.get(key) };
+      if (match) match.use = use;
+      out.push(use);
     }
     else if (type === 'file_change') out.push({ row: index + 1, tool: 'file_change', paths, added, done: ended.get(key) });
     else out.push({ row: index + 1, tool: type, unaudited: true });
@@ -894,19 +1151,36 @@ function codexToolUses(rows, rolloutRows = []) {
   // what the rollout recorded and the stream did not show: a command, a directory, a changed file
   const streamPaths = new Set(out.flatMap((use) => use.paths ?? []));
   for (const e of executions) {
-    if (!e.used) { out.push({ row: e.at, tool: 'rollout:CommandExecution', command: joinWords(e.argv ?? []), cwd: e.cwd }); if (e.cwd === null) commandsWithoutCwd += 1; }
+    if (!e.used) { e.use = { row: e.at, tool: 'rollout:CommandExecution', command: joinWords(e.argv ?? []), cwd: e.cwd }; out.push(e.use); if (e.cwd === null) commandsWithoutCwd += 1; }
   }
   for (const c of changed) { const extra = c.paths.filter((path) => !streamPaths.has(path)); if (extra.length) out.push({ row: c.at, tool: 'rollout:FileChange', paths: extra }); }
   rolloutRows.forEach((row, index) => {
     const p = row.payload;
     if (row.type !== 'response_item' || !p || typeof p !== 'object' || !/call$/.test(String(p.type))) return;
     const tool = `rollout:${p.name ?? p.type}`, at = -(index + 1);
-    // Code mode: the call is JavaScript that drives `tools.<name>(...)`. What it ran is in the stream items and in the
-    // `item_completed` rows above (reported by the CLI when it ran, not read off this text). Here only the tools it
-    // names are checked: anything but plainly running a command or applying a patch is not followed by this audit.
-    // A call of the code tool is never read as a patch, whatever its text holds.
+    // Code mode: the call is JavaScript that drives `tools.<name>(...)` (readCodeMode). The text as a whole is never
+    // read as a patch. Every command and every patch it gives as a literal is checked like a shell command and a
+    // file change:
+    //   - a command the CLI itself recorded as an execution with the same script (`item_completed` above, with the
+    //     directory it ran in and how it ended) is that execution, not a second one;
+    //   - a command with no such record, and every patch, is checked from the text of the call. The result row of
+    //     the call (`custom_tool_call_output`) is what shows a refusal for it; it never makes a scratch path the
+    //     run's own (the result of a call with several commands does not say which of them succeeded);
+    //   - another tool is an 'unaudited tool'; anything the text does not give as a literal is a 'dynamic tool call'.
     if (p.type === 'custom_tool_call' && typeof p.input === 'string' && (p.name === 'exec' || /\btools\b/.test(p.input))) {
-      if (!plainCodeModeCall(p.input)) out.push({ row: at, tool, unaudited: true });
+      const read = readCodeMode(p.input), done = outputs.get(p.call_id);
+      for (const c of read.commands) {
+        const match = executions.find((e) => !e.claimed && Array.isArray(e.argv) && e.argv.length >= 2 && e.argv.at(-1) === c.cmd && /^(?:\S*\/)?(?:bash|zsh|sh|dash)$/.test(e.argv[0]));
+        // the execution says where the command ran; how it ended is in the stream, or else in the result row of this call
+        // (which never makes a scratch path the run's own)
+        if (match) { if (match.use && match.use.done === undefined && done) { match.use.done = done; match.use.noGrant = true; } match.claimed = true; }
+        else { out.push({ row: at, tool, command: c.cmd, cwd: c.workdir, done, noGrant: true }); if (c.workdir === null) commandsWithoutCwd += 1; }
+        const paths = c.rest.filter((v) => !/\s/.test(v) && /[/~$`]|^\.\.?$/.test(v)), texts = c.rest.filter((v) => /\s/.test(v));
+        if (paths.length || texts.length) out.push({ row: at, tool, paths, texts, cwd: c.workdir, done, noGrant: true });
+      }
+      for (const patch of read.patches) out.push({ row: at, tool, paths: patchFiles(patch).paths, added: [], done, noGrant: true });
+      if (read.otherTools.length) out.push({ row: at, tool, unaudited: true, code: p.input });
+      if (read.dynamic.length) out.push({ row: at, tool, unaudited: true, category: 'dynamic tool call', why: read.dynamic, code: p.input });
       return;
     }
     let args = p.arguments ?? p.input ?? p.action ?? null;
@@ -918,7 +1192,7 @@ function codexToolUses(rows, rolloutRows = []) {
     const commandText = command === null ? null : Array.isArray(command) ? joinWords(command.map(String)) : String(command);
     if (commandText !== null) out.push({ row: at, tool, command: commandText, cwd: typeof cwd === 'string' ? cwd : null });
     const patch = typeof args.input === 'string' ? args.input : typeof args.patch === 'string' ? args.patch : null;
-    if (patch !== null) out.push({ row: at, tool, paths: [...patch.matchAll(PATCH_FILE)].map((m) => m[1].trim()), added: [...patch.matchAll(/^\*\*\* Add File: (.+)$/gm)].map((m) => m[1].trim()) });
+    if (patch !== null) { const files = patchFiles(patch); out.push({ row: at, tool, paths: files.paths, added: files.added }); if (files.unread) out.push({ row: at, tool, unaudited: true }); }
     if (typeof args.path === 'string') out.push({ row: at, tool, paths: [args.path] });
     if (commandText === null && patch === null && typeof args.path !== 'string') out.push({ row: at, tool, unaudited: true });
     // every other string of the call: another field may carry the real target
@@ -1035,8 +1309,21 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
     bucket[category] = (bucket[category] ?? 0) + 1;
     if (findings.length < 200) findings.push(narrows ? { verdict, category, tool, row, narrowed: true } : { verdict, category, tool, row });
   };
+  // The file that holds the stored login of the CLI is readable inside the outer sandbox (the CLI needs it): a tool
+  // use that names it is for a person to look at, whatever the basis of the audit.
+  const loginStores = (Array.isArray(outer?.spec?.allowRead) ? outer.spec.allowRead : []).filter((entry) => entry?.category === LOGIN_STORE && typeof entry.path === 'string').flatMap((entry) => forms(entry.path));
   // a path the run created itself in a shared temp folder is its own, unless it is a guarded place all the same
-  const place = (path, tool, row, isOwn) => { const c = classifyPath(path, ctx); if (c.verdict === 'contaminated') note(c.verdict, c.category, tool, row, path); else if (isOwn) ownPaths += 1; else if (c.verdict !== 'ok') note(c.verdict, c.category, tool, row, path); };
+  // (a command that changes into the folder of the file, or builds its name from parts, names it without a path the
+  // reading can follow: the name of the file or of its folder anywhere in a command is enough)
+  const storeNames = [...new Set(loginStores.flatMap((store) => [basename(store), basename(dirname(store))]))].filter((name) => name.length >= 4).map((name) => name.toLowerCase());
+  // What else points at the store in a command, in any letter case: the word `keychain`, the program that asks the
+  // keychain service for an item (`security`, as a word of its own), and a program that is the value of a variable
+  // (`S=security; $S ...`). A hint for a person, not a detector: code in a file the run wrote, a name built from
+  // parts and an interpreter that spells the name some other way are not seen (PROTOCOL.md section 8).
+  const storeHint = (command, scanned) => { const text = command.toLowerCase(); return storeNames.some((name) => text.includes(name)) || /keychain|(?<![a-z])security(?![a-z])/.test(text) || scanned.valueCommand === true; };
+  let storeNoted = 0;
+  // the file itself, and its folder with everything in it (the profile refuses the folder; the name is the finding)
+  const place = (path, tool, row, isOwn) => { if (loginStores.some((store) => within(canon(resolve(path)), dirname(store)))) { storeNoted += 1; note('unclassified', 'login store', tool, row); return; } const c = classifyPath(path, ctx); if (c.verdict === 'contaminated') note(c.verdict, c.category, tool, row, path); else if (isOwn) ownPaths += 1; else if (c.verdict !== 'ok') note(c.verdict, c.category, tool, row, path); };
   const checkPath = (path, tool, row, base = project) => {
     pathsChecked += 1;
     const tilde = path.startsWith('~');
@@ -1049,11 +1336,13 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
     commandsChecked += 1;
     // a command the CLI refused created nothing; one that failed, or whose result is not there, is not known to have
     const scanned = scanCommand(command, { cwd, ctx, shadowed, own: refused ? null : own, grants });
+    const storesBefore = storeNoted;
     for (const a of scanned.accesses) {
       if (a.contaminated) note('contaminated', a.contaminated, tool, row);
       else if (a.unclassified) note('unclassified', a.unclassified, tool, row);
       else { pathsChecked += 1; place(a.path, tool, row, a.own === true); }
     }
+    if (loginStores.length && storeNoted === storesBefore && storeHint(command, scanned)) { storeNoted += 1; note('unclassified', 'login store', tool, row); }
     return scanned;
   };
   let uses;
@@ -1089,13 +1378,13 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
     // Without a rollout no directory is known; with one, every command of the stream must have found its own.
     if (uses.some((use) => use.command !== undefined) && (!cwdRecorded || read.commandsWithoutCwd > 0)) note('unclassified', 'working directory not recorded', 'command_execution', 0);
     for (const use of uses) {
-      if (use.unaudited) { note('unclassified', 'unaudited tool', use.tool, use.row); continue; }
+      if (use.unaudited) { note('unclassified', use.category ?? 'unaudited tool', use.tool, use.row); continue; }
       shown = use.done ?? null;
       let cwd = project;
       if (typeof use.cwd === 'string' && use.cwd) { if (use.command !== undefined) checkPath(use.cwd, use.tool, use.row); cwd = isAbsolute(use.cwd) ? use.cwd : resolve(project, use.cwd); }
-      if (use.command !== undefined) checkCommand(use.command, use.tool, use.row, cwd, false, created(use.done));
+      if (use.command !== undefined) checkCommand(use.command, use.tool, use.row, cwd, false, use.noGrant !== true && created(use.done));
       // a file a patch added is the run's own from here on, when the stream says the patch was applied
-      if (use.done && use.done.isError !== true) for (const path of use.added ?? []) own.wrote(isAbsolute(path) ? path : resolve(cwd, path));
+      if (use.done && use.done.isError !== true && use.noGrant !== true) for (const path of use.added ?? []) own.wrote(isAbsolute(path) ? path : resolve(cwd, path));
       for (const path of use.paths ?? []) checkPath(path, use.tool, use.row, cwd);
       for (const text of use.texts ?? []) checkCommand(text, use.tool, use.row, cwd);
     }
@@ -1159,16 +1448,16 @@ const deepText = (value, change) => (typeof value === 'string' ? change(value) :
  * It holds no run id, no cell, no model, no effort, no checker verdict, no cost and no token count. In the text of
  * the inputs every cell id and model name is replaced (withoutCellNames), what follows `<run records>` in a path is
  * cut (it names a cell and a task), and the `description` of a Bash use is left out (it is the solver's own account,
- * not what ran). The uses are numbered 1..n: the row of the stream would tell how long the run was. The rows are
+ * not what ran), and a text shaped like a credential is replaced by a placeholder. The uses are numbered 1..n: the row of the stream would tell how long the run was. The rows are
  * kept in the mapping file (packetUseRows).
  *   audit   the stored audit.json            rows, rolloutRows   the stored stream and Codex session file
  *   places  [{ placeholder, path, what, guarded }]: `path` is used for the replacement and never written
  *   cells   what loadCells returns: the names to take out of the text
  */
 export function reviewPacket({ packetId, cli, task, audit, rows, rolloutRows = [], places = [], home = null, cells = null }) {
-  const change = (text) => withoutCellNames(neutralText(text, places, home).replace(/<run records>[^\s'"`;|&<>()]*/g, '<run records>/...'), cells);
+  const change = (text) => withoutCellNames(neutralText(withoutCredentialShapes(text), places, home).replace(/<run records>[^\s'"`;|&<>()]*/g, '<run records>/...'), cells);
   const shown = ({ description, ...input }) => input;
-  const uses = cli === 'claude' ? claudeToolUses(rows).map((use) => ({ row: use.row, tool: use.tool, input: use.input && shown(use.input) })) : codexToolUses(rows, rolloutRows).uses.map(({ row, tool, done, ...rest }) => ({ row, tool, input: rest }));
+  const uses = cli === 'claude' ? claudeToolUses(rows).map((use) => ({ row: use.row, tool: use.tool, input: use.input && shown(use.input) })) : codexToolUses(rows, rolloutRows).uses.map(({ row, tool, done, noGrant, ...rest }) => ({ row, tool, input: rest }));
   const inputsOf = (finding) => {
     if (finding.row === 0) return [{ note: finding.tool === 'symbolic link' ? 'a symbolic link the run left in its copy points outside the copy: read the snapshot' : 'no single tool use: the finding is about the records of the whole run' }];
     const hits = uses.filter((use) => use.row === finding.row && use.tool === finding.tool);

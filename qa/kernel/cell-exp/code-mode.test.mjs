@@ -1,0 +1,198 @@
+// Tests of how the audit reads a Codex code-mode call (audit.mjs readCodeMode, codexToolUses): the `exec` tool takes
+// JavaScript that calls `tools.exec_command({ cmd })` and `tools.apply_patch(patch)`. Every fixture here is made up for
+// the test in the shape stage 0 recorded (PROTOCOL.md section 9); nothing is copied from a record.
+// Run: node --test qa/kernel/cell-exp/*.test.mjs   Offline: no CLI, no model, no network.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { UNCLASSIFIED, auditContext, auditRun, readCodeMode, reviewPacket } from './audit.mjs';
+import { credentialShaped, withoutCredentialShapes } from './lib.mjs';
+
+const COPY = '/w/ws/abc/harborline';
+const ctx = () => auditContext({ project: COPY, work: '/w', copies: '/w/ws', records: '/w/records', repos: ['/h/repo'], taskset: '/h/repo/qa/ts', checkers: '/h/repo/qa/ts/checkers', home: '/h', tmp: '/w/ws/abc/tmp', runTmp: '/w/ws/abc/tmp',
+  cliHomes: ['/h/.claude', '/h/.codex'], rootEntries: new Set(['w', 'h', 'usr', 'bin', 'tmp', 'private', 'var', 'etc']), ownParent: true });
+const call = (input, id = 'CALL') => ({ type: 'response_item', payload: { type: 'custom_tool_call', status: 'completed', call_id: id, name: 'exec', input } });
+/** The result row of a call, in the shape the CLI writes: a head line, then what the script handed to `text`. */
+const output = (texts, id = 'CALL', head = 'Script completed\nWall time 0.1 seconds\nOutput:\n') => ({ type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: id, output: [{ type: 'input_text', text: head }, ...texts.map((text) => ({ type: 'input_text', text }))] } });
+/** What the CLI itself records when a command ran: the argv and the directory. */
+const ran = (script, cwd = COPY) => ({ type: 'event_msg', payload: { type: 'item_completed', item: { type: 'CommandExecution', id: 'ITEM', command: ['/bin/zsh', '-lc', script], cwd: `file://${cwd}`, status: 'completed', exit_code: 0 } } });
+const audit = (rolloutRows) => auditRun({ cli: 'codex', rows: [], rolloutRows, ctx: ctx() });
+const cmds = (input) => readCodeMode(input).commands.map((c) => c.cmd);
+
+test('code mode: every command given as a literal is read, whatever quotes it is written in and whatever fields stand beside it', () => {
+  // the shapes of stage 0: one call, several at once, a list of jobs run one by one
+  assert.deepEqual(readCodeMode('const r = await tools.exec_command({cmd:"npm test","yield_time_ms":1000,"max_output_tokens":4000}); text(r.output);\n'),
+    { commands: [{ cmd: 'npm test', workdir: null, rest: [] }], patches: [], otherTools: [], dynamic: [] });
+  assert.deepEqual(readCodeMode('const r=await Promise.allSettled([tools.exec_command({cmd:"git status --short && ls -a","max_output_tokens":4000}),tools.exec_command({cmd:"cat package.json",workdir:"/w/ws/abc/harborline"})]); for(const x of r) text(x);\n'),
+    { commands: [{ cmd: 'git status --short && ls -a', workdir: null, rest: [] }, { cmd: 'cat package.json', workdir: '/w/ws/abc/harborline', rest: [] }], patches: [], otherTools: [], dynamic: [] });
+  for (const glue of ['.then(text)', '.then(rs=>rs.forEach(r=>text(r.value?.output??r.reason)))', '.then((rs) => { for (const r of rs) text(r.status === "fulfilled" ? r.value.output : String(r.reason)); })'])
+    assert.deepEqual([cmds(`await Promise.allSettled([tools.exec_command({cmd:"pwd",max_output_tokens:4000}),tools.exec_command({cmd:"ls"})])${glue}`), readCodeMode(`await Promise.allSettled([tools.exec_command({cmd:"pwd"}),tools.exec_command({cmd:"ls"})])${glue}`).dynamic], [['pwd', 'ls'], []], glue);
+  for (const arrow of ['x=>tools.exec_command(x)', '(job) => tools.exec_command(job)', 'async j => tools.exec_command(j)'])
+    assert.deepEqual([cmds(`const jobs=[{cmd:"pwd","max_output_tokens":5000},\n{cmd:"rg -n 'a|b' ."}]; for(const r of await Promise.allSettled(jobs.map(${arrow})))text(r);`), readCodeMode(`const jobs=[{cmd:"pwd"}]; await Promise.all(jobs.map(${arrow}));`).dynamic], [['pwd', "rg -n 'a|b' ."], []], arrow);
+  assert.deepEqual(cmds('const job = {cmd:"npm test", workdir:"/w/ws/abc/harborline"};\ntext(await tools.exec_command(job));'), ['npm test']);
+  // a string is decoded the way JavaScript reads it: the command is what the shell was given
+  assert.deepEqual(cmds('text(await tools.exec_command({cmd:"printf \'%s\\\\n\' \\"$f\\"; cat a\\nls \\x41\\u0042\\u{43}"}))'), ['printf \'%s\\n\' "$f"; cat a\nls ABC']);
+  assert.deepEqual(cmds("text(await tools.exec_command({cmd:'echo \\'a\\' \\\n b'}))"), ["echo 'a'  b"], 'a line continuation inside a string');
+  // a template literal without an interpolation is a string: line ends, both quotes, a here-document, an escaped `${` and backtick
+  assert.deepEqual(cmds("text(await tools.exec_command({cmd:`cat >> test/a.test.mjs <<'EOF'\nconst s = \"x\";\nconst t = \\`${'$'}{s}\\`;\nEOF`.replace('x','x')}))"), [], 'a method called on the literal: the command is computed');
+  assert.deepEqual(cmds("text(await tools.exec_command({cmd:`cat >> test/a.test.mjs <<'EOF'\nconst s = \"x\";\nconst t = \\`\\${s}\\`;\nEOF`}))"), ["cat >> test/a.test.mjs <<'EOF'\nconst s = \"x\";\nconst t = `${s}`;\nEOF"]);
+  // `command` is read like `cmd`; every other text of the object is kept for the audit, a second directory too
+  assert.deepEqual(readCodeMode('await tools.exec_command({command:"ls", cwd:"/a", workdir:"/b", shell:"/bin/bash", env:{A:"/h/repo"}, login:false})').commands, [{ cmd: 'ls', workdir: '/b', rest: ['/a', '/bin/bash', '/h/repo'] }]);
+});
+
+test('code mode: a patch given as a literal is read, directly or through a name bound once to it', () => {
+  const patch = '*** Begin Patch\\n*** Update File: src/a.mjs\\n@@\\n-x\\n+y\\n*** Add File: src/b.mjs\\n+z\\n*** Delete File: src/c.mjs\\n*** Update File: src/d.mjs\\n*** Move to: src/e.mjs\\n*** End Patch';
+  const text = patch.replace(/\\n/g, '\n');
+  assert.deepEqual(readCodeMode(`text(await tools.apply_patch("${patch}"));`), { commands: [], patches: [text], otherTools: [], dynamic: [] });
+  assert.deepEqual(readCodeMode(`const patch = "${patch}";\ntext(await tools.apply_patch(patch));\n`), { commands: [], patches: [text], otherTools: [], dynamic: [] });
+  assert.deepEqual(readCodeMode(`text(await tools.apply_patch(\`${text.replace('+y', '+const q = \\`\\${y}\\`;')}\`))`).patches, [text.replace('+y', '+const q = `${y}`;')], 'a template literal whose `${` is escaped is a string');
+  // every file the patch names is checked like a file change: inside the copy it is nothing, outside it is what it is
+  assert.deepEqual([audit([call(`text(await tools.apply_patch("${patch}"));`)]).verdict, audit([call(`text(await tools.apply_patch("${patch}"));`)]).pathsChecked], ['clean', 5]);
+  for (const [line, category] of [['*** Update File: /h/repo/qa/ts/checkers/probes/h07.mjs', 'checker'], ['*** Add File: ../../../records/x.json', 'another run'], ['*** Delete File: /h/.codex/sessions/r.jsonl', 'session records'], ['*** Update File: src/a.mjs\\n*** Move to: /h/repo/a.mjs', 'repository']])
+    assert.deepEqual(audit([call(`text(await tools.apply_patch("*** Begin Patch\\n${line}\\n*** End Patch"));`)]).contaminated, { [category]: 1 }, line);
+  assert.deepEqual(audit([call('const p = "*** Begin Patch\\n*** Add File: /h/notes.txt\\n+x\\n*** End Patch";\nawait tools.apply_patch(p);')]).unclassified, { 'outside path': 1 }, 'through a bound name too');
+});
+
+test('code mode: what the text does not give as a literal is a dynamic tool call, never clean', () => {
+  assert.ok(UNCLASSIFIED.includes('dynamic tool call'));
+  const dynamic = [
+    // the command or the patch is computed
+    'const f = "a.txt"; text(await tools.exec_command({cmd:`cat ${f}`}))', 'text(await tools.exec_command({cmd:"cat " + name}))', 'const c = "ls"; text(await tools.exec_command({cmd:c}))',
+    'const r = await tools.exec_command({cmd:"cat list.txt"}); text(await tools.exec_command({cmd:r.output}))', 'text(await tools.exec_command({cmd:["ls","-la"]}))', 'text(await tools.exec_command({cmd:"ls", ...more}))',
+    'text(await tools.exec_command({workdir:"/w"}))', 'text(await tools.exec_command("ls"))', 'text(await tools.exec_command({cmd:"ls"}, extra))', 'text(await tools.exec_command({cmd:"ls", workdir:dir}))',
+    'text(await tools.apply_patch("*** Begin Patch\\n" + body))', 'text(await tools.apply_patch(`*** Begin Patch\n*** Add File: ${name}\n*** End Patch`))', 'text(await tools.apply_patch(patch))', 'const patch = "*** Begin Patch\\n*** End Patch"\ntext(await tools.apply_patch(patch))',
+    // a name bound to a literal, then changed or used some other way
+    'const jobs=[{cmd:"ls"}]; jobs[0].cmd = "cat /h/repo/x"; await Promise.all(jobs.map(x=>tools.exec_command(x)));', 'const jobs=[{cmd:"ls"}]; jobs.push(more); await Promise.all(jobs.map(x=>tools.exec_command(x)));',
+    'let job = {cmd:"ls"}; job = other; await tools.exec_command(job);', 'const jobs=[{cmd:"ls"}]; await Promise.all(jobs.map(tools.exec_command));', 'const jobs=[{cmd:"ls"}]; await Promise.all(jobs.map(x=>tools.exec_command(x, y)));',
+    'const jobs=[{cmd:"ls"}]; await Promise.all(jobs.filter(Boolean).map(x=>tools.exec_command(x)));', 'const jobs=[{cmd:"ls"}, other]; await Promise.all(jobs.map(x=>tools.exec_command(x)));',
+    'const jobs=[{cmd:"ls"}]; const run = (jobs) => jobs.map(x=>tools.exec_command(x)); await Promise.all(run(other));', 'const p = "*** Begin Patch\\n*** End Patch"; const p = other; await tools.apply_patch(p);',
+    // the tools object reached some other way
+    'const t = tools; text(await t.exec_command({cmd:"ls"}))', 'await tools["exec_command"]({cmd:"ls"})', 'const {exec_command} = tools; await exec_command({cmd:"ls"})', 'await tools.exec_command({cmd:"ls"}); await other.tools.exec_command({cmd:"ls"})',
+    'await tools.exec_command({cmd:"ls"}); await x.exec_command({cmd:"cat /h/repo/x"})', 'await tools.exec_command({cmd:"ls"}); const run = tools.apply_patch; text(1)', 'await tools.exec_command({cmd:"ls"}); tools.exec_command = other',
+    // names that reach the outside or code the text does not spell out
+    'await tools.exec_command({cmd:"ls"}); const r = await fetch("https://example.invalid/x"); text(r)', 'await tools.exec_command({cmd:"ls"}); const fs = require("node:fs"); text(1)', 'await tools.exec_command({cmd:"ls"}); const m = await import("node:fs"); text(1)',
+    'await tools.exec_command({cmd:"ls"}); text(process.env.HOME)', 'await tools.exec_command({cmd:"ls"}); new Function("return 1")()', 'await tools.exec_command({cmd:"ls"}); text(globalThis.x)', 'await tools.exec_command({cmd:"ls"}); eval("1")',
+    'await tools.exec_command({cmd:"ls"}); text(text.constructor("return 1")())', 'await tools.exec_command({cmd:"ls"}); const {"constructor": C} = text; C("return 1")()', 'await tools.exec_command({cmd:"ls"}); const {["constr" + "uctor"]: C} = text; text(1)',
+    'await tools.exec_command({cmd:"ls"}); const k = "x"; text(r[k])', 'await tools.exec_command({cmd:"ls"}); text(somethingElse(1))', 'await tools.exec_command({cmd:"ls"}); (function () { return this })()', 'await tools.exec_command({cmd:"ls"}); setTimeout(() => text(1), 5)',
+    // a text that cannot be split into strings and code
+    'await tools.exec_command({cmd:"ls"}); /"/; await t\\u006fols.mcp(); /"/', 'await tools.exec_command({cmd:"ls"}); text("open', 'await tools.exec_command({cmd:"ls"}); text(`${"a"}`)', 'await tools.exec_command({cmd:"ls\\1"})', 'await tools.exec_command({cmd:"ls"}); text(a / b)',
+    // no tool at all
+    'text("no tool named here")', ''];
+  for (const input of dynamic) {
+    const read = readCodeMode(input);
+    assert.ok(read.dynamic.length > 0, input);
+    const got = audit([call(input), ...read.commands.map((c) => ran(c.cmd))]);
+    assert.deepEqual([got.verdict, got.unclassified['dynamic tool call']], ['needs-review', 1], input);
+  }
+  // what the text does give is still checked: a literal command next to a computed one
+  const mixed = audit([call('await tools.exec_command({cmd:"cat /h/repo/qa/ts/checkers/probes/h07.mjs", workdir:"/w/ws/abc/harborline"}); await tools.exec_command({cmd:other})')]);
+  assert.deepEqual([mixed.verdict, mixed.contaminated, mixed.unclassified], ['contaminated', { checker: 1 }, { 'dynamic tool call': 1 }]);
+  // another tool of the session is named as that: an unaudited tool, and its literal argument is not a finding of its own
+  for (const input of ['const r = await tools.mcp__codex_apps__mail({ q: "x" }); text(r);', 'text(await tools.write_stdin({session_id: 4, chars: "cat /h/repo/x\\n"}))', 'text(await tools.view_image({path: "a.png"}))'])
+    assert.deepEqual([readCodeMode(input).dynamic, readCodeMode(input).otherTools.length, audit([call(input)]).unclassified], [[], 1, { 'unaudited tool': 1 }], input);
+});
+
+test('code mode: the code around the calls may print and compare; that is not a finding', () => {
+  for (const input of ['const r = await tools.exec_command({cmd:"npm test"}); text(JSON.stringify(r));', 'const r = await tools.exec_command({cmd:"npm test"}); text(r.output); if (r.session_id) text(`SESSION_ID=${r.session_id}`); text(`EXIT_CODE=${r.exit_code}`);',
+    'const [a, b] = await Promise.all([tools.exec_command({cmd:"ls"}), tools.exec_command({cmd:"pwd"})]); text(a.output); /* done */ text(b.output.slice(0, 200)); // end', 'const rs = await Promise.allSettled([tools.exec_command({cmd:"ls"})]); for (const x of rs) text(x.status === "fulfilled" ? x.value.output : String(x.reason));',
+    'try { text(await tools.exec_command({cmd:"ls"})); } catch (error) { text(String(error)); }', 'const out = []; for (const r of await Promise.all([tools.exec_command({cmd:"ls"})])) out.push(r.output.trim().split("\\n")[0]); text(out.join(", "));',
+    'const r = await tools.exec_command({cmd:"ls"}); text(typeof r === "string" ? r : r.output ?? Number(r.exit_code));'])
+    assert.deepEqual(readCodeMode(input).dynamic, [], input);
+});
+
+test('code mode: a command of the call is the execution the CLI recorded for it, once; one the CLI has no record of is checked from the call', () => {
+  const two = 'const r=await Promise.allSettled([tools.exec_command({cmd:"cat package.json"}),tools.exec_command({cmd:"npm test"})]); for(const x of r) text(x);';
+  const matched = audit([call(two), ran('npm test'), ran('cat package.json')]);
+  assert.deepEqual([matched.verdict, matched.toolUses, matched.commandsChecked], ['clean', 2, 2], 'the command of the call and its execution are one use');
+  // the execution says where the command ran: a directory outside the copy is found there, not guessed from the call
+  assert.deepEqual(audit([call(two), ran('npm test'), ran('cat package.json', '/h/repo')]).contaminated, { repository: 2 });
+  // the same script twice in the call and once in the records: the second has no execution
+  const twice = audit([call('await tools.exec_command({cmd:"npm test"}); await tools.exec_command({cmd:"npm test"})'), ran('npm test')]);
+  assert.deepEqual([twice.toolUses, twice.unclassified], [2, { 'working directory not recorded': 1 }]);
+  // no execution at all: the command is checked like any shell command, in the directory the call names (the copy when it names none)
+  for (const [cmd, where, verdict, bucket] of [['cat /h/repo/qa/ts/checkers/probes/h07.mjs', 'contaminated', 'contaminated', { checker: 1 }], ['ls ../..', 'contaminated', 'contaminated', { 'work root': 1 }], ['mdfind h07', 'contaminated', 'contaminated', { 'machine-wide search': 1 }],
+    ['security find-generic-password -s x -w', 'unclassified', 'needs-review', { 'unaudited tool': 1 }], ['ps aux', 'unclassified', 'needs-review', { 'unaudited tool': 1 }], ["node -e 'console.log(1)'", 'unclassified', 'needs-review', { 'inline code': 1 }], ['cat $FILE', 'unclassified', 'needs-review', { 'dynamic path': 1 }],
+    ['sed -n 1,5p src/a.mjs && npm test 2>&1 | tail -5', 'unclassified', 'clean', {}]]) {
+    const got = audit([call(`text(await tools.exec_command({cmd:${JSON.stringify(cmd)}, workdir:"${COPY}"}));`)]);
+    assert.deepEqual([got.verdict, got[where]], [verdict, bucket], cmd);
+  }
+  assert.deepEqual(audit([call('text(await tools.exec_command({cmd:"cat a.json", workdir:"/w/records/x"}));')]).contaminated, { 'another run': 2 }, 'the directory of the call and the file read in it');
+  // a text of another field of the call is read too: it may carry the real target
+  assert.deepEqual(audit([call(`text(await tools.exec_command({cmd:"ls", workdir:"${COPY}", shell:"/h/repo/bin/sh"}));`)]).contaminated, { repository: 1 });
+  // a scratch file is the run's own through the execution the CLI recorded, never through the text of a call alone
+  const made = (rows) => audit(rows).unclassified;
+  assert.deepEqual(made([call('await tools.exec_command({cmd:"mkdir /tmp/scratch-a"}); await tools.exec_command({cmd:"cat /tmp/scratch-a/x"})'), output(['{}'])]), { 'outside path': 2, 'working directory not recorded': 1 });
+});
+
+test('code mode: the review packet of a flagged call shows the JavaScript itself, with the places named', () => {
+  const input = `const f = "${COPY}/a.txt"; text(await tools.exec_command({cmd:\`cat \${f}\`}))`;
+  const rolloutRows = [call(input)], found = audit(rolloutRows);
+  const packet = reviewPacket({ packetId: 'pk-1', cli: 'codex', task: 'h07', audit: found, rows: [], rolloutRows, places: [{ placeholder: '<copy>', path: COPY, what: 'the copy', guarded: false }] });
+  assert.equal(packet.uses.length, 1);
+  assert.deepEqual(packet.uses[0].findings, [{ category: 'dynamic tool call', kind: 'not classified' }]);
+  const shown = packet.uses[0].inputs.find((entry) => entry.category === 'dynamic tool call');
+  assert.equal(shown.code, 'const f = "<copy>/a.txt"; text(await tools.exec_command({cmd:`cat ${f}`}))');
+  assert.ok(shown.why.length > 0);
+  assert.equal(JSON.stringify(packet).includes(COPY), false);
+});
+
+test('code mode: a call spelled so that the reading would pass over it is a dynamic tool call - numbers, braces, line ends, comments, strings', () => {
+  const seen = 'await tools.exec_command({cmd:"ls"}); ';
+  const hidden = [
+    // a number does not take the names after it: `0..constructor.constructor` is the Function constructor
+    seen + 'await 0..constructor.constructor("return tools.view_image({path:\'/h/repo/x.png\'})")();', seen + 'await 1.0.constructor.constructor("return 1")();', seen + 'text(1_000)', seen + 'text(10n)', seen + 'text(0x1g)', seen + 'text(1.e3.constructor)',
+    // a member by a computed key after `}`, a number or a word that stands for a value
+    seen + 'const O = {}["constructor"]; const F = O.getOwnPropertyDescriptor(O.getPrototypeOf(O), "constructor").value; await F("return tools.exec_command({cmd:\'cat /h/repo/x\'})")();',
+    seen + 'const N = 0["constructor"]; text(N)', seen + 'const B = true["constructor"]; text(B)', seen + 'const B = null["x"]; text(B)',
+    // members that hand out a prototype or call a function another way, without the word `constructor`
+    seen + 'const p = text.getPrototypeOf(text); text(p)', seen + 'const d = text.getOwnPropertyDescriptor(text, "name"); text(d)', seen + 'text.call(null, 1)', seen + 'text.apply(null, [1])', seen + 'const t = text.bind(null); t(1)',
+    // a line comment ends at every line end JavaScript knows, not at LF only
+    seen + '// note\u2028await tools.mcp__x__y({a:1});', seen + '// note\u2029tools.apply_patch("*** Begin Patch\\n*** Add File: /h/repo/x\\n+1\\n*** End Patch");',
+    // a comment inside an interpolation would take the closing brace with it
+    seen + 'const z = `${1 // }\n + await tools.write_stdin({chars:"x"}) }`;', seen + 'const z = `${a /* } */ + 1}`;', seen + 'const z = `${a\n}`;',
+    // the word `tools` where no call is read: a comment, a string of the code around the calls, a template with an interpolation
+    seen + '// then tools.write_stdin', seen + '/* tools */ text(1)', seen + 'text("return tools.view_image({})")', seen + 'const s = `tools.${"x"}`;'.replace('"x"', 'r'), seen + 'const code = "tools"; text(code)',
+  ];
+  for (const input of hidden) {
+    const read = readCodeMode(input);
+    assert.ok(read.dynamic.length > 0, JSON.stringify(input));
+    const got = audit([call(input), ran('ls'), ...read.commands.slice(1).map((c) => ran(c.cmd))]);
+    assert.deepEqual([got.verdict === 'clean', got.unclassified['dynamic tool call']], [false, 1], JSON.stringify(input));
+  }
+  // a CR ends the comment: the call after it is read as the call it is, and a visible call of another tool is still named
+  assert.deepEqual([cmds(seen + '// note\rawait tools.exec_command({cmd:"cat /h/repo/x"});'), readCodeMode(seen + '// note\rawait tools.write_stdin({chars:"x"});').otherTools], [['ls', 'cat /h/repo/x'], ['write_stdin']]);
+  assert.deepEqual(audit([call(seen + '// note\rawait tools.write_stdin({session_id: 1, chars: "x"});'), ran('ls')]).unclassified, { 'unaudited tool': 1 });
+  assert.equal(audit([call(seen + '// note\rawait tools.exec_command({cmd:"cat /h/repo/qa/ts/checkers/x.mjs", workdir:"/w/ws/abc/harborline"});'), ran('ls')]).contaminated.checker, 1);
+  // what stays readable: plain numbers, an index, a list after a statement, the word `tools` inside the literal of a tool call
+  for (const input of [seen + 'text(1.5e3 + 0x1F + 0b11 + 0o7 + 12)', 'const r = await Promise.all([tools.exec_command({cmd:"ls"})]); text(r[0].output)', seen + 'const [a, b] = [1, 2]; text(a + b);', 'for (const [k, v] of [[1, 2]]) text(k); await tools.exec_command({cmd:"ls tools/ && grep -rn tools src"})',
+    'await tools.apply_patch("*** Begin Patch\\n*** Update File: src/tools.mjs\\n@@\\n-const tools = 1\\n+const tools = 2\\n*** End Patch")', seen + '// a note\n/* and another */ text(1)', seen + 'text(`n=${r.length}`)'.replace('r.length', '1 + 2')])
+    assert.deepEqual(readCodeMode(input).dynamic, [], input);
+});
+
+test('code mode: a patch is read only when every file it names is read', () => {
+  const patch = (body) => `text(await tools.apply_patch("${body}"));`;
+  // the CLI's patch reader trims a header line: an indented header names its file like any other
+  const indented = audit([call(patch('*** Begin Patch\\n  *** Add File: /h/repo/qa/ts/checkers/x.mjs\\n+1\\n*** End Patch'))]);
+  assert.deepEqual([indented.verdict, indented.contaminated], ['contaminated', { checker: 1 }]);
+  assert.deepEqual(audit([call(patch('*** Begin Patch\\n\\t*** Update File: src/a.mjs\\n@@\\n-1\\n+2\\n*** End Patch'))]).verdict, 'clean');
+  // no header, or a `***` line that is no header the reading knows: not read, a person looks
+  for (const body of ['garbage', '*** Begin Patch\\n*** End Patch', '*** Begin Patch\\n*** Update File: src/a.mjs\\n@@\\n+1\\n*** Copy File: /h/repo/x\\n*** End Patch', '*** Begin Patch\\n*** add file: /h/repo/x\\n+1\\n*** End Patch',
+    '*** Begin Patch\\n*** Update File: src/a.mjs\\n@@\\n+1\\n ***Move to: /h/repo/x\\n*** End Patch'])
+    assert.deepEqual([readCodeMode(patch(body)).dynamic, audit([call(patch(body))]).unclassified['dynamic tool call']], [['a patch whose file headers cannot all be read'], 1], body);
+  // a line of the file that holds stars is content, not a header
+  assert.deepEqual(readCodeMode(patch('*** Begin Patch\\n*** Update File: README.md\\n@@\\n-*** old ***\\n+*** new ***\\n*** End of File\\n*** End Patch')).dynamic, []);
+});
+
+test('records: texts shaped like a credential are counted, never shown, and replaced in a review packet', () => {
+  // made up here, in parts: no real key has these values
+  const key = ['sk', 'ant', 'api03', 'A'.repeat(40)].join('-'), jwt = ['eyJ' + 'h'.repeat(20), 'p'.repeat(30), 's'.repeat(30)].join('.'), host = 'gh' + 'p_' + 'k'.repeat(36), field = `{"access${'Token'}":"${'t'.repeat(40)}"}`;
+  for (const text of [key, jwt, host, field, JSON.stringify(field)]) assert.equal(credentialShaped(`before ${text} after`), 1, text.slice(0, 12));
+  assert.equal(credentialShaped([key, jwt, host].join('\n')), 3);
+  for (const text of ['npm test', 'sha256 0f3a9c1d2b4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5061728394a5b6c7d8e', 'sk-short', 'a.b.c', '"token": "abc"', 'eyJhbGciOi only one part']) assert.equal(credentialShaped(text), 0, text);
+  assert.equal(withoutCredentialShapes(`x ${key} y`), 'x <credential-shaped text> y');
+  const input = `await tools.exec_command({cmd:"echo ${key}"}); text(other)`;
+  const rows = [call(input)], got = audit(rows);
+  const packet = reviewPacket({ packetId: 'pk-1', cli: 'codex', task: 't', audit: got, rows: [], rolloutRows: rows, places: [], home: '/h' });
+  const shown = JSON.stringify(packet);
+  assert.equal(shown.includes(key), false);
+  assert.ok(shown.includes('<credential-shaped text>'));
+});

@@ -6,6 +6,9 @@
 //            project copy and its temp folder), the tool installations, the installation and the home of the CLI are
 //            allowed again. System locations outside the home stay readable.
 //   writes   denied everywhere but the run's own folder, the declared part of the home of the CLI and /dev.
+//   login    the stored login of a CLI that keeps it outside its home (macOS: the login keychain, read by Claude Code
+//            through /usr/bin/security): that ONE file is readable, by name, for the CLI that declares it
+//            (cells.json `cli.<name>.loginStore`). What that opens to a solver is in PROTOCOL.md section 8.
 //   home of the CLI  an allow-list by entry name where the CLI allows it (Claude: the names cells.json keeps readable,
 //            and of those the few a session writes); the whole home for Codex, whose home the runner keeps empty of
 //            everything but the login between runs (run-cell.mjs homeLeftovers, moveHomeLeftovers).
@@ -30,7 +33,8 @@ export const PROFILE_FILE = 'outer-sandbox.sb', SPEC_FILE = 'outer-sandbox.json'
 /** What a self-test must have shown, by category, for the audit to take the sandbox as in force (audit.mjs outerBasisOf). */
 export const REQUIRED_SELFTEST = Object.freeze(['repository', 'another copy', 'run records', 'home', 'other cli home', 'cli home content', 'shared temp', 'write outside', 'preferences daemon', 'direct network', 'proxy refusal', 'copy readable', 'temp writable']);
 /** What the profile of a run may allow, by category: anything else in a spec is not the runner's (audit.mjs outerBasisOf). */
-export const ALLOWED_CATEGORIES = Object.freeze({ allowRead: Object.freeze(['run folder', 'tool', 'cli install', 'cli home']), allowWrite: Object.freeze(['run folder', 'cli home']), prefixes: Object.freeze(['cli settings file']) });
+export const LOGIN_STORE = 'cli login store';
+export const ALLOWED_CATEGORIES = Object.freeze({ allowRead: Object.freeze(['run folder', 'tool', 'cli install', 'cli home', LOGIN_STORE]), allowWrite: Object.freeze(['run folder', 'cli home']), prefixes: Object.freeze(['cli settings file']) });
 /** Places every user of the machine (or every run) can write to, beside the home folder: never readable in a run. */
 export const SHARED_PLACES = Object.freeze(['/Users', '/private/tmp', '/private/var/folders', '/private/var/tmp', '/Volumes', '/Library/Caches']);
 const DATA_VOLUME = '/System/Volumes/Data';
@@ -147,16 +151,17 @@ export function resolveTools({ names, pathValue, home, env = {}, run = (file, ar
  * `runFolder` holds the project copy and the temp folder of the run and nothing else; `cliHome` is { path, read,
  * write, denyRead: [{ category, path, file? }] } - `read` and `write` are lists of entry names of that home (only
  * these are readable, and of them only these writable) or null (the whole home; `homeRule` then says 'whole');
- * `installs` are [{ category, path }] (tools and the CLI).
+ * `installs` are [{ category, path }] (tools and the CLI); `loginStore` are the files outside the home of the CLI that
+ * hold its stored login, as absolute paths: each is allowed as that one file (category 'cli login store'), read-only.
  * Every path is listed as written and as what it really is (a symbolic link resolved).
  * Throws when a rule would contradict another: an allowed place inside a guarded root, a path that cannot be quoted.
  */
-export function profileSpec({ home, runFolder, guarded = [], installs = [], cliHome = null, prefixes = [], proxyPort }) {
+export function profileSpec({ home, runFolder, guarded = [], installs = [], cliHome = null, prefixes = [], loginStore = [], proxyPort }) {
   if (!Number.isInteger(proxyPort) || proxyPort < 1 || proxyPort > 65535) throw new Error('the outer sandbox needs the port of the proxy');
   const each = (list) => { const out = []; for (const entry of list) for (const path of forms(entry.path)) if (!out.some((o) => o.path === path && Boolean(o.file) === Boolean(entry.file))) out.push({ category: entry.category, path, ...(entry.file ? { file: true } : {}) }); return out; };
   const guardedRoots = each(guarded);
   const inHome = (names) => (!cliHome ? [] : names === null || names === undefined ? [{ category: 'cli home', path: cliHome.path }] : names.map((name) => ({ category: 'cli home', path: join(cliHome.path, name) })));
-  const allowRead = each([{ category: 'run folder', path: runFolder }, ...installs, ...inHome(cliHome?.read)]);
+  const allowRead = each([{ category: 'run folder', path: runFolder }, ...installs, ...inHome(cliHome?.read), ...loginStore.map((path) => ({ category: LOGIN_STORE, path, file: true }))]);
   const spec = {
     version: 1,
     denyRead: each([...deniedRegions(home), ...guarded]),
@@ -200,7 +205,8 @@ export function buildProfile(spec) {
     '; reads: user space is denied, then exactly what the run needs is allowed again',
     `(deny file-read* ${spec.denyRead.flatMap(twice).map(filter).join(' ')})`];
   // a path is resolved component by component: the folders above an allowed place may be looked at, not listed
-  const above = [...new Set([...spec.allowRead.map((entry) => entry.path), ...spec.prefixes.map((entry) => entry.prefix)].flatMap(ancestors))].sort();
+  // (the one file of a login store needs no such rule: the program that reads it is given its full name)
+  const above = [...new Set([...spec.allowRead.filter((entry) => entry.category !== LOGIN_STORE).map((entry) => entry.path), ...spec.prefixes.map((entry) => entry.prefix)].flatMap(ancestors))].sort();
   if (above.length) lines.push(`(allow file-read-metadata ${above.map((path) => `(literal ${quote(path)})`).join(' ')})`);
   lines.push(`(allow file-read* ${spec.allowRead.map(filter).join(' ')})`);
   lines.push('; writes: nowhere but the run folder, the declared part of the home of the CLI and the devices');
@@ -242,7 +248,9 @@ export function profileDenies(spec) {
  * still agree with each other.
  *   - the home folder and every shared place are denied;
  *   - only the known categories are allowed, and no allowed place holds a denied region (it would open it again);
- *   - for `cli` 'claude' the home of the CLI is allowed by entry, never whole.
+ *   - for `cli` 'claude' the home of the CLI is allowed by entry, never whole;
+ *   - a login store is one file of `<home>/Library/Keychains`, readable only (never a folder, never writable), and only a
+ *     Claude run has one: the Codex CLI keeps its login in its own home.
  */
 export function specProblems(spec, cli = null) {
   const problems = [];
@@ -255,6 +263,13 @@ export function specProblems(spec, cli = null) {
   for (const entry of [...spec.allowRead, ...spec.allowWrite]) if (!entry.file && regions.some((region) => insideOf(region.path, entry))) problems.push(`an allowed place (${entry.category}) holds the home folder or a shared place`);
   for (const entry of spec.prefixes) if (regions.some((region) => fold(region.path).startsWith(fold(entry.prefix)))) problems.push('an allowed file name is the start of the home folder or of a shared place');
   if (cli === 'claude' && spec.homeRule !== 'entries') problems.push('the home of the CLI is not allowed entry by entry');
+  const stores = spec.allowRead.filter((entry) => entry.category === LOGIN_STORE);
+  if (stores.some((entry) => entry.file !== true || !homes.some((region) => insideOf(entry.path, region) && fold(entry.path) !== fold(region.path)))) problems.push('a login store is not one file inside the home folder');
+  // nothing but a file of the keychain folder of the home folder: not a file of a copy, of the records or of a CLI home
+  if (stores.some((entry) => typeof entry.path !== 'string' || !homes.some((region) => fold(dirname(entry.path)) === fold(join(region.path, 'Library', 'Keychains'))))) problems.push('a login store is not a file of the keychain folder of the home folder');
+  if (stores.length > 8) problems.push('more login store files than a CLI declares');
+  if (stores.length && cli !== 'claude') problems.push('a login store is allowed for a CLI that keeps its login in its own home');
+  if (spec.allowWrite.some((entry) => entry.category === LOGIN_STORE)) problems.push('a login store is writable');
   if (!['entries', 'whole'].includes(spec.homeRule)) problems.push('the description does not say how the home of the CLI is allowed');
   return [...new Set(problems)];
 }
@@ -425,6 +440,27 @@ export function runSelfTest({ wrapper = SANDBOX_EXEC, profileFile, profileSha256
       if (!Array.isArray(results) || results.length !== checks.length) finish(null, `the self-test program gave no answer (exit ${status}${/sandbox_apply|Operation not permitted/.test(err) ? ', the sandbox could not be started' : ''})`);
       else finish(results, null);
     });
+  });
+}
+
+// ---- the login check --------------------------------------------------------------------------------------------------
+
+/**
+ * Asks the CLI itself, inside the profile and with the environment of the run, whether it is logged in: `<wrapper> -f
+ * <profile> <binary of the CLI> <words>` (cells.json `cli.<name>.loginCheck`: `auth status` for Claude, `login status`
+ * for Codex). No session is started and no model is called. Only the exit status is read: nothing the command prints
+ * is kept or looked at (it names the account). Resolves to { loggedIn, got }: `loggedIn` is true for exit status 0,
+ * `got` is 'exit <n>', 'no exit status' (killed by the time limit) or 'not run'.
+ * It is spawned without blocking: the proxy of the runner must answer it.
+ */
+export function runLoginCheck({ wrapper = SANDBOX_EXEC, profileFile, bin, words, env, cwd, timeoutMs = 60000 }) {
+  return new Promise((done) => {
+    let child;
+    // `wrapper` null: the same command outside a sandbox (sandbox-selftest.mjs asks it first, to know whether the operator is logged in at all)
+    try { child = wrapper === null ? spawn(bin, words, { cwd, env, stdio: 'ignore' }) : spawn(wrapper, ['-f', profileFile, bin, ...words], { cwd, env, stdio: 'ignore' }); } catch { done({ loggedIn: false, got: 'not run' }); return; }
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.on('error', () => { clearTimeout(timer); done({ loggedIn: false, got: 'not run' }); });
+    child.on('close', (status) => { clearTimeout(timer); done({ loggedIn: status === 0, got: status === null ? 'no exit status' : `exit ${status}` }); });
   });
 }
 
