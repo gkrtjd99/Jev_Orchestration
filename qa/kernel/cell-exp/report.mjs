@@ -96,7 +96,8 @@ const settles = (line) => COUNTED.includes(line.status) || line.status === 'need
  *   final             the FIRST attempt with a counted or needs-review status; when there is none, the last attempt
  *   rerunsIgnored     [{ attempt, status }] of the lines after `final`: a rerun of a settled run, never used (S1)
  *   earlierUncounted  statuses, before `final`, of attempts that were neither counted nor an infrastructure failure
- *                     (a rerun after a misconfigured or contaminated attempt: a deviation, S5)
+ *                     (a rerun after a misconfigured or contaminated attempt: a deviation, S5), each with the verdict
+ *                     of its audit when that was not clean
  * Throws when a line cannot be used or the ledger contradicts itself.
  */
 export function collect(lines) {
@@ -138,7 +139,9 @@ export function collect(lines) {
     return { benchmarkVersion: chosen.benchmarkVersion, benchmarkFingerprint: chosen.benchmarkFingerprint, cell: chosen.cell, task: chosen.task, rep: chosen.rep ?? 1, smoke: chosen.smoke === true,
       attempts: attempts.length, infraAttempts: attempts.filter((line) => line.status === 'infrastructure-failure').length, final: slim(chosen, reviews.get(chosen.runId)),
       rerunsIgnored: at === -1 ? [] : attempts.slice(at + 1).map((line) => ({ attempt: line.attempt ?? 1, status: line.status })),
-      earlierUncounted: before.filter((line) => line.status !== 'infrastructure-failure').map((line) => line.status) };
+      // what the audit of such an attempt said goes with its status: a misconfigured attempt whose audit left a
+      // question (a refused attempt on an answer zone) is not settled by the run that replaced it
+      earlierUncounted: before.filter((line) => line.status !== 'infrastructure-failure').map((line) => (line.status !== 'contaminated' && ['needs-review', 'contaminated'].includes(line.audit?.verdict) ? `${line.status} (audit: ${line.audit.verdict}${line.audit.deniedAttempts ? `, denied attempts ${line.audit.deniedAttempts}` : ''})` : line.status)) };
   });
 }
 

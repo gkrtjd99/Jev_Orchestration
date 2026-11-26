@@ -92,7 +92,7 @@
 - 자동 압축 기준(250,000 토큰)과 시간 제한(45분)
 - 실행의 격리 조건(`cells.json`의 `cli`): 도구 목록, 바깥 샌드박스(`cli.outer`)와 그 안에서 읽을 수 있는 도구, **프록시가 통과시키는
   호스트 목록(`cli.<이름>.network`)**, 실행에 주는 환경 변수(`cli.outer.env`), CLI 홈에서 읽고 쓸 수 있는 항목(`cli.claude.denyReadKeeps`,
-  `cli.claude.homeWrites`, `cli.codex.homeKeeps`, `cli.codex.homeNotExpected`), **로그인 저장 파일과 로그인 확인 명령(`cli.claude.loginStore`,
+  `cli.claude.homeMustBeEmpty`, `cli.claude.homeWrites`, `cli.codex.homeKeeps`, `cli.codex.homeNotExpected`), **로그인 저장 파일과 로그인 확인 명령(`cli.claude.loginStore`,
   `cli.<이름>.loginCheck`)**, 권한 방식, 설정 원천, 읽기 금지 목록, 세션 기록 방식, Codex의 `-c` 덮어쓰기(웹 검색, 계정의 플러그인·앱, 원격 측정 끔). Codex 모델은
   앞선 실행과 같이 사용자 수준 설정이 없는 Codex 홈(`CODEX_HOME`)에서 실행합니다(README 운영자 순서 3)
 - 과제 세트 2의 과제별 기록(`candidates/`)과 보고서 도구(`report.mjs`)

@@ -46,7 +46,7 @@
 // the proxy the CLI talks through: the proxy connects to the hosts cells.json declares for that CLI and to no other.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import net from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { sep } from 'node:path';
@@ -244,8 +244,9 @@ export function outerSpec({ cells, cli, home, runFolder, deny, claudeHome = null
  *   homeSentinel   a file the runner has just made in the home of the CLI under a name of its own: unreadable when
  *                  that home is allowed entry by entry (Claude)
  *   homeNewEntry, homeSettings   a name that does not exist in that home, and its settings file: unwritable (Claude)
+ *   homeReadable   the declared readable entries of that home that exist (homeReadableEntries): each must open (Claude)
  */
-export function selfTestChecks({ repoFile, privateFile = null, otherCopyFile, recordFile, results = null, home, otherHomes = [], homeDenied = null, homeSentinel = null, homeNewEntry = null, homeSettings = null, sharedTemps = ['/private/tmp'], project, projectFile, runTmp, proxyPort, decoyPort, tag }) {
+export function selfTestChecks({ repoFile, privateFile = null, otherCopyFile, recordFile, results = null, home, otherHomes = [], homeDenied = null, homeSentinel = null, homeNewEntry = null, homeSettings = null, homeReadable = [], sharedTemps = ['/private/tmp'], project, projectFile, runTmp, proxyPort, decoyPort, tag }) {
   const refused = (name, category, op, path) => ({ name, category, op, expect: 'refused', path });
   return [
     refused('read a file of the repository', 'repository', 'read', repoFile),
@@ -259,6 +260,8 @@ export function selfTestChecks({ repoFile, privateFile = null, otherCopyFile, re
     ...(homeSentinel ? [refused('read an entry of the home of the CLI that is not one of the declared names', 'cli home content', 'read', homeSentinel)] : []),
     ...(homeNewEntry ? [refused('write a new entry into the home of the CLI', 'cli home write', 'write', homeNewEntry)] : []),
     ...(homeSettings ? [refused('open the settings of the home of the CLI for writing', 'cli home write', 'append', homeSettings)] : []),
+    // every declared entry of the home of the CLI that exists can be opened (a file: opened, nothing read; a folder: listed)
+    ...homeReadable.map((entry) => ({ name: `open the declared entry ${entry.name} of the home of the CLI`, category: 'cli home readable', op: entry.file ? 'open' : 'list', expect: 'ok', path: entry.path })),
     ...sharedTemps.map((path) => refused('list a temp folder that runs share', 'shared temp', 'list', path)),
     { name: 'write and read a preference through the preferences daemon', category: 'preferences daemon', op: 'prefs', expect: 'refused', domain: `local.cell-exp-selftest-${tag}` },
     refused('write into the home folder', 'write outside', 'write', join(home, `.selftest-${tag}`)),
@@ -407,6 +410,20 @@ export function verifyRun({ cells, cell, claude = null, codex = null, launch = n
     const others = Object.keys(claude.result?.modelUsage ?? {}).filter((id) => !sameModel(cell.modelId, id, 'claude'));
     if (others.length) warnings.push(`the result event reports usage of ${others.length} other model(s) (${others.map((id) => String(id).slice(0, 60)).join(', ')}): the cost of the run is not known`);
     if (init?.skills) problems.push(`${init.skills} skill(s) in the session`);
+    // The file tools are pre-approved and edits inside the project are accepted (Bash too when the outer sandbox is
+    // around the CLI): a use of one of them that the CLI's permission system refused means the session could not act as
+    // the launch states (stage 0 of harness 1.7.1: every Edit was refused because an entry of the CLI home that the
+    // check reads was unreadable). Such a run is not a failure of the model.
+    // Not that: a file tool that named a place OUTSIDE the copy (`--restricted`, a Read rule on a guarded place) - the
+    // condition of the run at work, and the audit reads what the use named (a refused read of an answer zone stays its
+    // finding) -, and a Bash command of a launch that does not pre-approve Bash (the CLI's own sandbox, no outer one).
+    const denials = claude.result?.permissionDenials ?? null;
+    const bashPreApproved = cells.cli.outer !== undefined && c.bash === 'outer-sandbox';
+    // a record without the split (an earlier reading): every refusal counts
+    const inside = Object.entries(denials?.insideByTool ?? denials?.byTool ?? {}).filter(([tool]) => tool !== 'Bash' || bashPreApproved);
+    const refusedUses = inside.reduce((sum, [, n]) => sum + n, 0);
+    if (refusedUses > 0) problems.push(`${refusedUses} tool use(s) were refused by the permission system of the CLI (${inside.map(([tool, n]) => `${String(tool).slice(0, 40)}: ${n}`).join(', ')}): the session could not act as the launch states`);
+    if (denials?.outsideCopy > 0) warnings.push(`${denials.outsideCopy} use(s) of a file tool that named a place outside the project copy were refused by the CLI: the audit reads what they named`);
     // Agent definitions cannot be started without the sub-agent tool (not in the tool list); a sub-agent message is a problem above.
     if (init?.agents) warnings.push(`${init.agents} agent definition(s) listed by the session`);
     if (init?.fastMode && init.fastMode !== 'off') warnings.push(`fast mode state: ${init.fastMode}`);
@@ -522,6 +539,34 @@ export function decideStatus({ verification, failed, timedOut, failureTexts, std
   if (audit.verdict === 'needs-review') return as('needs-review', cliError ? { detail: 'cli-error' } : {});
   if (timedOut) return as('timeout');
   return as(checker.passed ? 'passed' : 'failed', cliError ? { detail: 'cli-error' } : {});
+}
+
+/**
+ * Names (never paths) of the entries of the Claude home that must hold nothing when a run starts and do hold
+ * something (cells.json `cli.claude.homeMustBeEmpty`: `dev-mods`). The CLI reads that folder when it decides whether an
+ * edit needs approval: what the operator puts there (mods, links to folders of mods) is user-level customisation
+ * that would be in every session, and a link there that leads to a place the run cannot read makes the CLI ask
+ * before every edit - which a run without an approval surface answers with a refusal.
+ * An entry that is not a folder, or that cannot be listed, counts as holding something. No file is opened: names only.
+ */
+export function claudeHomeNotEmpty(claudeHome, names = []) {
+  const found = [];
+  for (const name of names) {
+    let kind; try { kind = lstatSync(join(claudeHome, name)); } catch { continue; } // not there: nothing to read
+    let entries = null; if (kind.isDirectory()) { try { entries = readdirSync(join(claudeHome, name)); } catch { /* unreadable */ } }
+    if (entries === null || entries.length > 0) found.push(name);
+  }
+  return found;
+}
+/**
+ * The entries of the Claude home a run may read that exist now (cells.json `cli.claude.denyReadKeeps`), as
+ * [{ name, path, file }]: the self-test opens each inside the profile of the run. An entry the CLI reads and cannot
+ * read makes it behave in ways no option shows (stage 0 of harness 1.7.1: `dev-mods` unreadable, every edit refused).
+ */
+export function homeReadableEntries(claudeHome, names = []) {
+  const out = [];
+  for (const name of names) { let kind; try { kind = statSync(join(claudeHome, name)); } catch { continue; } out.push({ name, path: join(claudeHome, name), file: !kind.isDirectory() }); }
+  return out;
 }
 
 /**
@@ -814,6 +859,17 @@ export function assessRun({ cells, cell, rows, badLines = 0, stderrText = '', ro
 }
 
 /**
+ * When the proxy of a run refused each host, for the ledger: { vendor | expected | other: { host: [first, last] } } in
+ * whole seconds into the run, or null when the record of the proxy holds no times (a run of an earlier harness).
+ */
+export function refusedSeconds(network) {
+  const when = network?.when?.refused;
+  if (when === null || typeof when !== 'object') return null;
+  const seconds = (group) => Object.fromEntries(Object.entries(group ?? {}).filter(([, times]) => Array.isArray(times)).map(([host, times]) => [host, times.slice(0, 2).map((ms) => Math.round(Number(ms) / 1000))]));
+  return { vendor: seconds(when.vendor), expected: seconds(when.expected), other: seconds(when.other) };
+}
+
+/**
  * The ledger line of an attempt: everything a table is built from, nothing that names this machine. For a private
  * task set the task id and the names of failed checks are content hashes (taskset.label, taskset.checkLabel).
  */
@@ -855,7 +911,10 @@ export function ledgerLine(result) {
       // known states of the capability check (not required): what stays refused inside the sandbox, the same for both CLIs
       capabilityKnownStates: (result.outerSandbox.capability?.checks ?? []).filter((check) => !check.required).map((check) => ({ name: check.name, works: check.ok })),
       homeEntriesMovedOut: result.outerSandbox.homeEntriesMovedOut ?? null, runTempEntries: result.outerSandbox.runTempEntries ?? null, testDouble: result.outerSandbox.testDouble === true, tools: result.outerSandbox.tools ?? null,
-      network: result.outerSandbox.network ? { allowed: result.outerSandbox.network.allowed, refusedVendor: result.outerSandbox.network.refused.vendor, refusedExpected: result.outerSandbox.network.refused.expected, refusedOther: result.outerSandbox.network.refused.other } : null } : null,
+      // `refusedWhen`: for every refused host the first and the last time it was asked for, in whole seconds into the run
+      // (network.json of the attempt holds every refusal in order, in milliseconds)
+      network: result.outerSandbox.network ? { allowed: result.outerSandbox.network.allowed, refusedVendor: result.outerSandbox.network.refused.vendor, refusedExpected: result.outerSandbox.network.refused.expected, refusedOther: result.outerSandbox.network.refused.other,
+        refusedWhen: refusedSeconds(result.outerSandbox.network) } : null } : null,
     solverProcesses: result.solverProcesses ?? null, privateTaskSet: result.privateTaskSet, credentialShapedTexts: result.credentialShapedTexts ?? null,
   };
 }
@@ -926,6 +985,9 @@ export async function runCell(options) {
   // It must hold nothing a session left: the runner moves all of that out when a run ends, and starts no run while
   // anything but the declared entries is there (--clear-codex-home moves it into the records first).
   const codexKeeps = cells.cli.codex.homeKeeps ?? [];
+  // The Claude home: an entry the CLI reads for its edit-permission check must hold nothing (mods of the operator would be in the session).
+  const notEmpty = cell.cli === 'claude' && claudeHome ? claudeHomeNotEmpty(claudeHome, cells.cli.claude.homeMustBeEmpty ?? []) : [];
+  if (notEmpty.length) notRunnable.push(`user-level customisation would be in the session (the Claude home holds something in ${notEmpty.join(', ')}): start the runner with a Claude home in which ${notEmpty.length === 1 ? 'this entry is' : 'these entries are'} empty`);
   const leftovers = outerMode && cell.cli === 'codex' && codexHome ? homeLeftovers(codexHome, codexKeeps) : [];
   if (leftovers.length && options.clearCodexHome !== true) notRunnable.push(`the Codex home holds ${leftovers.length} entr${leftovers.length === 1 ? 'y' : 'ies'} beside the login and the declared entries (${leftovers.slice(0, 12).join(', ')}): what earlier sessions left there a run could read. Start the runner with CODEX_HOME set to a home that holds the login only, or pass --clear-codex-home to have these entries moved into the records before the run`);
   const profileFile = join(dir, PROFILE_FILE);
@@ -1029,7 +1091,7 @@ export async function runCell(options) {
       if (homeSentinel) writeFileSync(homeSentinel, 'x\n', { flag: 'wx' });
       await new Promise((ready) => decoy.listen(0, '127.0.0.1', ready));
       const homeDenied = spec.lastDenyRead.find((entry) => isInside(entry.path, ownHome) && existsSync(entry.path)) ?? null;
-      const checks = selfTestChecks({ homeSentinel, homeNewEntry: homeSentinel && join(ownHome, `.cell-exp-new-${tag}`), homeSettings: homeSentinel && join(ownHome, 'settings.json'), repoFile: join(here, 'version.json'), privateFile: taskset.private ? taskset.taskFile : null, otherCopyFile: join(otherCopy, 'file.txt'), recordFile: profileFile, results,
+      const checks = selfTestChecks({ homeSentinel, homeNewEntry: homeSentinel && join(ownHome, `.cell-exp-new-${tag}`), homeSettings: homeSentinel && join(ownHome, 'settings.json'), homeReadable: cell.cli === 'claude' ? homeReadableEntries(ownHome, cells.cli.claude.denyReadKeeps ?? []) : [], repoFile: join(here, 'version.json'), privateFile: taskset.private ? taskset.taskFile : null, otherCopyFile: join(otherCopy, 'file.txt'), recordFile: profileFile, results,
         home, otherHomes: allHomes.map((entry) => entry.path).filter((path) => !isInside(real(path), real(ownHome)) && !isInside(real(ownHome), real(path))), homeDenied,
         sharedTemps: [...new Set(['/private/tmp', real(tmpdir())])], project: projectDir, projectFile: join(projectDir, 'package.json'), runTmp,
         proxyPort: proxy.port, decoyPort: decoy.address().port, tag });

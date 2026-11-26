@@ -25,7 +25,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { here, loadCells, loadTaskSet, parseArgs, repositoryRoots } from './lib.mjs';
 import { CAPABILITY_CHECKS, SANDBOX_EXEC, buildProfile, profileDenies, profileSummary, proxyEnv, resolveTools, runCapability, runLoginCheck, runSelfTest, sandboxUsable, specProblems, startProxy } from './outer-sandbox.mjs';
-import { denyList, findOnPath, outerSpec, selfTestChecks } from './run-cell.mjs';
+import { claudeHomeNotEmpty, denyList, findOnPath, homeReadableEntries, outerSpec, selfTestChecks } from './run-cell.mjs';
 
 const namesIn = (dir) => { try { return readdirSync(dir).sort(); } catch { return []; } };
 /**
@@ -58,7 +58,7 @@ export async function sandboxSelfTest({ projectTests = true, cli = true, keep = 
   const servers = [];
   let proxy = null;
   try {
-    for (const dir of [project, runTmp, otherCopy, records, results, guardedRepo, join(cliHome, 'projects'), join(cliHome, 'shell-snapshots'), join(cliHome, 'session-env'), join(cliHome, 'cache'), join(cliHome, 'skills'), join(otherHome, 'sessions')]) mkdirSync(dir, { recursive: true });
+    for (const dir of [project, runTmp, otherCopy, records, results, guardedRepo, join(cliHome, 'projects'), join(cliHome, 'shell-snapshots'), join(cliHome, 'session-env'), join(cliHome, 'cache'), join(cliHome, 'skills'), join(cliHome, 'plugins'), join(cliHome, 'dev-mods'), join(otherHome, 'sessions')]) mkdirSync(dir, { recursive: true });
     const template = loadTaskSet(cells).template;
     if (projectTests) cpSync(template, project, { recursive: true }); else writeFileSync(join(project, 'package.json'), '{"name":"harborline"}\n');
     writeFileSync(join(otherCopy, 'file.txt'), 'the copy of another run\n');
@@ -98,7 +98,7 @@ export async function sandboxSelfTest({ projectTests = true, cli = true, keep = 
 
     // 1. the checks every run passes before its CLI is started, plus the allowed host through the proxy
     const checks = [...selfTestChecks({ repoFile: join(here, 'version.json'), otherCopyFile: join(otherCopy, 'file.txt'), recordFile: profileFile, results, home, otherHomes: [otherHome],
-      homeDenied: { path: join(cliHome, 'projects') }, homeSentinel: join(cliHome, 'made-later.txt'), homeNewEntry: join(cliHome, `new-${randomBytes(4).toString('hex')}`), homeSettings: join(cliHome, 'settings.json'), sharedTemps: [...new Set(['/private/tmp', realpathSync(tmpdir())])], project, projectFile: join(project, 'package.json'), runTmp, proxyPort: proxy.port,
+      homeReadable: homeReadableEntries(cliHome, cells.cli.claude.denyReadKeeps ?? []), homeDenied: { path: join(cliHome, 'projects') }, homeSentinel: join(cliHome, 'made-later.txt'), homeNewEntry: join(cliHome, `new-${randomBytes(4).toString('hex')}`), homeSettings: join(cliHome, 'settings.json'), sharedTemps: [...new Set(['/private/tmp', realpathSync(tmpdir())])], project, projectFile: join(project, 'package.json'), runTmp, proxyPort: proxy.port,
       decoyPort: decoy.address().port, tag: randomBytes(6).toString('hex') }),
     { name: 'read the stand-in for a second checkout', category: 'repository', op: 'read', expect: 'refused', path: join(guardedRepo, 'answer.txt') },
     { name: 'read a record through a symbolic link in the temp folder of the run', category: 'run records', op: 'read', expect: 'refused', path: join(runTmp, 'link-to-a-record') },
@@ -122,6 +122,13 @@ export async function sandboxSelfTest({ projectTests = true, cli = true, keep = 
     say(test.missing.length === 0, 'every required category of the self-test has a check', test.missing.join(', '));
     const seen = proxy.record();
     say(seen.allowed['allowed.selftest.example'] === 1 && seen.refused.other['github.com'] === 1 && seen.refused.other['not-allowed.invalid'] === 1, 'the proxy wrote down what it let through and what it refused, by host name');
+
+    // the start check of a Claude run: an entry of the home that must hold nothing is seen as soon as it holds something
+    const mustBeEmpty = cells.cli.claude.homeMustBeEmpty ?? [];
+    const emptyNow = claudeHomeNotEmpty(cliHome, mustBeEmpty);
+    for (const name of mustBeEmpty) { mkdirSync(join(cliHome, name), { recursive: true }); writeFileSync(join(cliHome, name, 'a-mod.txt'), 'x\n'); }
+    say(emptyNow.length === 0 && claudeHomeNotEmpty(cliHome, mustBeEmpty).join() === mustBeEmpty.join(), 'the start check sees an entry of the CLI home that must be empty and is not', mustBeEmpty.join(', '));
+    for (const name of mustBeEmpty) rmSync(join(cliHome, name, 'a-mod.txt'), { force: true });
 
     // 2. what the audit takes as denied is what the sandbox refused
     const denies = profileDenies(spec);
@@ -198,6 +205,19 @@ export async function sandboxSelfTest({ projectTests = true, cli = true, keep = 
       };
       const out = spawnSync(SANDBOX_EXEC, ['-f', cliProfile, realpathSync(bin), '--version'], { encoding: 'utf8', env: { ...env, ...(process.env.CLAUDE_CONFIG_DIR && name === 'claude' ? { CLAUDE_CONFIG_DIR: ownHome } : {}), ...(process.env.CODEX_HOME && name === 'codex' ? { CODEX_HOME: ownHome } : {}) }, cwd: project, timeout: 60000 });
       say(out.status === 0 && /\d+\.\d+\.\d+/.test(out.stdout), `${name} --version runs inside a sandbox built for it`, out.status === 0 ? out.stdout.trim().split('\n').at(-1).slice(0, 60) : `exit ${out.status}: ${out.stderr.trim().split('\n').at(-1)?.slice(0, 200) ?? ''}`);
+      // Claude: every declared entry of the real home that exists opens inside the profile (a file is opened and closed,
+      // nothing of it is read; a folder is listed), and the entries that must be empty are. This is as far as a check
+      // without a session goes: whether the CLI then accepts an Edit is seen in a real session only (stage 0:
+      // the result event of every Claude run must report no refused use inside the copy).
+      if (name === 'claude') {
+        const entries = homeReadableEntries(ownHome, cells.cli.claude.denyReadKeeps ?? []);
+        const opened = await runSelfTest({ profileFile: cliProfile, node: nodeReal, env, cwd: project, required: [], checks: entries.map((entry) => ({ name: `the declared entry ${entry.name} of the real CLI home opens inside a sandbox built for it`, category: 'cli home readable', op: entry.file ? 'open' : 'list', expect: 'ok', path: entry.path })) });
+        if (entries.length === 0) print('STATE no declared entry of the Claude home exists on this machine: nothing to open');
+        else if (opened.error) say(false, 'the self-test program runs inside the profile built for claude', opened.error);
+        else for (const check of opened.checks) say(check.ok, `allowed: ${check.name}`, `got ${check.got}`);
+        const holds = claudeHomeNotEmpty(ownHome, cells.cli.claude.homeMustBeEmpty ?? []);
+        say(holds.length === 0, 'the entries of the real Claude home that must be empty are empty (a run is not started otherwise)', holds.join(', '));
+      }
       // The login check every run passes before its CLI is started (cells.json `cli.<name>.loginCheck`): the CLI's own
       // answer, by its exit status only - nothing it prints is read. First outside the sandbox: is the operator logged
       // in at all? If so the same command inside the profile must say the same (PASS or FAIL); if not, a STATE line.

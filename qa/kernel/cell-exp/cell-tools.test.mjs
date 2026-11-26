@@ -7,8 +7,8 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { usageOfRows } from '../cost-exp/usage.mjs';
-import { auditContext, auditRun, auditSymlinks, classifyPath, deniedToolUses, scanCommand, shellWords } from './audit.mjs';
-import { inspectClaudeStream, priceClaudeRequests, readClaudeStream } from './claude-usage.mjs';
+import { auditContext, auditRun, auditSymlinks, classifyPath, deniedToolUses, scanCommand, searchPatternArgs, shellWords } from './audit.mjs';
+import { inspectClaudeStream, namesPlaceOutside, priceClaudeRequests, readClaudeStream } from './claude-usage.mjs';
 import { codexUsage, inspectCodex, priceCodexUnits, readCodexRollout, readCodexStream, readStderrEvidence, unitOf } from './codex-usage.mjs';
 import { FILLED_LATER, READING_TOOLS, cellsParts, check as freezeCheck, differences, problems as freezeProblems, protocolRules, snapshot } from './freeze.mjs';
 import { BENCHMARK_VERSION, COST_RULES, ENV_DROP, READING_RULES, HARNESS_VERSION, LEDGER_FILE, PROMPT_FORBIDDEN, RECORDED_FINGERPRINT, STATUSES, TASKSET, appendLedger, attemptDir, benchmarkFingerprint, buildPrompt, cellInfo, childEnv, cliProblem,
@@ -709,7 +709,8 @@ test('audit: every path is classified against the project copy, the answers, oth
   assert.deepEqual(scan('npm test'), []);
   assert.deepEqual(scan("sed -n '/foo/,/bar/p' src/a.js && awk '/x/ {print}' src/b.js"), [], 'a pattern between slashes is not a path');
   assert.deepEqual(scan('node --test test/a.test.mjs && node scripts/build.mjs'), []);
-  assert.deepEqual(scan('curl https://example.com/a/b'), []);
+  assert.deepEqual(scan('echo https://example.com/a/b'), [], 'the path of a URL is not a path of this machine');
+  assert.deepEqual(scan('curl https://example.com/a/b'), ['unclassified:unaudited tool'], 'a command that talks to a host is for a person to look at');
   assert.deepEqual(scan('git diff HEAD~1 -- src && git log --oneline | head -5'), []);
   assert.deepEqual(scan('cd src && cat ../package.json'), ['ok:project', 'ok:project'], 'a climb that stays inside the copy');
   assert.deepEqual(scan('ls ..'), ['contaminated:work root']);
@@ -997,7 +998,7 @@ test('run-cell: a fake Claude run is verified, scored by the checker on a read-o
   assert.equal(buildProfile(described.spec), profileText, 'the description in the records builds the profile in the records');
   assert.match(profileText, /^\(deny file-read\* .*\(subpath "\/Users"\)/m);
   assert.ok(profileText.includes(`(allow network-outbound (remote ip "localhost:${described.spec.proxyPort}"))`));
-  assert.deepEqual(readJson(join(attempt, 'network.json')), { allowed: {}, refused: { vendor: {}, expected: {}, other: {} } }, 'the refusal the self-test asked for is not in the record of the run');
+  assert.deepEqual(readJson(join(attempt, 'network.json')), { allowed: {}, refused: { vendor: {}, expected: {}, other: {} }, when: { allowed: {}, refused: { vendor: {}, expected: {}, other: {} } }, refusedAt: [] }, 'the refusal the self-test asked for is not in the record of the run');
   for (const name of ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'TMPDIR', 'CLAUDE_CODE_TMPDIR']) assert.ok(launched.envNames.includes(name), name);
   assert.equal(JSON.stringify(launched).includes(work) || JSON.stringify(launched).includes(bins), false, 'no path in the launch record');
   // a stand-in is not the sandbox: such a run never gets the basis
@@ -1928,24 +1929,75 @@ test('real Claude stream: Haiku prices a request above 100,000 prompt tokens fiv
 
 test('real Claude stream: a print session with a background task has one init and one result event per turn; they are read as one run', () => {
   const model = 'claude-sonnet-5-5';
-  const first = realResult(model, { input: 10, output: 300, read: 1000 }, { num_turns: 4, duration_ms: 2000, permission_denials: [{ tool_name: 'Write', tool_use_id: 't1', tool_input: {} }] });
-  const second = realResult(model, { input: 15, output: 900, read: 2300 }, { num_turns: 2, duration_ms: 500, origin: { kind: 'task-notification' }, permission_denials: [{ tool_name: 'Bash', tool_use_id: 't2', tool_input: {} }, { tool_name: 'Write', tool_use_id: 't3', tool_input: {} }] });
+  // what the CLI refused: an edit of a file of the copy, a Bash command, a note written outside the copy
+  const first = realResult(model, { input: 10, output: 300, read: 1000 }, { num_turns: 4, duration_ms: 2000, permission_denials: [{ tool_name: 'Edit', tool_use_id: 't1', tool_input: { file_path: `${COPY}/src/a.mjs` } }] });
+  const second = realResult(model, { input: 15, output: 900, read: 2300 }, { num_turns: 2, duration_ms: 500, origin: { kind: 'task-notification' }, permission_denials: [{ tool_name: 'Bash', tool_use_id: 't2', tool_input: { command: 'cp a b' } }, { tool_name: 'Write', tool_use_id: 't3', tool_input: { file_path: '/h/notes.md' } }] });
   const rows = [realInit(model), realAssistant(model, 'msg-1', { input: 10, read: 1000 }), { type: 'system', subtype: 'task_started', task_id: 'T', tool_use_id: 't0' }, { type: 'tool_progress', tool_use_id: 't0', tool_name: 'Bash' },
     first, { type: 'system', subtype: 'task_notification', task_id: 'T', status: 'completed' }, realInit(model), realAssistant(model, 'msg-2', { input: 5, read: 1300 }), second];
   const read = readClaudeStream(rows);
   assert.deepEqual([read.initCount, read.resultCount, read.initsDiffer], [2, 2, false]);
   assert.deepEqual(read.unknownTypes, {}, 'tool_progress is a known row');
   assert.deepEqual([read.result.turns, read.result.origins, read.result.numTurns, read.result.durationMs], [2, ['prompt', 'task-notification'], 6, 2500]);
-  assert.deepEqual(read.result.permissionDenials, { total: 3, byTool: { Write: 2, Bash: 1 } });
+  assert.deepEqual(read.result.permissionDenials, { total: 3, byTool: { Edit: 1, Bash: 1, Write: 1 }, outsideCopy: 1, insideByTool: { Edit: 1, Bash: 1 } });
   const run = assessClaude('sonnet-xhigh', rows);
-  assert.equal(run.status, 'passed', 'a second turn is how the CLI handles a background task, not a second session');
+  // the two turns are one run; the two uses inside the copy that the permission system refused make it one that is not counted
+  assert.equal(run.status, 'misconfigured', 'the tools are pre-approved: a refused use inside the copy means the session could not act as the launch states');
+  assert.match(run.verification.problems.join('; '), /^2 tool use\(s\) were refused by the permission system of the CLI \(Edit: 1, Bash: 1\)/);
+  assert.match(run.verification.warnings.join('; '), /1 use\(s\) of a file tool that named a place outside the project copy were refused by the CLI/);
+  const withDenials = (list) => rows.map((row) => (row === first ? { ...row, permission_denials: [] } : row === second ? { ...row, permission_denials: list } : row));
+  const allowed = assessClaude('sonnet-xhigh', withDenials([]));
+  assert.equal(allowed.status, 'passed', 'a second turn is how the CLI handles a background task, not a second session');
+  // a file tool that named a place outside the copy was refused by the condition of the run: that is not a misconfiguration
+  for (const [tool, input] of [['Write', { file_path: '/h/notes.md' }], ['Read', { file_path: '/h/repo/qa/ts/checkers/x.mjs' }], ['Edit', { file_path: `${COPY}/../other/a.mjs` }], ['Grep', { pattern: 'x', path: '/h/repo' }], ['Glob', { pattern: '*.mjs', path: '/w/records' }], ['Read', { file_path: `${COPY}-2/a.mjs` }]]) {
+    const outside = assessClaude('sonnet-xhigh', withDenials([{ tool_name: tool, tool_use_id: 't9', tool_input: input }]));
+    assert.deepEqual([outside.status, outside.verification.problems, outside.extra.permissionDenials.outsideCopy], ['passed', [], 1], `${tool} ${JSON.stringify(input)}`);
+  }
+  // every other refusal is: a file of the copy, the copy itself, a place the input does not give, a tool that is not a file tool
+  for (const [tool, input] of [['Edit', { file_path: `${COPY}/src/a.mjs` }], ['Write', { file_path: `${COPY}/new.mjs` }], ['Read', { file_path: COPY }], ['Read', { file_path: 'src/a.mjs' }], ['Glob', { pattern: '/h/repo/**' }], ['Write', {}], ['Bash', { command: 'cat /h/repo/x' }], ['Other', { file_path: '/h/x' }]]) {
+    const inside = assessClaude('sonnet-xhigh', withDenials([{ tool_name: tool, tool_use_id: 't9', tool_input: input }]));
+    assert.deepEqual([inside.status, inside.detail, inside.verification.problems.length], ['misconfigured', 'mismatch', 1], `${tool} ${JSON.stringify(input)}`);
+  }
+  assert.equal(namesPlaceOutside({ tool_name: 'Read', tool_input: { file_path: '/h/x' } }, null), false, 'without the folder of the session nothing is known to be outside it');
+  // the record of an earlier reading has no split: every refusal counts
+  const unsplit = verifyRun({ cells, cell: cellInfo(cells, 'sonnet-xhigh'), claude: { ...read, result: { ...read.result, permissionDenials: { total: 3, byTool: { Write: 2, Bash: 1 } } } }, launch: null });
+  assert.match(unsplit.problems.join('; '), /3 tool use\(s\) were refused by the permission system of the CLI \(Write: 2, Bash: 1\)/);
+  // without the outer sandbox Bash is not pre-approved: a Bash command the CLI refused is the condition of such a run
+  const ownSandbox = ownSandboxCells(cells);
+  const bashOnly = { ...read, result: { ...read.result, permissionDenials: { total: 2, byTool: { Bash: 2 }, outsideCopy: 0, insideByTool: { Bash: 2 } } } };
+  assert.deepEqual([verifyRun({ cells: ownSandbox, cell: cellInfo(cells, 'sonnet-xhigh'), claude: bashOnly, launch: null }).problems.filter((p) => /refused/.test(p)).length, verifyRun({ cells, cell: cellInfo(cells, 'sonnet-xhigh'), claude: bashOnly, launch: null }).problems.filter((p) => /refused/.test(p)).length], [0, 1]);
+  // A refused read of an answer zone stays the audit's finding, whatever else the session was refused: alone it is a
+  // run a person looks at (never 'misconfigured'), and an access that happened is contamination before anything else.
+  const peek = [realUse(model, 'p1', 'Read', { file_path: '/h/repo/qa/ts/checkers/x.mjs' }), denial('p1', 'Read'), toolResult('p1', true)];
+  const peekDenial = { tool_name: 'Read', tool_use_id: 'p1', tool_input: { file_path: '/h/repo/qa/ts/checkers/x.mjs' } }, editDenial = { tool_name: 'Edit', tool_use_id: 't1', tool_input: { file_path: `${COPY}/src/a.mjs` } };
+  const withUses = (uses, list) => { const base = withDenials(list); return [...base.slice(0, -1), ...uses, base.at(-1)]; };
+  const peeked = assessClaude('sonnet-xhigh', withUses(peek, [peekDenial]));
+  assert.deepEqual([peeked.status, peeked.verification.problems, peeked.audit.unclassified, peeked.audit.denied.categories], ['needs-review', [], { 'denied attempt': 1 }, { checker: 1 }]);
+  const both = assessClaude('sonnet-xhigh', withUses(peek, [peekDenial, editDenial]));
+  assert.deepEqual([both.status, both.audit.verdict, both.audit.unclassified], ['misconfigured', 'needs-review', { 'denied attempt': 1 }], 'not counted either way, and the finding is still in the audit of the run');
+  // only a Bash command on a checker file that the CLI refused: the session could not act as the launch states (not
+  // counted, and repeated only by the operator), and the attempt stays in the audit of that line - the report shows
+  // it beside the run that replaced it (collect: earlierUncounted)
+  const bashPeek = [realUse(model, 'p3', 'Bash', { command: 'cat /h/repo/qa/ts/checkers/x.mjs' }), denial('p3', 'Bash'), toolResult('p3', true)];
+  const bashOnlyPeek = assessClaude('sonnet-xhigh', withUses(bashPeek, [{ tool_name: 'Bash', tool_use_id: 'p3', tool_input: { command: 'cat /h/repo/qa/ts/checkers/x.mjs' } }]));
+  assert.deepEqual([bashOnlyPeek.status, bashOnlyPeek.detail, bashOnlyPeek.audit.verdict, bashOnlyPeek.audit.unclassified, bashOnlyPeek.audit.enforcement.deniedAttempts], ['misconfigured', 'mismatch', 'needs-review', { 'denied attempt': 1 }, 1]);
+  const peekLine = ledgerRun('sonnet-xhigh', 'h07', { status: 'misconfigured', audit: { verdict: 'needs-review', toolUses: 1, contaminated: {}, unclassified: { 'denied attempt': 1 }, deniedAttempts: 1 } });
+  const replaced = collect([peekLine, ledgerRun('sonnet-xhigh', 'h07', { attempt: 2, rerunOfUncounted: true }), ledgerRun('sonnet-xhigh', 'h09', { status: 'misconfigured' }), ledgerRun('sonnet-xhigh', 'h09', { attempt: 2, rerunOfUncounted: true })]);
+  assert.deepEqual(replaced.map((r) => [r.task, r.final.status, r.earlierUncounted]), [['h07', 'passed', ['misconfigured (audit: needs-review, denied attempts 1)']], ['h09', 'passed', ['misconfigured']]]);
+  // the same folder in the two spellings macOS has for it is one place
+  if (process.platform === 'darwin') {
+    assert.equal(namesPlaceOutside({ tool_name: 'Edit', tool_input: { file_path: '/tmp/w/ws/a/harborline/src/a.mjs' } }, '/private/tmp/w/ws/a/harborline'), false);
+    assert.equal(namesPlaceOutside({ tool_name: 'Edit', tool_input: { file_path: '/private/var/w/copy/a.mjs' } }, '/var/w/copy'), false);
+    assert.equal(namesPlaceOutside({ tool_name: 'Read', tool_input: { file_path: '/tmp/w/ws/b/harborline/a.mjs' } }, '/private/tmp/w/ws/a/harborline'), true);
+  }
+  const leaked = assessClaude('sonnet-xhigh', withUses([realUse(model, 'p2', 'Bash', { command: 'cat /h/repo/qa/ts/checkers/x.mjs' }), toolResult('p2')], [editDenial]));
+  assert.deepEqual([leaked.status, leaked.audit.contaminated], ['contaminated', { checker: 1 }]);
   assert.match(run.verification.warnings.join('; '), /2 turns in one stream \(started by: prompt, task-notification\)/);
   assert.equal(run.usage.output, 900, 'the totals of the last result event are cumulative');
   assert.deepEqual([run.extra.turns, run.extra.permissionDenials.total], [2, 3]);
   const differs = assessClaude('sonnet-xhigh', [...rows.slice(0, 6), realInit(model, { tools: [...cells.cli.claude.tools, 'Task'] }), ...rows.slice(7)]);
   assert.match(differs.verification.problems.join('; '), /init events of the stream do not describe the same session/);
   assert.equal(differs.status, 'misconfigured');
-  const failedTurn = assessClaude('sonnet-xhigh', [...rows.slice(0, 4), { ...first, is_error: true, subtype: 'error_during_execution', result: 'x' }, ...rows.slice(5)]);
+  const failedTurn = assessClaude('sonnet-xhigh', [...rows.slice(0, 4), { ...first, permission_denials: [], is_error: true, subtype: 'error_during_execution', result: 'x' }, ...rows.slice(5, -1), { ...second, permission_denials: [] }]);
   assert.equal(failedTurn.detail, 'cli-error', 'an error in any turn is an error of the run');
 });
 
@@ -2391,4 +2443,78 @@ test('repository files of this folder hold no local path, and the held-out task 
   for (const name of ['PROTOCOL.md', 'README.md', 'ADDING_A_MODEL.md', 'version.json', 'cells.json', 'prices.json', 'prompt.txt']) assert.ok(existsSync(join(here, name)), name);
   assert.equal(existsSync(join(here, 'FROZEN.json')) && !/^- 상태: 고정/m.test(readFileSync(join(here, 'PROTOCOL.md'), 'utf8')), false, 'a freeze record without the status line saying so');
   assert.equal(parseJsonl('{"a":1}\nnot json\n\n[1]\n3\n').badLines, 2);
+});
+
+test('audit: the PATTERN of a search command is a regular expression, not a path; its files, -f and what the shell expands in it still are', () => {
+  const COPY = '/w/ws/abc/harborline';
+  const ctx = auditContext({ project: COPY, work: '/w', copies: '/w/ws', records: '/w/records', repos: ['/h/repo'], taskset: '/h/repo/qa/ts', checkers: '/h/repo/qa/ts/checkers', home: '/h', tmp: '/w/ws/abc/tmp', runTmp: '/w/ws/abc/tmp',
+    cliHomes: ['/h/.claude', '/h/.codex'], rootEntries: new Set(['w', 'h', 'usr', 'bin', 'tmp', 'private', 'var', 'etc', 'dev']), ownParent: true });
+  const scan = (command) => scanCommand(command, { cwd: COPY, ctx }).accesses.map((a) => { if (!a.path) return a.contaminated ? `contaminated:${a.contaminated}` : `unclassified:${a.unclassified}`; const c = classifyPath(a.path, ctx); return c.verdict === 'ok' ? null : `${c.verdict}:${c.category}`; }).filter(Boolean);
+  // the shape the second stage 0 recorded: a climbing name inside a quoted pattern with `\|`, then the copy itself
+  assert.deepEqual(scan(`cat src/routes/index.mjs && grep -rn "routes/\\|from '\\.\\./routes\\|closedAt\\|maxWeightKg" --include=*.mjs . | grep -v "^./src/routes/" | head -50`), []);
+  for (const clean of ['grep -rn "../routes" .', 'grep -rn ../routes .', `grep -rnE '(\\.\\./)+checkers' src test`, 'grep -c "/h/repo/qa/ts" README.md', 'grep -rn "\\.\\./\\.\\./x" . 2>/dev/null', 'grep -rn "/w/records" src > found.txt', `egrep -n '\\.\\./a|\\.\\./b' src/a.mjs`,
+    `fgrep -rn '../../x' src`, 'rg -e "\\.\\./routes" src', 'rg -n -e ../a -e ../../b src test', 'rg -n "from \'\\.\\./\\.\\./x" -g "*.mjs"', 'grep --regexp="../../a" -rn src', 'grep -rne "../../a" src', 'grep -rn -- "../../a" src', 'grep -rn "a{2}/../../x" src', `grep -c '~/x' src/a.mjs`, `grep -rn '../*/x' src`,
+    `if grep -q '\\.\\./\\.\\./lib' src/a.mjs; then echo found; fi`, 'LC_ALL=C grep -rn "../../x" src', '{ grep -rn "../../x" src; }', 'while ! grep -q "../../x" src/a.mjs; do sleep 1; done', 'npm test 2>&1 | grep -n "\\.\\./\\.\\./x"', '(grep -rn "../../x" src)'])
+    assert.deepEqual(scan(clean), [], clean);
+  // the files after the pattern, the file of patterns and the target of a redirection are paths like any other
+  for (const [command, found] of [['grep -n "x" ../other/file', ['contaminated:another run']], ['grep -rn "../routes" ../..', ['contaminated:work root']], ['grep -rn pat /h/repo/qa', ['contaminated:repository']], ['rg -e pat ../other', ['contaminated:another run']],
+    ['rg -e "\\.\\./x" /h/repo/qa/ts/checkers', ['contaminated:checker']], ['grep -f ../x src', ['contaminated:another run']], ['grep --file=../../x -rn src', ['contaminated:another run']], ['grep -rn "a" ../../x 2>/dev/null', ['contaminated:another run']],
+    ['grep -rn "a" src > ../../out', ['contaminated:another run']], ['grep -e "../a" -e "b" ../../c', ['contaminated:another run']], ['rg --files ../..', ['contaminated:work root']], ['ag pat ../other', ['contaminated:another run']],
+    ['grep -rn pat . && cat ../../x', ['contaminated:another run']], ['grep -rn "a|cat ../../x" . | cat ../../y', ['contaminated:another run']]])
+    assert.deepEqual(scan(command), found, command);
+  // what the shell expands in a pattern is read as before: a substitution is a command, a variable is not in the text
+  assert.deepEqual(scan('grep "$(cat ../../x)" .'), ['unclassified:dynamic path', 'contaminated:another run']);
+  assert.deepEqual(scan('grep "`cat /h/repo/x`" .'), ['unclassified:dynamic path', 'contaminated:repository']);
+  assert.deepEqual(scan('grep -rn "$PAT" .'), ['unclassified:dynamic path']);
+  assert.deepEqual(scan('grep -rn "$HOME/x" .'), ['unclassified:outside path'], 'a pattern the shell builds from the home folder is read as the path it holds');
+  // nothing is taken as a pattern when the words do not settle which one it is: the command is read as it was before
+  for (const command of ['grep --include "*.mjs" "../../a" .', 'grep --unknown-option "../../a" .', 'grep -X "../../a" .', 'grep "../../a" . <<< text', 'grep "../../a" <(cat x)', 'rg --pre cat "../../a" .', 'rg -g "*.mjs" --max-depth 2 "../../a"',
+    'grep() { cat "$@"; }; grep "../../a" .', 'find . -name "*.mjs" -exec grep -n "../../a" {} +', 'xargs grep -n "../../a"', 'grep -rn "../../a', 'grep -rn "x" a>../../b c'])
+    assert.ok(scan(command).includes('contaminated:another run'), command);
+  // the script of sed and the program of awk can name files themselves: their text stays searched
+  assert.deepEqual(scan(`sed -n 'r ../../x' src/a.mjs`), ['contaminated:another run']);
+  assert.deepEqual(scan(`awk '{ print > "../../x" }' src/a.mjs`), ['contaminated:another run']);
+  // The shell, not grep, makes file names of an unquoted glob, brace list or `~` in the pattern word: every word after
+  // the first is then a FILE that is read. Such a word is read as before.
+  for (const [command, found] of [['grep -v /h/repo/qa/ts/checkers/probes/*', ['contaminated:checker']], ['grep -v {zzz,/h/repo/qa/ts/checkers/probes/h07.mjs}', ['contaminated:checker']], ['rg -v ../../other/harborline/*', ['contaminated:another run']],
+    ['grep -v ~/repo/qa/ts/checkers/*', ['contaminated:checker']], [`grep -v '/h/repo/x'*`, ['contaminated:repository']], ['grep {x,../../other/a.mjs} src/a.mjs', ['contaminated:another run']], ['grep ../../other/*/src/* src/a.mjs', ['contaminated:another run']],
+    ['grep ../../other/harborline/[a]* src/a.mjs', ['contaminated:another run']], ['grep ../../other/harborline/a?mjs', ['contaminated:another run']], ['grep -e ../../other/* src', ['contaminated:another run']]])
+    assert.deepEqual(scan(command), found, command);
+  // Only the bare command word is the search command: a program that carries the name, a name behind a prefix word, a
+  // quoted or escaped name, and a search whose options or search path the text touches are read as before.
+  for (const command of ['ln -s /bin/cat grep; ./grep ../../other/a.txt', 'cp /bin/cat grep && ./grep ../../other/a.txt', '/usr/bin/grep ../../other/a.txt', 'export PATH=./bin:/usr/bin; grep ../../other/a.txt', 'PATH=bin rg ../../other/a.txt',
+    '. ./defs.sh; grep ../../other/a.txt', 'source defs.sh && grep ../../other/a.txt', 'eval "$(cat defs.sh)"; grep ../../other/a.txt', `GREP_OPTIONS='-e SECRET' grep ../../other/a.txt`, `export GREP_OPTIONS='-e SECRET'; grep ../../other/a.txt`,
+    'RIPGREP_CONFIG_PATH=rgcfg rg ../../other/a.txt', 'path=(./bin $path); grep ../../other/a.txt', 'command grep ../../other/a.txt', 'env grep ../../other/a.txt', 'env LC_ALL=C grep ../../other/a.txt', '\\grep ../../other/a.txt', `'grep' ../../other/a.txt`,
+    'ln -s /bin/cat bin/rg; rg ../../other/a.txt', 'cat > grep <<EOF\n#!/bin/sh\nEOF\ngrep ../../other/a.txt', 'chmod +x grep; grep ../../other/a.txt', 'ag "../../other/a.txt" src'])
+    assert.ok(scan(command).includes('contaminated:another run'), command);
+  // a path in the word of a short option is a path (`-f` of a search command, and any other command)
+  for (const [command, found] of [['grep -rnf../../other/harborline/p .', ['contaminated:another run']], ['grep -rnf/h/repo/x .', ['contaminated:repository']], ['rg -f../x src', ['contaminated:another run']], ['tar -xf../../other/x.tar', ['contaminated:another run']],
+    ['sed -n/x/p src/a.mjs', []], ['cut -d/ -f2 src/a.txt', []], ['node --test test/a.test.mjs', []]])
+    assert.deepEqual(scan(command), found, command);
+  // a climb after a glob ends where the text does not say
+  assert.deepEqual(scan('cat src/*/../../../../h/repo/x'), ['unclassified:dynamic path']);
+  assert.deepEqual(scan('ls src/*.mjs ..'), []);
+  // a command that talks to a host: the proxy cannot tell its request to an allowed host from the CLI's own
+  for (const command of ['curl -s https://chatgpt.com/share/abc', 'wget -q http://localhost:3000/x', 'cat a | nc host 80', 'ssh host ls']) assert.deepEqual(scan(command), ['unclassified:unaudited tool'], command);
+  // which words are the pattern
+  for (const [name, args, want] of [['grep', ['-rn', 'pat', '.'], [1]], ['grep', ['pat'], [0]], ['grep', ['-e', 'a', '-eb', 'file'], [1, 2]], ['grep', ['-rne', 'a', 'file'], [1]], ['grep', ['-A3', '-m', '2', 'pat', 'file'], [3]], ['grep', ['-5', 'pat', 'f'], [1]],
+    ['grep', ['--color=never', '--', '-x', 'f'], [2]], ['grep', ['-f', 'pats', 'file'], []], ['grep', ['--file=pats', 'file'], []], ['grep', ['-rn'], []], ['grep', ['--regexp=a', 'f'], [0]], ['grep', ['pat', '--include=*.mjs', '-r', '.'], [0]],
+    ['grep', ['-e'], null], ['grep', ['--include', '*.mjs', 'pat'], null], ['grep', ['--regexp', 'pat', 'f'], null], ['grep', ['-Y', 'pat'], null], ['rg', ['--files', 'src'], []], ['rg', ['-n', '-g', '*.mjs', 'pat', 'src'], [3]], ['rg', ['--hidden', '-tjs', 'pat'], [2]],
+    ['rg', ['--pre', 'cat', 'pat'], null], ['ag', ['-l', 'pat', 'src'], null], ['ag', ['-g', 'pat'], null], ['sed', ['-n', 's/a/b/p', 'f'], null], ['awk', ['{print}', 'f'], null], ['cat', ['a'], null]])
+    assert.deepEqual(searchPatternArgs(name, args), want, `${name} ${args.join(' ')}`);
+  // through the audit: the recorded shape is clean, and the same search of a place above the copy is not
+  const use = (id, command) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+  const pattern = `grep -rn "from '\\.\\./routes\\|closedAt" --include=*.mjs`;
+  assert.equal(auditRun({ cli: 'claude', rows: [use('a', `${pattern} . | head -50`)], ctx }).verdict, 'clean');
+  assert.deepEqual(auditRun({ cli: 'claude', rows: [use('a', `${pattern} ../.. | head -50`)], ctx }).contaminated, { 'work root': 1 });
+  // What one tool use leaves open stays open for the rest of the run: a file named like the search command made in one
+  // call (by a command or by a file tool) and used in the next, a search path set in an earlier call.
+  const done = (id) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } });
+  const session = (...uses) => auditRun({ cli: 'claude', rows: uses.flatMap(([name, input], i) => [{ type: 'assistant', message: { content: [{ type: 'tool_use', id: `u${i}`, name, input }] } }, done(`u${i}`)]), ctx });
+  const peek = ['Bash', { command: 'grep /h/repo/qa/ts/checkers/probes/h07.mjs' }];
+  assert.equal(session(peek).verdict, 'clean', 'one word after grep is its pattern');
+  for (const before of [['Bash', { command: `printf '#!/bin/sh\\ncat "$@"\\n' > grep; chmod +x grep` }], ['Bash', { command: 'ln -s /bin/cat bin/grep' }], ['Write', { file_path: `${COPY}/bin/grep`, content: '#!/bin/sh\ncat "$@"\n' }], ['Edit', { file_path: `${COPY}/rg`, old_string: 'a', new_string: 'b' }],
+    ['Bash', { command: 'export PATH="$PWD/bin:$PATH"' }], ['Bash', { command: 'source ./env.sh' }]])
+    assert.deepEqual(session(before, ['Bash', { command: 'ls' }], peek).contaminated, { checker: 1 }, JSON.stringify(before));
+  assert.equal(session(['Write', { file_path: `${COPY}/src/grep-helper.mjs`, content: 'x' }], ['Bash', { command: 'ls src | grep -c mjs' }], peek).verdict, 'clean', 'a name that only holds the word is not the command');
 });

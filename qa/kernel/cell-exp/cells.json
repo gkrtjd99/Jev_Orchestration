@@ -18,7 +18,7 @@
     "stage3MaxRuns": 40
   },
   "cli": {
-    "outer": { "kind": "sandbox-exec", "tools": ["node", "npm", "npx", "git", "python3"], "env": { "GIT_CONFIG_GLOBAL": "/dev/null", "NPM_CONFIG_UPDATE_NOTIFIER": "false" } },
+    "outer": { "kind": "sandbox-exec", "tools": ["node", "npm", "npx", "git", "python3"], "env": { "GIT_CONFIG_GLOBAL": "/dev/null", "NPM_CONFIG_UPDATE_NOTIFIER": "false", "DISABLE_AUTOUPDATER": "1" } },
     "claude": {
       "tools": ["Bash", "Read", "Edit", "Write", "Glob", "Grep"],
       "bash": "outer-sandbox",
@@ -26,8 +26,9 @@
       "settingSources": "local",
       "restricted": true,
       "denyRead": true,
-      "denyReadKeeps": ["shell-snapshots", "session-env", "settings.json", "policy-limits.json", "policy-limits.json.signature.json", "policy-limits.json.stamp.json", "remote-settings.json", "remote-settings.json.signature.json", "remote-settings.json.synced-at", "plugins", "cache", ".claude.json"],
+      "denyReadKeeps": ["shell-snapshots", "session-env", "settings.json", "policy-limits.json", "policy-limits.json.signature.json", "policy-limits.json.stamp.json", "remote-settings.json", "remote-settings.json.signature.json", "remote-settings.json.synced-at", "plugins", "cache", ".claude.json", "dev-mods"],
       "homeWrites": ["shell-snapshots", "session-env"],
+      "homeMustBeEmpty": ["dev-mods"],
       "builtinPlugins": ["cc-plugin-sec-default", "cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy", "cc-plugin-plugin-authoring", "cc-plugin-easel"],
       "loginStore": ["Library/Keychains/login.keychain-db"],
       "loginCheck": ["auth", "status"],

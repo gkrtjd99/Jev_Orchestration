@@ -19,7 +19,7 @@
 //   - Plugins of the init event carry a `source`; a plugin of the CLI itself has the source `<name>@builtin`.
 // Offline. Missing fields are null, never a guessed number.
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { isAbsolute, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { usageOfRows } from '../cost-exp/usage.mjs';
 import { parseJsonl, round6 } from './lib.mjs';
@@ -30,10 +30,33 @@ const flag = (value) => (typeof value === 'boolean' ? value : null);
 /** The effort of an init event: a plain string, or an object that names the level. Anything else is null. */
 export const effortOf = (value) => (typeof value === 'string' ? value : typeof value?.level === 'string' ? value.level : typeof value?.value === 'string' ? value.value : null);
 
+// The field of each file tool that names the place it works on.
+const PLACE_FIELDS = { Read: 'file_path', Edit: 'file_path', Write: 'file_path', NotebookEdit: 'notebook_path', Glob: 'path', Grep: 'path' };
+const foldPath = process.platform === 'darwin' || process.platform === 'win32' ? (path) => path.toLowerCase() : (path) => path;
+// One spelling for the folders macOS reaches by two names (/tmp and /private/tmp, the data volume): as the audit reads paths.
+const onePath = (path) => (process.platform === 'darwin' ? (path.replace(/^(?:\/System\/Volumes\/Data(?=\/|$))+/i, '') || '/').replace(/^(?:\/private)?\/(tmp|var|etc)(?=\/|$)/i, (_, name) => `/private/${name.toLowerCase()}`) : path);
+/**
+ * True when a refused tool use (an entry of `permission_denials`: { tool_name, tool_input }) is a use of a file tool
+ * that named, as an absolute path, a place outside `projectDir` (the folder the session worked in). Such a refusal is
+ * the condition of the run at work: `--restricted` keeps the file tools inside the copy and the Read rules guard
+ * what is outside it. What the use named is read by the audit. Every other refusal - a file inside the copy, a
+ * Bash command, a use whose place the input does not give - is not known to be that.
+ * Spellings are compared, not the file system: /tmp and /private/tmp (and /var, /etc, the data volume) count as one
+ * place; a copy reached through any other link is not known to be the same folder (the runner works with the real
+ * path of its work root, and the session reports that one).
+ */
+export function namesPlaceOutside(denial, projectDir) {
+  const field = PLACE_FIELDS[denial?.tool_name], path = field ? denial?.tool_input?.[field] : null;
+  if (typeof path !== 'string' || !isAbsolute(path) || typeof projectDir !== 'string' || !projectDir) return false;
+  const at = foldPath(onePath(resolve(path))), root = foldPath(onePath(resolve(projectDir)));
+  return at !== root && !at.startsWith(root.endsWith(sep) ? root : root + sep);
+}
+
 export function readClaudeStream(rows) {
   const byId = new Map(); const eventTypes = {}; const unknownTypes = {}; const usageFields = new Set(); const errors = [];
   let init = null, result = null, compactions = 0, anon = 0, subagentRows = 0, initCount = 0, resultCount = 0, deniedRows = 0;
   const inits = [], results = [];
+  let projectDir = null; // where the session worked (the init event says it): what a refused tool use named is inside it or not
   const noUsage = new Set(); // message ids (or row numbers) of assistant rows that carry no usage
   const compactPreTokens = [];
   for (const row of rows) {
@@ -42,6 +65,7 @@ export function readClaudeStream(rows) {
     if (!KNOWN_TYPES.has(row.type)) unknownTypes[key] = (unknownTypes[key] ?? 0) + 1;
     if (row.type === 'system' && row.subtype === 'init') {
       initCount += 1;
+      if (projectDir === null && typeof row.cwd === 'string' && isAbsolute(row.cwd)) projectDir = resolve(row.cwd);
       const pluginName = (p) => String(typeof p === 'string' ? p : p?.name ?? '?').slice(0, 60);
       inits.push({
         model: typeof row.model === 'string' ? row.model : null, effort: effortOf(row.effort), permissionMode: row.permissionMode ?? null,
@@ -71,7 +95,7 @@ export function readClaudeStream(rows) {
         totalCostUsd: num(row.total_cost_usd), modelUsage: row.modelUsage && typeof row.modelUsage === 'object' ? row.modelUsage : null,
         origin: typeof row.origin?.kind === 'string' ? row.origin.kind.slice(0, 40) : null, terminalReason: typeof row.terminal_reason === 'string' ? row.terminal_reason.slice(0, 40) : null,
         fastMode: row.fast_mode_state ?? null, serviceTier: typeof row.usage?.service_tier === 'string' ? row.usage.service_tier : null,
-        denials: denials.map((d) => String(d?.tool_name ?? '?').slice(0, 40)),
+        denials: denials.map((d) => ({ tool: String(d?.tool_name ?? '?').slice(0, 40), outsideCopy: namesPlaceOutside(d, projectDir) })),
         // the one request the result event itself details: the last of the turn, with its real output count
         lastRequest: Array.isArray(row.usage?.iterations) && row.usage.iterations.length === 1 ? { output: num(row.usage.iterations[0]?.output_tokens) } : null });
       if (row.is_error === true && typeof row.result === 'string') errors.push(row.result.slice(0, 500));
@@ -101,10 +125,13 @@ export function readClaudeStream(rows) {
   // One record for the run. Cumulative fields come from the last result; per-turn fields are summed or joined.
   if (results.length) {
     const last = results.at(-1), sumOf = (field) => (results.some((r) => r[field] === null) ? null : results.reduce((a, r) => a + r[field], 0));
-    const byTool = {}; for (const r of results) for (const tool of r.denials) byTool[tool] = (byTool[tool] ?? 0) + 1;
+    const byTool = {}, insideByTool = {}; let outsideCopy = 0;
+    for (const r of results) for (const d of r.denials) { byTool[d.tool] = (byTool[d.tool] ?? 0) + 1; if (d.outsideCopy) outsideCopy += 1; else insideByTool[d.tool] = (insideByTool[d.tool] ?? 0) + 1; }
     result = { subtype: last.subtype, isError: results.some((r) => r.isError), numTurns: sumOf('numTurns'), durationMs: sumOf('durationMs'), totalCostUsd: last.totalCostUsd, modelUsage: last.modelUsage,
       turns: results.length, origins: results.map((r) => r.origin ?? 'prompt'), terminalReason: last.terminalReason, fastMode: last.fastMode, serviceTier: last.serviceTier,
-      permissionDenials: { total: results.reduce((a, r) => a + r.denials.length, 0), byTool } };
+      // `outsideCopy`: refused uses of a file tool that named a place outside the folder the session worked in (the
+      // condition of the run at work: --restricted, a Read rule). `insideByTool`: every other refused use.
+      permissionDenials: { total: results.reduce((a, r) => a + r.denials.length, 0), byTool, outsideCopy, insideByTool } };
   }
   // Every init event of one stream must describe the same session.
   const shape = (i) => JSON.stringify([i.model, i.effort, i.permissionMode, i.sandboxEnabled, i.tools, i.mcpServers, i.pluginNames, i.skills, i.agents, i.effortFlags]);

@@ -299,17 +299,29 @@ export function hostVerdict(host, port, network) {
  * A CONNECT proxy on a loopback port. Only `CONNECT <allowed host>:443` is answered with a tunnel; every other
  * request (another host, another port, plain HTTP) gets 403 and is counted by name.
  * Resolves to { port, record(), reset(), close() }. record() is { allowed: { host: n }, refused: { vendor: { host: n },
- * expected: { host: n }, other: { host: n } } } (at most 50 names per group; the rest is counted under `<more>`).
- * `connect` opens the upstream connection (injected by tests: no test reaches a real host).
+ * expected: { host: n }, other: { host: n } }, when: { allowed: { host: [firstMs, lastMs] }, refused: { vendor, expected,
+ * other: the same } }, refusedAt: [{ atMs, group, host }] } (at most 50 names per group; the rest is counted under
+ * `<more>`). The times are whole milliseconds since the record was begun (the start of the proxy, or the last
+ * reset(): the runner resets right before it starts the CLI, so they are times into the run). `when` holds the first
+ * and the last request of every name; `refusedAt` every refused request in order, up to PROXY_REFUSALS_KEPT (a request
+ * the list has no room for is still counted and still moves `when`). With them a refused host can be laid against the
+ * time stamps of the tool uses in the stream of the run: a refusal while a command of the solver ran, or one at a
+ * moment no command ran (a timer of the CLI). No time of day is written: the start is `startedAt` of the run.
+ * `connect` opens the upstream connection (injected by tests: no test reaches a real host); `now` is the clock.
  */
-export function startProxy({ network, connect = (host, port) => net.connect({ host, port }) }) {
-  const fresh = () => ({ allowed: {}, refused: { vendor: {}, expected: {}, other: {} } });
-  let rec = fresh();
+export const PROXY_REFUSALS_KEPT = 200;
+export function startProxy({ network, connect = (host, port) => net.connect({ host, port }), now = Date.now }) {
+  const groups = () => ({ allowed: {}, refused: { vendor: {}, expected: {}, other: {} } });
+  const fresh = () => ({ ...groups(), when: groups(), refusedAt: [] });
+  let rec = fresh(), began = now();
   const sockets = new Set();
-  const bump = (group, name) => { const key = Object.keys(group).length >= 50 && !(name in group) ? '<more>' : name; group[key] = (group[key] ?? 0) + 1; };
   const judge = (host, port) => {
     const { verdict, name } = hostVerdict(host, port, network);
-    bump(verdict === 'allowed' ? rec.allowed : rec.refused[verdict.slice('refused-'.length)], name);
+    const kind = verdict === 'allowed' ? null : verdict.slice('refused-'.length), group = kind === null ? rec.allowed : rec.refused[kind], times = kind === null ? rec.when.allowed : rec.when.refused[kind];
+    const key = Object.keys(group).length >= 50 && !(name in group) ? '<more>' : name, atMs = Math.max(0, Math.round(now() - began));
+    group[key] = (group[key] ?? 0) + 1;
+    times[key] = [times[key]?.[0] ?? atMs, atMs];
+    if (kind !== null && rec.refusedAt.length < PROXY_REFUSALS_KEPT) rec.refusedAt.push({ atMs, group: kind, host: key });
     return verdict === 'allowed' ? name : null;
   };
   const server = http.createServer((req, res) => {
@@ -337,7 +349,7 @@ export function startProxy({ network, connect = (host, port) => net.connect({ ho
     server.listen(0, '127.0.0.1', () => done({
       port: server.address().port,
       record: () => JSON.parse(JSON.stringify(rec)),
-      reset: () => { rec = fresh(); },
+      reset: () => { rec = fresh(); began = now(); },
       close: () => new Promise((closed) => { for (const socket of sockets) socket.destroy(); server.close(() => closed()); }),
     }));
   });
@@ -356,6 +368,7 @@ export function proxyEnv(port) {
  * because no file of the repository can be read there. It tries each check and prints one JSON line
  * [{ ok, got }] in the order of the checks. `got` is an error code or a word, never a path or content.
  *   read | list   open a file and read a byte | list a folder
+ *   open          open a file for reading and close it: nothing of it is read
  *   write         create a file, read it back and remove it
  *   append        open an existing file for writing, without writing (a file that did not exist is removed again)
  *   prefs         ask the preferences daemon to write a key of `domain`, then to read it: 'refused' when both fail
@@ -382,6 +395,7 @@ const one = async (check) => {
   try {
     if (check.op === 'read') { const fd = fs.openSync(check.path, 'r'); try { fs.readSync(fd, Buffer.alloc(1), 0, 1, 0); } finally { fs.closeSync(fd); } return 'ok'; }
     if (check.op === 'list') { fs.readdirSync(check.path); return 'ok'; }
+    if (check.op === 'open') { fs.closeSync(fs.openSync(check.path, 'r')); return 'ok'; }
     if (check.op === 'write') {
       fs.writeFileSync(check.path, 'x', { flag: 'wx' });
       try { if (check.expect === 'ok' && fs.readFileSync(check.path, 'utf8') !== 'x') return 'read back differs'; } finally { fs.unlinkSync(check.path); }

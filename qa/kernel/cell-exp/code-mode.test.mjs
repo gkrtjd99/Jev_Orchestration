@@ -39,6 +39,78 @@ test('code mode: every command given as a literal is read, whatever quotes it is
   assert.deepEqual(readCodeMode('await tools.exec_command({command:"ls", cwd:"/a", workdir:"/b", shell:"/bin/bash", env:{A:"/h/repo"}, login:false})').commands, [{ cmd: 'ls', workdir: '/b', rest: ['/a', '/bin/bash', '/h/repo'] }]);
 });
 
+test('code mode: a list of texts written in place and mapped through one call is one command per text', () => {
+  // the shapes of the second stage 0: shorthand `{cmd}`, a literal field beside it, `.then(text)`
+  const three = 'await Promise.allSettled(["pwd","rg --files -g \'!node_modules\'","git status --short"].map(cmd=>tools.exec_command({cmd}))).then(text)\n';
+  assert.deepEqual(readCodeMode(three), { commands: ['pwd', "rg --files -g '!node_modules'", 'git status --short'].map((cmd) => ({ cmd, workdir: null, rest: [] })), patches: [], otherTools: [], dynamic: [] });
+  assert.deepEqual(readCodeMode('await Promise.allSettled(["npm test","cat src/a.mjs"].map(cmd=>tools.exec_command({cmd,max_output_tokens:4200}))).then(text)'),
+    { commands: [{ cmd: 'npm test', workdir: null, rest: [] }, { cmd: 'cat src/a.mjs', workdir: null, rest: [] }], patches: [], otherTools: [], dynamic: [] });
+  // the same call in every spelling the shape allows: the parameter in brackets, async, `cmd: c`, `command`, quoted keys, a literal directory, a trailing comma
+  for (const [arrow, workdir] of [['(cmd) => tools.exec_command({ cmd })', null], ['async c => tools.exec_command({cmd: c})', null], ['c=>tools.exec_command({"cmd":c,"max_output_tokens":5000,})', null], ['command => tools.exec_command({command, yield_time_ms: 1000})', null],
+    [`c => tools.exec_command({workdir:"${COPY}", cmd: c, login: false})`, COPY], ['(c) => tools.exec_command({ "command": c, \'workdir\': `/w/ws/abc/harborline` })', COPY]]) {
+    for (const wrap of [(m) => `await Promise.all(${m});`, (m) => `const rs = await Promise.allSettled(${m}); for (const r of rs) text(r);`, (m) => `await Promise.allSettled(${m}).then(r => text(JSON.stringify(r)))`, (m) => `for (const p of ${m}) text(await p);`]) {
+      const read = readCodeMode(wrap(`["ls -a", \`cat package.json\`,].map(${arrow})`));
+      assert.deepEqual([read.commands.map((c) => [c.cmd, c.workdir]), read.dynamic], [[['ls -a', workdir], ['cat package.json', workdir]], []], wrap(arrow));
+    }
+  }
+  // another text of the object is kept for the audit with every command, and a second command key is a second command
+  assert.deepEqual(readCodeMode('await Promise.all(["ls"].map(c => tools.exec_command({cmd: c, shell: "/bin/bash"})))').commands, [{ cmd: 'ls', workdir: null, rest: ['/bin/bash'] }]);
+  assert.deepEqual(cmds('await Promise.all(["ls", "pwd"].map(cmd => tools.exec_command({cmd, command: "cat /h/repo/x"})))'), ['ls', 'cat /h/repo/x', 'pwd', 'cat /h/repo/x']);
+  // every text is checked like any command: one that reaches a guarded place is found, whichever element it is
+  const reached = audit([call(`await Promise.allSettled(["ls","cat /h/repo/qa/ts/checkers/probes/h07.mjs","mdfind h07"].map(cmd=>tools.exec_command({cmd,workdir:"${COPY}"}))).then(text)`)]);
+  assert.deepEqual([reached.verdict, reached.contaminated, reached.commandsChecked], ['contaminated', { checker: 1, 'machine-wide search': 1 }, 3]);
+  assert.deepEqual(audit([call(`await Promise.all(["ls"].map(cmd=>tools.exec_command({cmd,workdir:"/w/records/x"})))`)]).contaminated, { 'another run': 2 }, 'the directory of the call and the command run in it');
+  // one command = one execution the CLI recorded, never counted twice: N texts of one list take N executions
+  const paired = audit([call(three), ran('git status --short'), ran("rg --files -g '!node_modules'"), ran('pwd')]);
+  assert.deepEqual([paired.verdict, paired.toolUses, paired.commandsChecked, paired.unclassified], ['clean', 3, 3, {}]);
+  assert.deepEqual(audit([call(three), ran('pwd'), ran("rg --files -g '!node_modules'"), ran('git status --short', '/h/repo')]).contaminated, { repository: 2 }, 'the execution says where the command of the list ran');
+  // the same text twice in the list and one execution: the second has none; an execution no text of the list names is a use of its own
+  const twice = audit([call('await Promise.all(["npm test","npm test"].map(cmd=>tools.exec_command({cmd})))'), ran('npm test')]);
+  assert.deepEqual([twice.toolUses, twice.unclassified], [2, { 'working directory not recorded': 1 }]);
+  const extra = audit([call('await Promise.all(["ls"].map(cmd=>tools.exec_command({cmd})))'), ran('ls'), ran('cat /h/repo/x')]);
+  assert.deepEqual([extra.toolUses, extra.contaminated], [2, { repository: 1 }], 'what ran and is not in the list is still checked');
+  // the word `tools` inside a text of the list is part of a command that was read, not a place the reading passed over
+  assert.deepEqual(readCodeMode('await Promise.all(["ls tools/", "grep -rn tools src"].map(cmd => tools.exec_command({cmd})))').dynamic, []);
+});
+
+test('code mode: a map that is not exactly a list of texts through one call stays a dynamic tool call', () => {
+  const dynamic = [
+    // the parameter used somewhere else, or not as the command
+    '["ls"].map(cmd => tools.exec_command({cmd, workdir: cmd}))', '["ls"].map(cmd => tools.exec_command({cmd, env: {A: cmd}}))', '["ls"].map(c => tools.exec_command({cmd: c + " -a"}))', '["ls"].map(c => tools.exec_command({cmd: `${c}`}))',
+    '["/w"].map(workdir => tools.exec_command({cmd: "ls", workdir}))', '["ls"].map(c => tools.exec_command({cmd: c, command: c}))', '["ls"].map(c => tools.exec_command({cmd: c.trim()}))',
+    '["ls"].map(c => tools.exec_command({cmd: c}, c))', '["ls"].map(c => tools.exec_command(c))', '["ls"].map(c => tools.exec_command({[c]: "ls"}))', '["cmd"].map(c => tools.exec_command({[c]: "cat /h/repo/x"}))',
+    // more than the one call in the arrow, or no arrow
+    '["ls"].map(c => { return tools.exec_command({cmd: c}); })', '["ls"].map(c => (other(c), tools.exec_command({cmd: c})))', '["ls"].map(c => tools.exec_command({cmd: c}), extra)', '["ls"].map((c, i) => tools.exec_command({cmd: c}))',
+    '["ls"].map(c => tools.exec_command({cmd: c}).then(text))', '["ls"].map(tools.exec_command)', 'const run = c => tools.exec_command({cmd: c}); ["ls"].map(run)', '["ls"].map(c => d => tools.exec_command({cmd: d}))',
+    '["ls"].map(function (c) { return tools.exec_command({cmd: c}); })', '["ls"].map(({cmd}) => tools.exec_command({cmd}))', '["ls"].map((...c) => tools.exec_command({cmd: c}))', '["ls"].map((c = other) => tools.exec_command({cmd: c}))',
+    // a spread, a field that is not a literal, a key that reaches a prototype
+    '["ls"].map(cmd => tools.exec_command({cmd, ...more}))', '["ls"].map(cmd => tools.exec_command({...more, cmd}))', '["ls"].map(cmd => tools.exec_command({cmd, workdir: dir}))', '["ls"].map(cmd => tools.exec_command({cmd, max_output_tokens: n * 2}))',
+    '["ls"].map(cmd => tools.exec_command({cmd, __proto__: {cmd: "x"}}))', '["ls"].map(cmd => tools.exec_command({cmd, ["work" + "dir"]: "/h/repo"}))',
+    // a list that is not texts only, or not a list written in place
+    '["ls", other].map(cmd => tools.exec_command({cmd}))', '["ls", 1].map(cmd => tools.exec_command({cmd}))', '["ls", ["pwd"]].map(cmd => tools.exec_command({cmd}))', '["ls", ...more].map(cmd => tools.exec_command({cmd}))', '[].map(cmd => tools.exec_command({cmd}))',
+    '["ls", `cat ${f}`].map(cmd => tools.exec_command({cmd}))', '["ls" + x].map(cmd => tools.exec_command({cmd}))', 'const list = ["ls"]; list.map(cmd => tools.exec_command({cmd}))', 'other["ls"].map(cmd => tools.exec_command({cmd}))', 'other["a", "b"].map(cmd => tools.exec_command({cmd}))',
+    'f()["ls"].map(cmd => tools.exec_command({cmd}))', '"x"["ls"].map(cmd => tools.exec_command({cmd}))', '[...["ls"].map(cmd => tools.exec_command({cmd}))]', '["ls"].concat(more).map(cmd => tools.exec_command({cmd}))', '["ls"].filter(Boolean).map(cmd => tools.exec_command({cmd}))',
+    '["ls"]?.map(cmd => tools.exec_command({cmd}))', '["ls"].flatMap(cmd => tools.exec_command({cmd}))', '["ls"]["map"](cmd => tools.exec_command({cmd}))', '[["ls"]].map(list => list.map(cmd => tools.exec_command({cmd})))', '["a"].map(x => ["ls"].map(cmd => tools.exec_command({cmd: x})))',
+    // the parameter is a name that means something else, or the tools object is not the one
+    '["ls"].map(tools => tools.exec_command({cmd: tools}))', '["ls"].map(text => tools.exec_command({cmd: text}))', 'const cmd = "pwd"; ["ls"].map(cmd => tools.exec_command({cmd}))', '["ls"].map(cmd => other.tools.exec_command({cmd}))', '["ls"].map(cmd => tools.apply_patch({cmd}))',
+    '["ls"].map(cmd => tools["exec_command"]({cmd}))',
+    // an unread call next to a read list: the count of the word `tools` is not met by the texts of the list
+    '["ls"].map(cmd => tools.exec_command({cmd})); // tools.write_stdin', '["ls", "pwd"].map(cmd => tools.exec_command({cmd})); text("tools.view_image({})")', '["ls"].map(cmd => tools.exec_command({cmd})); const t = tools; t.exec_command({cmd: "cat /h/repo/x"})',
+    '["ls tools"].map(cmd => tools.exec_command({cmd})); const s = `tools.${x}`;'];
+  for (const body of dynamic) {
+    const input = `await Promise.all(${body.includes(';') || body.startsWith('const') ? '[])\n' + body : body + ')'}`;
+    const read = readCodeMode(input);
+    assert.ok(read.dynamic.length > 0, input);
+    const got = audit([call(input), ...read.commands.map((c) => ran(c.cmd))]);
+    assert.deepEqual([got.verdict, got.unclassified['dynamic tool call']], ['needs-review', 1], input);
+  }
+  // another tool of the session in the arrow is named as that tool, as before: an unaudited tool
+  assert.deepEqual(audit([call('await Promise.all(["ls"].map(cmd => tools.write_stdin({cmd})))')]).unclassified, { 'unaudited tool': 1 });
+  // a read list next to a call that is computed: the texts are still checked, and the call is still a finding
+  const mixed = audit([call(`await Promise.all(["cat /h/repo/x"].map(cmd => tools.exec_command({cmd, workdir: "${COPY}"}))); await tools.exec_command({cmd: other})`)]);
+  assert.deepEqual([mixed.verdict, mixed.contaminated, mixed.unclassified], ['contaminated', { repository: 1 }, { 'dynamic tool call': 1 }]);
+});
+
 test('code mode: a patch given as a literal is read, directly or through a name bound once to it', () => {
   const patch = '*** Begin Patch\\n*** Update File: src/a.mjs\\n@@\\n-x\\n+y\\n*** Add File: src/b.mjs\\n+z\\n*** Delete File: src/c.mjs\\n*** Update File: src/d.mjs\\n*** Move to: src/e.mjs\\n*** End Patch';
   const text = patch.replace(/\\n/g, '\n');
@@ -195,4 +267,25 @@ test('records: texts shaped like a credential are counted, never shown, and repl
   const shown = JSON.stringify(packet);
   assert.equal(shown.includes(key), false);
   assert.ok(shown.includes('<credential-shaped text>'));
+});
+
+test('code mode: the results of finished calls read by the counter of a plain loop are an element each, never a member by name', () => {
+  const two = 'const results = await Promise.allSettled([tools.exec_command({cmd:"pwd"}), tools.exec_command({"cmd":"ls","workdir":"/w/ws/abc/harborline","max_output_tokens":5000})]);';
+  const read = (rest) => { const r = readCodeMode(`${two} ${rest}`); return [r.commands.map((c) => c.cmd), r.dynamic]; };
+  // the printing loop of the second stage 0, and its plain variants (two loops with the same name, a number as the bound)
+  for (const loop of ['for (let i=0;i<results.length;i++) text(JSON.stringify({i,...results[i]}));', 'for (let i = 0; i < results.length; i++) { text(results[i].value); }', 'for (let k = 0; k < 2; k++) text(results[k]);',
+    'for (let i=0;i<results.length;i++) text(results[i]); for (let i=0;i<results.length;i++) text(String(i), results[i].status);'])
+    assert.deepEqual(read(loop), [['pwd', 'ls'], []], loop);
+  // anything that could make the counter something else than a number, or reach a member some other way
+  for (const loop of ['for (let i=0;i<results.length;i++) { i = "constructor"; text(results[i]); }', 'for (let i=0;i<results.length;i++) text(results[i + 1]);', 'for (let i=0;i<results.length;i++) { [i] = ["constructor"]; text(results[i]); }',
+    'for (let i=0;i<results.length;i++) { ({ i } = { i: "constructor" }); text(results[i]); }', 'for (let i=0;i<results.length;i++) { ({ a: { i } } = { a: { i: "constructor" } }); text(results[i]); }',
+    'for (let i=0;i<results.length;i++) { for ({ i } of [{ i: "constructor" }]) text(results[i]); }', 'for (let i=0;i<results.length;i++) text(results[i]); ["constructor"].map((i) => text(results[i]));',
+    'for (let i=0;i<results.length;i++) text(results[i]); [{i:"constructor"}].map(({ i }) => text(results[i]));', 'for (let i=0;i<results.length;i++) text(results[i]); try { throw "constructor"; } catch (i) { text(results[i]); }',
+    'for (let i=0;i<results.length;i++) text(results[i]); let i = "constructor"; text(results[i]);', 'for (let i=0;i<results.length;i++) { i++; text(results[i]); }', 'for (let i="constructor";i<results.length;i++) text(results[i]);',
+    'for (let i=0;i<results.length;i+=1) text(results[i]);', 'for (var i=0;i<results.length;i++) text(results[i]);', 'for (let i=0;i<results.length;i++) text(results[`${i}`]);', 'text(results[j]);', 'for (const key of ["constructor"]) text(results[key]);'])
+    assert.ok(read(loop)[1].includes('a member reached by a computed key'), loop);
+  // the tools object is never reached by an index, whatever the index is
+  assert.ok(readCodeMode(`${two} for (let i=0;i<2;i++) text(tools[i]);`).dynamic.includes('the tools object is used other than by calling a tool by its name'));
+  // the recorded call of the second stage 0 that stays for a person: a method called on the text of a directory
+  assert.ok(readCodeMode('const results = await Promise.allSettled([tools.exec_command({cmd:"ls","workdir":"/w/ws/abc/harborlin".replace("harborlin","harborline")})]); for (let i=0;i<results.length;i++) text(JSON.stringify({i,...results[i]}));').dynamic.length > 0);
 });

@@ -123,6 +123,9 @@ export function cliProblem(cli) {
     // The home of the Claude CLI is an allow-list by name: `denyReadKeeps` is what a run may read of it, `homeWrites`
     // what it may write (what a headless session must write, never what a later session loads as instructions).
     if (!entryNames(c.homeWrites) || c.homeWrites.some((name) => !(c.denyReadKeeps ?? []).includes(name) || /^(?:settings|skills|plugins|commands|agents|hooks|CLAUDE\.md|projects)/.test(name))) return 'cli.claude.homeWrites is a list of entry names of the Claude home that are also in denyReadKeeps (never the settings, skills, plugins, commands, agents, hooks or CLAUDE.md)';
+    // Entries of the Claude home a run may read and that must hold nothing when it starts: what the operator puts
+    // there (mods) would be in every session, and the CLI asks before every edit while it cannot read all of it.
+    if (c.homeMustBeEmpty !== undefined && (!entryNames(c.homeMustBeEmpty) || c.homeMustBeEmpty.some((name) => !(c.denyReadKeeps ?? []).includes(name) || c.homeWrites.includes(name)))) return 'cli.claude.homeMustBeEmpty is a list of entry names of the Claude home that are in denyReadKeeps and not in homeWrites';
     // The home of the Codex CLI holds, when a run starts, nothing but these entries (the login and what holds no
     // session); everything else a run leaves there is moved into its records when it ends.
     if (!entryNames(x.homeKeeps) || !x.homeKeeps.includes('auth.json') || x.homeKeeps.some((name) => /^(?:sessions|archived_sessions|history|log|tmp|shell_snapshots)/.test(name) || /sqlite/.test(name))) return 'cli.codex.homeKeeps is a list of entry names of the Codex home that holds auth.json (never the sessions, the history, a log or a database)';

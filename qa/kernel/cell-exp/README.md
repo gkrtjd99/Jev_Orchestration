@@ -523,6 +523,13 @@ effort는 Claude에서는 플래그(`--effort`)로, Codex에서는 설정 덮어
   세션에서 듣는지는 다음 0단계가 처음 보여 줍니다**: Claude 세션이 인증되는가, Codex 세션의 `verification.problems`가 비는가, 실행 뒤
   Codex 홈에 `plugins`·`cache`가 다시 생기지 않는가, Codex 실행의 감사에 `dynamic tool call`이 없는가, `network.json`에 `registry.npmjs.org`가 더는 없는가, `credentialShapedTexts`가
   0인가(9.1절 2, 3, 7, 12, 13, 14).
+  두 번째 시도(도구 `1.7.1`, `cell-exp-20261127-smoke5`)에서는 여덟 실행이 모두 끝까지 돌았지만 **Claude 넷은 측정이 아니었습니다**: CLI의 권한
+  확인이 Edit를 모두 거부했습니다(CLI가 편집 확인 때 읽는 홈의 `dev-mods`가 막혀 있었음). 도구 `1.7.2`~`1.7.4`에서 고쳤고(9.1절),
+  다음 0단계에서 더 볼 것: **모든 Claude 실행에서 사본 안의 거부된 도구 사용이 0인가**(`result.json`의
+  `permissionDenials.insideByTool`. Edit뿐 아니라 Bash도. 하나라도 있으면 그 실행은 `misconfigured`. 여덟 칸 전에 값싼 Claude 한 칸으로
+  먼저 봄), Claude 실행의 `network.json`에서 `github.com`이 더는 거절되지 않는가(`downloads.claude.ai`는 벤더 호스트라 다시 보여도
+  근거를 깎지 않음. 보이면 `refusedAt`의 때를 도구 호출 때와 나란히 놓음), 9.1절 15~17. 러너는 Claude 홈의
+  `dev-mods`에 무엇이든 들어 있으면 Claude 실행을 시작하지 않습니다(`cli.claude.homeMustBeEmpty`).
 - 사본 폴더의 0300 권한 아래에서 두 CLI의 샌드박스가 사본 안에서 정상으로 일하는가(`npm test`가 도는가). 풀이가 사본 위를
   나열하려 했다면 실패했는가.
 

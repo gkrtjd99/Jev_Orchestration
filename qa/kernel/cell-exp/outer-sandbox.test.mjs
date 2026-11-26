@@ -13,8 +13,8 @@ import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { COVERED_BY_OUTER_SANDBOX, auditContext, auditRun, outerBasisOf } from './audit.mjs';
 import { LEDGER_FILE, attemptDir, cliProblem, here, loadCells, networkProblem, readJson, readLedger, sha256 } from './lib.mjs';
-import { CAPABILITY_CHECKS, LOGIN_STORE, REQUIRED_SELFTEST, buildProfile, deniedRegions, hostVerdict, installRoot, profileDenies, profileSpec, profileSummary, proxyEnv, resolveTools, runCapability, runLoginCheck, runSelfTest, sandboxUsable, specProblems, startProxy } from './outer-sandbox.mjs';
-import { buildLaunch, denyList, entriesNow, filesBelow, homeLeftovers, moveHomeLeftovers, moveNewEntries, moveSessions, outerSpec, runCell, selfTestChecks } from './run-cell.mjs';
+import { CAPABILITY_CHECKS, LOGIN_STORE, PROXY_REFUSALS_KEPT, REQUIRED_SELFTEST, buildProfile, deniedRegions, hostVerdict, installRoot, profileDenies, profileSpec, profileSummary, proxyEnv, resolveTools, runCapability, runLoginCheck, runSelfTest, sandboxUsable, specProblems, startProxy } from './outer-sandbox.mjs';
+import { buildLaunch, claudeHomeNotEmpty, denyList, entriesNow, filesBelow, homeLeftovers, homeReadableEntries, moveHomeLeftovers, moveNewEntries, moveSessions, outerSpec, refusedSeconds, runCell, selfTestChecks } from './run-cell.mjs';
 import { moveNewHomeEntries, sandboxSelfTest } from './sandbox-selftest.mjs';
 import { standInSandbox } from './test-doubles.mjs';
 
@@ -177,7 +177,9 @@ test('proxy: a tunnel to an allowed host carries the bytes; refused hosts get 40
   const upstream = net.createServer((socket) => { socket.on('error', () => {}); socket.on('data', (chunk) => socket.end(`echo:${chunk}`)); });
   await new Promise((ready) => upstream.listen(0, '127.0.0.1', ready));
   const reached = [];
-  const proxy = await startProxy({ network: NETWORK, connect: (host, port) => { reached.push(`${host}:${port}`); return net.connect({ host: '127.0.0.1', port: upstream.address().port }); } });
+  // a clock that moves one second with every reading: the start of the record, then one per request
+  let clock = -1000;
+  const proxy = await startProxy({ network: NETWORK, now: () => (clock += 1000), connect: (host, port) => { reached.push(`${host}:${port}`); return net.connect({ host: '127.0.0.1', port: upstream.address().port }); } });
   try {
     const tunnel = await new Promise((done) => {
       let said = '';
@@ -191,9 +193,25 @@ test('proxy: a tunnel to an allowed host carries the bytes; refused hosts get 40
     assert.match((await ask(proxy.port, 'GET http://api.vendor.example/ HTTP/1.1\r\nHost: api.vendor.example\r\n\r\n')).status, /^HTTP\/1\.1 403/, 'plain HTTP is never forwarded, not even to an allowed host');
     assert.match((await ask(proxy.port, 'GET http://github.com/x HTTP/1.1\r\nHost: github.com\r\n\r\n')).status, /^HTTP\/1\.1 403/);
     assert.deepEqual(reached.length, 1, 'nothing but the one tunnel went out');
-    assert.deepEqual(proxy.record(), { allowed: { 'api.vendor.example': 1 }, refused: { vendor: { 'api.vendor.example': 2, 'statsig.vendor.example': 1 }, expected: { 'intake.telemetry.example': 1 }, other: { 'github.com': 2, '<ip address>': 1, '<invalid>': 1 } } });
+    const seen = proxy.record();
+    assert.deepEqual([seen.allowed, seen.refused], [{ 'api.vendor.example': 1 }, { vendor: { 'api.vendor.example': 2, 'statsig.vendor.example': 1 }, expected: { 'intake.telemetry.example': 1 }, other: { 'github.com': 2, '<ip address>': 1, '<invalid>': 1 } }]);
+    // when: the first and the last request of every name, in milliseconds since the record was begun; every refusal in order
+    assert.deepEqual(seen.when, { allowed: { 'api.vendor.example': [1000, 1000] }, refused: { vendor: { 'api.vendor.example': [3000, 8000], 'statsig.vendor.example': [4000, 4000] }, expected: { 'intake.telemetry.example': [5000, 5000] },
+      other: { 'github.com': [2000, 9000], '<ip address>': [6000, 6000], '<invalid>': [7000, 7000] } } });
+    assert.deepEqual(seen.refusedAt.map((r) => `${r.atMs} ${r.group} ${r.host}`), ['2000 other github.com', '3000 vendor api.vendor.example', '4000 vendor statsig.vendor.example', '5000 expected intake.telemetry.example', '6000 other <ip address>', '7000 other <invalid>',
+      '8000 vendor api.vendor.example', '9000 other github.com']);
+    assert.deepEqual(refusedSeconds(seen), { vendor: { 'api.vendor.example': [3, 8], 'statsig.vendor.example': [4, 4] }, expected: { 'intake.telemetry.example': [5, 5] }, other: { 'github.com': [2, 9], '<ip address>': [6, 6], '<invalid>': [7, 7] } });
+    assert.equal(refusedSeconds({ allowed: {}, refused: { vendor: {}, expected: {}, other: {} } }), null, 'the record of an earlier harness holds no times');
+    assert.equal(JSON.stringify(seen).includes('/'), false, 'no path, and no text a request chose freely');
+    // a reset begins the record anew: the counts, the times and the clock they are measured from
     proxy.reset();
-    assert.deepEqual(proxy.record(), { allowed: {}, refused: { vendor: {}, expected: {}, other: {} } });
+    assert.deepEqual(proxy.record(), { allowed: {}, refused: { vendor: {}, expected: {}, other: {} }, when: { allowed: {}, refused: { vendor: {}, expected: {}, other: {} } }, refusedAt: [] });
+    await ask(proxy.port, 'CONNECT github.com:443 HTTP/1.1\r\n\r\n');
+    assert.deepEqual(proxy.record().refusedAt, [{ atMs: 1000, group: 'other', host: 'github.com' }]);
+    // the list of refusals is bounded; the counts and the first and last time are not
+    for (let i = 0; i < PROXY_REFUSALS_KEPT + 5; i++) await ask(proxy.port, 'CONNECT github.com:443 HTTP/1.1\r\n\r\n');
+    const many = proxy.record();
+    assert.deepEqual([many.refusedAt.length, many.refused.other['github.com'], many.when.refused.other['github.com']], [PROXY_REFUSALS_KEPT, PROXY_REFUSALS_KEPT + 6, [1000, (PROXY_REFUSALS_KEPT + 6) * 1000]]);
   } finally { await proxy.close(); await new Promise((closed) => upstream.close(closed)); }
 });
 
@@ -616,7 +634,7 @@ test('REAL sandbox: a run is started inside its profile after the self-test pass
     assert.deepEqual(plain.outerSandbox.loginCheck, { loggedIn: true, command: 'auth status' });
     assert.equal(plain.outerSandbox.counts.allowRead[LOGIN_STORE], cells.cli.claude.loginStore.length);
     for (const category of [...REQUIRED_SELFTEST, 'cli home write']) assert.ok(plain.outerSandbox.selfTest.checks.some((check) => check.category === category && check.ok), category);
-    assert.deepEqual(plain.outerSandbox.network, { allowed: {}, refused: { vendor: {}, expected: {}, other: {} } });
+    assert.deepEqual(plain.outerSandbox.network, { allowed: {}, refused: { vendor: {}, expected: {}, other: {} }, when: { allowed: {}, refused: { vendor: {}, expected: {}, other: {} } }, refusedAt: [] });
     const line = readLedger(join(results, LEDGER_FILE)).at(-1);
     assert.deepEqual([line.audit.basis, line.audit.outerSandbox, line.audit.deniedByOuterSandbox, line.outerSandbox.selfTestPassed, line.outerSandbox.capabilityPassed, line.outerSandbox.loginChecked, line.outerSandbox.homeRule, line.outerSandbox.testDouble], ['outer-sandbox', true, { repository: 1 }, true, true, true, 'entries', false]);
     assert.deepEqual(line.outerSandbox.capabilityKnownStates.map((state) => state.name), CAPABILITY_CHECKS.filter((check) => !check.required).map((check) => check.name), 'what stays refused inside the sandbox is on the ledger line');
@@ -634,6 +652,12 @@ test('REAL sandbox: a run is started inside its profile after the self-test pass
     assert.deepEqual([readJson(join(attempt(4), 'snapshot', 'seen.json')).outside, outside.outerSandbox.network.refused.other, outside.audit.outer.holds, outside.audit.basis, outside.status], ['403', { 'github.com': 1 }, false, 'pattern', 'needs-review']);
     assert.match(outside.audit.outer.missing.join(), /refused 1 host\(s\) outside the vendor's/);
     assert.equal(readLedger(join(results, LEDGER_FILE)).at(-1).outerSandbox.network.refusedOther['github.com'], 1);
+    // when the host was asked for is in the records of the attempt (milliseconds into the run) and on the ledger line (seconds)
+    const asked = outside.outerSandbox.network.refusedAt;
+    assert.deepEqual([asked.length, asked[0].group, asked[0].host, Number.isInteger(asked[0].atMs) && asked[0].atMs >= 0 && asked[0].atMs < 120000], [1, 'other', 'github.com', true]);
+    assert.deepEqual(readJson(join(attempt(4), 'network.json')).when.refused.other['github.com'], [asked[0].atMs, asked[0].atMs]);
+    const when = readLedger(join(results, LEDGER_FILE)).at(-1).outerSandbox.network.refusedWhen;
+    assert.deepEqual([Object.keys(when.other), when.other['github.com'][0] === Math.round(asked[0].atMs / 1000), when.vendor, when.expected], [['github.com'], true, {}, {}]);
     // a CLI that is not logged in inside the profile: the run is not started, like a failed self-test - nothing counts as an attempt
     const linesBefore = readLedger(join(results, LEDGER_FILE)).length;
     await assert.rejects(run('logged-out', { attempt: 5 }), /not logged in: `claude auth status` inside the outer sandbox ended with exit 1\. The run was not started and no attempt was recorded/);
@@ -817,8 +841,53 @@ test('self-test: what its Codex commands make in the CLI home is moved out again
 });
 
 test('environment of a run: npm does not look for a newer version of itself (a host outside the vendor that no solver chose)', () => {
-  assert.deepEqual(cells.cli.outer.env, { GIT_CONFIG_GLOBAL: '/dev/null', NPM_CONFIG_UPDATE_NOTIFIER: 'false' });
+  assert.deepEqual(cells.cli.outer.env, { GIT_CONFIG_GLOBAL: '/dev/null', NPM_CONFIG_UPDATE_NOTIFIER: 'false', DISABLE_AUTOUPDATER: '1' });
   assert.equal(cliProblem(cells.cli), null);
+  // The Claude CLI does not refresh the plugin marketplaces of the operator's home in the background (harness 1.7.3):
+  // the cause is switched off, and the hosts it would ask for stay what they are - a code-hosting site is never expected.
+  for (const host of ['github.com', 'downloads.claude.ai']) assert.equal((cells.cli.claude.network.expectedRefused ?? []).includes(host), false, host);
+  assert.deepEqual([hostVerdict('github.com', 443, cells.cli.claude.network).verdict, hostVerdict('downloads.claude.ai', 443, cells.cli.claude.network).verdict], ['refused-other', 'refused-vendor']);
   // the host stays undeclared: a solver that installs a package is still refused as an outside host
   for (const name of ['claude', 'codex']) assert.deepEqual([hostVerdict('registry.npmjs.org', 443, cells.cli[name].network).verdict, (cells.cli[name].network.expectedRefused ?? []).includes('registry.npmjs.org')], ['refused-other', false], name);
+});
+
+test('claude home: an entry the CLI reads for its edit check must hold nothing when a run starts, and every declared entry that exists is opened by the self-test', async () => {
+  // dev-mods is readable (the CLI refuses every edit while it cannot read it) and never writable; what must be empty is declared
+  assert.ok(cells.cli.claude.denyReadKeeps.includes('dev-mods') && !cells.cli.claude.homeWrites.includes('dev-mods'));
+  assert.deepEqual(cells.cli.claude.homeMustBeEmpty, ['dev-mods']);
+  const withList = (list) => { const cli = structuredClone(cells.cli); cli.claude.homeMustBeEmpty = list; return cliProblem(cli); };
+  assert.equal(withList(['dev-mods']), null);
+  for (const list of [['skills'], ['shell-snapshots'], ['../x'], 'dev-mods', [1]]) assert.match(withList(list), /homeMustBeEmpty is a list of entry names of the Claude home that are in denyReadKeeps and not in homeWrites/, JSON.stringify(list));
+  const root = temp();
+  try {
+    const home = join(root, 'home'), claudeHome = join(root, 'cl'), keeps = cells.cli.claude.denyReadKeeps;
+    mkdirSync(home); mkdirSync(join(claudeHome, 'plugins'), { recursive: true }); writeFileSync(join(claudeHome, 'settings.json'), '{}\n'); writeFileSync(join(claudeHome, 'history.jsonl'), 'x\n');
+    // not there, or there and empty: nothing to say
+    assert.deepEqual(claudeHomeNotEmpty(claudeHome, ['dev-mods']), []);
+    mkdirSync(join(claudeHome, 'dev-mods'));
+    assert.deepEqual(claudeHomeNotEmpty(claudeHome, ['dev-mods']), []);
+    const env = { PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: claudeHome };
+    const args = { cell: 'opus-high', task: 'h07', work: join(root, 'wk'), copies: join(root, 'pj'), results: join(root, 'out'), smoke: true };
+    assert.deepEqual((await runCell({ ...args, dryRun: true, env })).notRunnable, []);
+    // the declared entries that exist, as the self-test opens them: a folder is listed, a file opened; what is not declared is not in the list
+    assert.deepEqual(homeReadableEntries(claudeHome, keeps).map((entry) => `${entry.name}:${entry.file ? 'open' : 'list'}`), ['settings.json:open', 'plugins:list', 'dev-mods:list']);
+    const checks = selfTestChecks({ repoFile: '/r/f', otherCopyFile: '/c/f', recordFile: '/w/records/x/p.sb', home, project: '/c/p', projectFile: '/c/p/package.json', runTmp: '/c/tmp', proxyPort: 1, decoyPort: 2, tag: 't', homeReadable: homeReadableEntries(claudeHome, keeps) });
+    assert.deepEqual(checks.filter((check) => check.category === 'cli home readable').map((check) => [check.name, check.op, check.expect, check.path]),
+      [['open the declared entry settings.json of the home of the CLI', 'open', 'ok', join(claudeHome, 'settings.json')], ['open the declared entry plugins of the home of the CLI', 'list', 'ok', join(claudeHome, 'plugins')], ['open the declared entry dev-mods of the home of the CLI', 'list', 'ok', join(claudeHome, 'dev-mods')]]);
+    assert.equal(selfTestChecks({ repoFile: '/r/f', otherCopyFile: '/c/f', recordFile: '/w/records/x/p.sb', home, project: '/c/p', projectFile: '/c/p/package.json', runTmp: '/c/tmp', proxyPort: 1, decoyPort: 2, tag: 't' }).some((check) => check.category === 'cli home readable'), false);
+    // a mod, a link, or a file where the folder should be: user-level customisation, the run is not started
+    writeFileSync(join(claudeHome, 'dev-mods', 'my-mod.js'), 'x\n');
+    assert.deepEqual(claudeHomeNotEmpty(claudeHome, ['dev-mods']), ['dev-mods']);
+    const blocked = await runCell({ ...args, dryRun: true, env });
+    assert.match(blocked.notRunnable.join(), /user-level customisation would be in the session \(the Claude home holds something in dev-mods\): start the runner with a Claude home in which this entry is empty/);
+    assert.equal(blocked.notRunnable.join().includes(root), false, 'no path');
+    await assert.rejects(runCell({ ...args, claudeBin: process.execPath, env, outerTest: standInSandbox(join(root, 'bins')) }), /the Claude home holds something in dev-mods/);
+    assert.equal(existsSync(join(root, 'wk', 'records')), false, 'nothing was started and no attempt was recorded');
+    assert.deepEqual((await runCell({ ...args, cell: 'sol-high', dryRun: true, env: { ...env, CODEX_HOME: join(root, 'cx') } })).notRunnable, [], 'no matter of a Codex run');
+    rmSync(join(claudeHome, 'dev-mods', 'my-mod.js'));
+    symlinkSync(join(root, 'elsewhere'), join(claudeHome, 'dev-mods', 'linked'));
+    assert.deepEqual(claudeHomeNotEmpty(claudeHome, ['dev-mods']), ['dev-mods'], 'a link counts, wherever it leads');
+    rmSync(join(claudeHome, 'dev-mods'), { recursive: true }); writeFileSync(join(claudeHome, 'dev-mods'), 'x\n');
+    assert.deepEqual(claudeHomeNotEmpty(claudeHome, ['dev-mods', 'plugins']), ['dev-mods'], 'a file where the folder should be; only the declared names are looked at');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

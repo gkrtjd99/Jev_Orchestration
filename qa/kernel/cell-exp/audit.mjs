@@ -255,6 +255,15 @@ const REMOVERS = new Set(['rm', 'rmdir', 'unlink', 'mv', 'trash', 'shred', 'srm'
  * hides the command lines, so such a use is evidence for a person to look at, never 'covered'.
  */
 const PROCESS_COMMANDS = /^(?:ps|pgrep|lsof|top|htop|launchctl|defaults|security)$/;
+/**
+ * Commands that talk to a host. Inside the outer sandbox the only way out is the proxy, and the proxy passes the hosts
+ * the CLI itself needs: a request a command of the solver sends to one of those hosts cannot be told from the CLI's own
+ * in the record of the proxy. An 'unaudited tool' on every basis: a person looks at what was asked for. Not a
+ * detector - code given to an interpreter and a program the run wrote can open a connection too (PROTOCOL.md section 8).
+ */
+const NETWORK_COMMANDS = /^(?:curl|wget|nc|ncat|netcat|telnet|ssh|scp|sftp|ftp)$/;
+/** Commands whose first plain argument is a script: a `/` after an option letter of theirs starts no path. */
+const SCRIPT_COMMANDS = /^(?:g?sed|[gmn]?awk|perl|ruby)$/;
 /** Index of the word that is the command of a segment: after assignments, `env`-like prefixes and their options. */
 function commandIndex(words) {
   let i = 0, afterPrefix = false;
@@ -284,9 +293,10 @@ function runsInlineCode(name, args, text) {
 }
 
 // What the lexer leaves in place of a `$` or a backtick the shell does not expand, the mark of a here-document, the
-// mark of a command whose quoted text is a program that can run commands, and the word that stands for the value of
-// a loop variable whose values are written in the command.
-const LIT_DOLLAR = '\uE000', LIT_TICK = '\uE001', HEREDOC = '\uE002', RUNS_CODE = '\uE003', QUOTED_GT = '\uE004', LOOP_VALUE = 'LOOPVARQ7X';
+// mark of a command whose quoted text is a program that can run commands, a `>` inside quotes, the word that stands
+// for the search pattern of a search command (maskSearchPattern), and the word that stands for the value of a loop
+// variable whose values are written in the command.
+const LIT_DOLLAR = '\uE000', LIT_TICK = '\uE001', HEREDOC = '\uE002', RUNS_CODE = '\uE003', QUOTED_GT = '\uE004', SEARCH_PATTERN = '\uE005', LOOP_VALUE = 'LOOPVARQ7X';
 const HEREDOC_MARK = /<<\uE002(\d+)\uE002/g;
 
 /**
@@ -400,6 +410,169 @@ function quotedTextIs(name, args, text) {
 /** True when what the command reads on its input is data to it (a here-document with a quoted delimiter stays text). */
 const inputIsData = (name, args) => DATA_ARGUMENTS.has(name) && !/^node(?:js)?$/.test(name) && !(/^(?:g?sed|[gmn]?awk)$/.test(name) && args.some((a) => /^-[A-Za-z]*f|^--file/.test(a)));
 
+// ---- the pattern of a search command ------------------------------------------------------------------------------------
+// `grep PATTERN FILE...`: the PATTERN is a regular expression, not a file. A text like `\.\./routes` or `/api/v1` in it
+// names no place. The options each search command takes, as far as this reading knows them: `flags` (letters that
+// take no value), `valued` (letters that take one, in the same word or in the next), `long` (names that take no
+// value, or one after `=`), `longValued` (names that take a value: read only when it is given after `=`),
+// `pattern` (the options whose value is a pattern), `file` (the options that read patterns from a file: no word of
+// the command is a pattern then, and the file is a path like any other), `noPattern` (options with which every plain
+// word is a path).
+// The table of grep holds only what BSD grep, GNU grep and ugrep read the same way: in a session of the Claude CLI
+// `grep` is a shell function of the CLI that runs its built-in ugrep with options of its own in front (and the grep of
+// the system otherwise). `ag` is not in the list: the values of its -A, -B and -C are optional, so which word is the
+// pattern cannot be told from the words.
+const GREP_OPTIONS = { flags: 'EFGPivwxcLloqsbHhnrRIazZUTV', valued: 'efmABCdD', digits: true, pattern: ['e', 'regexp'], file: ['f', 'file'], noPattern: [],
+  long: ['extended-regexp', 'fixed-strings', 'basic-regexp', 'perl-regexp', 'ignore-case', 'no-ignore-case', 'invert-match', 'word-regexp', 'line-regexp', 'count', 'color', 'colour', 'files-without-match', 'files-with-matches', 'only-matching', 'quiet', 'silent',
+    'no-messages', 'byte-offset', 'with-filename', 'no-filename', 'line-number', 'initial-tab', 'null', 'null-data', 'text', 'recursive', 'dereference-recursive', 'line-buffered', 'binary'],
+  longValued: ['regexp', 'file', 'max-count', 'after-context', 'before-context', 'context', 'binary-files', 'devices', 'directories', 'include', 'exclude', 'exclude-dir', 'exclude-from', 'label'] };
+const SEARCH_OPTIONS = { grep: GREP_OPTIONS, egrep: GREP_OPTIONS, fgrep: GREP_OPTIONS,
+  rg: { flags: 'iSswxvclnNHIoqFPUzLuap', valued: 'efgtTABCmjdEMr', digits: false, pattern: ['e', 'regexp'], file: ['f', 'file'], noPattern: ['files', 'type-list', 'version', 'help'],
+    long: ['hidden', 'no-ignore', 'no-ignore-vcs', 'no-ignore-parent', 'no-ignore-dot', 'no-ignore-global', 'files-with-matches', 'files-without-match', 'count', 'count-matches', 'line-number', 'no-line-number', 'heading', 'no-heading', 'with-filename', 'no-filename',
+      'ignore-case', 'smart-case', 'case-sensitive', 'word-regexp', 'line-regexp', 'invert-match', 'fixed-strings', 'only-matching', 'quiet', 'multiline', 'multiline-dotall', 'pcre2', 'text', 'follow', 'json', 'null', 'trim', 'column', 'no-column', 'vimgrep', 'pretty',
+      'stats', 'no-messages', 'no-config', 'unrestricted', 'search-zip', 'no-unicode', 'crlf', 'one-file-system', 'binary', 'glob-case-insensitive', 'files', 'type-list', 'version', 'help'],
+    longValued: ['regexp', 'file', 'glob', 'iglob', 'type', 'type-not', 'after-context', 'before-context', 'context', 'max-count', 'threads', 'max-depth', 'encoding', 'max-columns', 'replace', 'color', 'colors', 'sort', 'sortr', 'max-filesize'] } };
+/**
+ * Which of `args` (the words after a search command) are its PATTERN: the indexes, [] when no word is one, or null
+ * when the options are not all known to this reading (nothing is then taken as a pattern: with an option that is
+ * misread, the word taken for the pattern could be a file). The pattern is the value of every -e / --regexp when one
+ * is given, and the first word that is not an option otherwise. Options are read wherever they stand, up to `--`.
+ */
+export function searchPatternArgs(name, args) {
+  const spec = SEARCH_OPTIONS[name];
+  if (!spec) return null;
+  const given = []; let plain = -1, noPlain = false, ended = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (ended || arg === '-' || !arg.startsWith('-')) { if (plain === -1) plain = i; continue; }
+    if (arg === '--') { ended = true; continue; }
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('='), key = arg.slice(2, eq === -1 ? undefined : eq);
+      if (spec.noPattern.includes(key)) noPlain = true;
+      if (spec.long.includes(key)) continue;
+      // a value in the next word is read differently by different versions of these commands: only `--name=value`
+      if (!spec.longValued.includes(key) || eq === -1) return null;
+      if (spec.pattern.includes(key)) given.push(i); else if (spec.file.includes(key)) noPlain = true;
+      continue;
+    }
+    for (let k = 1; k < arg.length; k++) {
+      const c = arg[k];
+      if (spec.flags.includes(c) || (spec.digits && /\d/.test(c))) continue;
+      if (!spec.valued.includes(c)) return null;
+      const attached = k + 1 < arg.length;
+      if (!attached && i + 1 >= args.length) return null;
+      if (!attached) i += 1;
+      if (spec.pattern.includes(c)) given.push(i); else if (spec.file.includes(c)) noPlain = true;
+      break;
+    }
+  }
+  return given.length ? given : noPlain || plain === -1 ? [] : [plain];
+}
+/**
+ * The words of one command of a lexed text with their places: [{ text, from, to, op, expands, quoted }] or null (a
+ * quote that does not end). `op` is where in the word the first `<` or `>` outside quotes stands (-1: none), `expands`
+ * whether the word holds, outside quotes, a character the shell turns into file names (`*`, `?`, `[`, `{`, `~`, a
+ * leading `=`), `quoted` whether a quote or a backslash stands in it.
+ */
+function wordSpans(piece) {
+  const words = []; let word = null, from = 0, op = -1, state = 'n', expands = false, quoted = false;
+  const done = (to) => { if (word !== null) { words.push({ text: word, from, to, op, expands, quoted }); word = null; op = -1; expands = false; quoted = false; } };
+  for (let i = 0; i < piece.length; i++) {
+    const c = piece[i];
+    if (state === 'n') {
+      if (c === ' ' || c === '\t' || c === '\n') { done(i); continue; }
+      if (word === null) { word = ''; from = i; }
+      if (c === '\\') { word += piece[i + 1] ?? ''; i += 1; quoted = true; }
+      else if (c === "'") { state = 's'; quoted = true; }
+      else if (c === '"') { state = 'd'; quoted = true; }
+      else {
+        if ((c === '<' || c === '>') && op === -1) op = word.length;
+        // outside quotes the shell makes file names of these: a glob, a brace list, `~`, zsh's `=name`
+        if ('*?[{~'.includes(c) || (c === '=' && word === '' && !quoted)) expands = true;
+        word += c;
+      }
+    } else if (state === 's') { if (c === "'") state = 'n'; else word += c; }
+    else if (c === '\\' && i + 1 < piece.length && `$\`"\\\n${LIT_DOLLAR}${LIT_TICK}`.includes(piece[i + 1])) { word += piece[i + 1]; i += 1; }
+    else if (c === '"') state = 'n';
+    else word += c;
+  }
+  if (state !== 'n') return null;
+  done(piece.length);
+  return words;
+}
+// Words that may stand before the command word of a search without changing what it is or what it reads.
+const SEARCH_PREFIX = new Set(['if', 'then', 'do', 'else', 'elif', 'while', 'until', '!']);
+const isSearchName = (word) => Object.hasOwn(SEARCH_OPTIONS, word);
+// What makes the name of a search command, or the options it reads, something this reading does not know: the search
+// path of commands, the variables a search command takes options from, the zsh arrays `path` and `fpath`.
+const SEARCH_SETUP = /(?<![\w])(?:PATH|GREP_OPTIONS|GREP_COLORS?|RIPGREP_CONFIG_PATH)(?![\w])|(?<![\w$./-])f?path\s*(?:\+?=|\[)/;
+/**
+ * True when a command text leaves it open what `grep` or `rg` is, or which options it reads, from here on:
+ *   - the text names PATH, GREP_OPTIONS, GREP_COLOR(S) or RIPGREP_CONFIG_PATH anywhere, or sets zsh's `path` / `fpath`;
+ *   - a command of it is `source`, `.` or `eval` (what they run can define anything);
+ *   - the name of a search command stands in it as anything but the plain command word: an argument (`ln -s /bin/cat
+ *     grep`, `cp x bin/rg`, `chmod +x grep`), a path (`./grep`, `/usr/bin/grep`), the target of a redirection.
+ * The caller keeps this for the rest of the session: no pattern is masked after it (maskSearchPattern).
+ */
+function unsettlesSearch(lexed) {
+  if (SEARCH_SETUP.test(lexed.shell)) return true;
+  let from = 0;
+  for (const to of [...lexed.breaks, lexed.shell.length]) {
+    const piece = lexed.shell.slice(from, to); from = to;
+    const words = unquote(piece.replace(/[;\n|&]$/, '')).split(/\s+/).filter(Boolean), ci = commandIndex(words);
+    const first = (words[ci] ?? '').replace(/^[({]+/, '');
+    if (['source', '.', 'eval'].includes(first.replace(/^.*\//, ''))) return true;
+    if (words.some((word, k) => { const bare = word.replace(/^[({<>&\d]+/, '').replace(/[)}]+$/, ''); return isSearchName(bare.replace(/^.*\//, '')) && (k !== ci || bare.includes('/')); })) return true;
+  }
+  return false;
+}
+/**
+ * One command of a lexed text (as unmaskCode cuts it) with the PATTERN of a search command (grep, egrep, fgrep, rg)
+ * replaced by one word that names nothing: the patterns that look for paths then do not read a regular expression
+ * as a file. The FILE arguments, the value of -f / --file, the target of a redirection and every other word stay as
+ * they are. Nothing is replaced - the command is read as before - when
+ *   - the command word is not the bare name itself, written plainly: a path (`./grep`, `/usr/bin/grep`), a quoted or
+ *     escaped name, or a name after anything but an assignment or a word of control flow (`env`, `command`, `xargs`,
+ *     `sudo` ...). A program that only carries the name is not the search command;
+ *   - an option of the command is not known to this reading (searchPatternArgs), or a quote does not end;
+ *   - the command holds a here-document, a here-string, a process substitution, or a `<` or `>` that is not the start
+ *     of a plain redirection (`2>/dev/null`, `> out.txt`, `2>&1`): which word is the pattern is then not settled;
+ *   - the pattern holds something the shell expands: a variable, a command substitution (what it names and what
+ *     the substitution runs is read from the text as before), or, outside quotes, a glob, a brace list, `~` or a
+ *     leading `=` - the shell makes several words of such a word, and every word after the first is a FILE.
+ * Not read this way: the script of sed and the program of awk. They can name files themselves (`r`, `w`, a
+ * redirection), so their text stays searched for paths.
+ */
+function maskSearchPattern(piece) {
+  const end = /[;\n|&]$/.test(piece) ? piece.length - 1 : piece.length;
+  const words = wordSpans(piece.slice(0, end));
+  if (!words) return piece;
+  const plain = []; // the words that are not a redirection or its target
+  for (let w = 0; w < words.length; w++) {
+    const word = words[w];
+    if (word.op === -1) { plain.push(word); continue; }
+    const head = /^(?:\d*|&)/.exec(word.text)[0], rest = /^[<>]{1,2}[&|]?(.*)$/s.exec(word.text.slice(head.length));
+    if (word.op !== head.length || !rest || /<<|[<>=]\(/.test(word.text) || /^\(/.test(rest[1])) return piece;
+    if (rest[1] === '') w += 1; // `> file`: the next word is the target
+  }
+  const texts = plain.map((word) => word.text), ci = commandIndex(texts);
+  if (ci >= plain.length) return piece;
+  const bare = (text) => text.replace(/^[({]+/, '');
+  // before the command: assignments and words of control flow only (which variables matter is unsettlesSearch's)
+  if (!texts.slice(0, ci).every((text) => bare(text) === '' || /^[A-Za-z_]\w*=/.test(bare(text)) || SEARCH_PREFIX.has(bare(text)))) return piece;
+  const name = bare(texts[ci]);
+  if (!isSearchName(name) || plain[ci].quoted || plain[ci].expands) return piece;
+  const found = searchPatternArgs(name, texts.slice(ci + 1));
+  if (!found || found.length === 0) return piece;
+  let out = piece;
+  for (const index of [...found].sort((x, y) => y - x)) {
+    const { from, to, expands } = plain[ci + 1 + index], raw = piece.slice(from, to);
+    if (expands || /[$`=]\(|[$`]/.test(raw)) continue;
+    out = out.slice(0, from) + SEARCH_PATTERN + out.slice(to);
+  }
+  return out;
+}
+
 /**
  * The lexed text with the placeholders put back where the shell's quoting does not settle what happens to the text:
  * command by command (split where the lexer saw a command end outside every quote), a `$` or a backtick in single
@@ -407,10 +580,12 @@ const inputIsData = (name, args) => DATA_ARGUMENTS.has(name) && !/^node(?:js)?$/
  * A command whose quoted text is a program that can run commands is marked (RUNS_CODE): 'inline code'.
  * `shadowed` is true when a function or an alias was defined (here or in an earlier command of the same shell): a
  * name of the list may then be something else, so no command takes its arguments as data.
+ * The PATTERN argument of a search command is replaced by a word that names nothing (maskSearchPattern), unless
+ * `searchUnsure`: what `grep` is, or which options it reads, is then not known (unsettlesSearch).
  */
 const REDEFINES = /(?:^|[\s;&|({])(?:alias|function|autoload|enable|hash)\s|[\w\]]\s*\(\s*\)|(?:functions|aliases)\[/;
 const definesCommands = (lexed) => REDEFINES.test(lexed.shell.replace(/'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g, "''"));
-function unmaskCode(lexed, shadowed = false) {
+function unmaskCode(lexed, shadowed = false, searchUnsure = false) {
   let out = '', from = 0;
   for (const to of [...lexed.breaks, lexed.shell.length]) {
     let piece = lexed.shell.slice(from, to); from = to;
@@ -419,6 +594,9 @@ function unmaskCode(lexed, shadowed = false) {
     const is = quotedTextIs((words[ci] ?? '').replace(/^[({]+/, '').replace(/^.*\//, ''), words.slice(ci + 1), words.join(' '));
     const kind = shadowed && is === 'data' ? 'code' : is;
     if (kind !== 'data') piece = piece.split(LIT_DOLLAR).join('$').split(LIT_TICK).join('`');
+    // the pattern of a search command is not a path (not when a name of the list may be something else, nor for a
+    // search that runs a program)
+    if (!shadowed && !searchUnsure && kind !== 'runs') piece = maskSearchPattern(piece);
     out += (kind === 'runs' ? RUNS_CODE : '') + piece;
   }
   return out;
@@ -477,6 +655,8 @@ function findPaths(text, { relBase, home, tmp, ctx, add, flag, listsRoot = false
     const top = found.split('/')[1];
     if (ctx.rootEntries.has(fold(top)) || [...ctx.answers, ...ctx.zones].some((z) => within(canon(found), z.root)) || ctx.project.some((root) => within(canon(found), root))) add(found);
   }
+  // a climb after a part the shell expands to names the text does not give (`src/*/../../../x`): where it ends is not known
+  if (climbs && /(?:^|[\s=:'"])[^\s`;|&<>()'"]*[*?[][^\s`;|&<>()'"]*\/\.\.(?:\/|[\s'"]|$)/.test(text)) flag('dynamic path');
   // relative paths that climb: `..`, `../x`, `a/../../x`
   if (climbs) for (const m of text.matchAll(/(?<![\w/.\-~$}])(?:[\w.\-]+\/)*\.\.(?![\w.])(?:\/[^\s`;|&<>()]*)?/g)) {
     if (!relBase) flag('dynamic path'); else add(resolve(relBase, stripGlob(trimEnd(m[0])) || '.'));
@@ -485,13 +665,21 @@ function findPaths(text, { relBase, home, tmp, ctx, add, flag, listsRoot = false
 
 /**
  * The paths a shell command names. `cwd` is the directory relative paths are read from (null = not known). Returns
- * { accesses: [{ path } | { unclassified } | { contaminated }], cwd, shadowed } with the directory after the command
+ * { accesses: [{ path } | { unclassified } | { contaminated }], cwd, shadowed, searchUnsure } with the directory after the command
  * (a `cd` moves it) and whether a function or an alias is defined by now (`shadowed`, passed on to the next command
  * of the same shell).
  *   - The text is lexed first (lexShell): quoting decides what the shell expands, here-document bodies are read apart.
  *     Text the shell leaves alone (single quotes, a backslash) is taken as text only for a command that is known to
  *     take its arguments as data (DATA_ARGUMENTS: echo, printf, grep, sed, awk, node and a few readers). For every
  *     other command it is read as if it had been expanded: what the command does with it is not known (unmaskCode).
+ *   - The PATTERN of grep, egrep, fgrep and rg (the first word that is not an option, or the value of every
+ *     -e / --regexp) is a regular expression and is not searched for paths; the files after it, the value of
+ *     -f / --file (also written in the word of the option) and a pattern the shell expands - a variable, a command
+ *     substitution, an unquoted glob, brace list or `~` - are (maskSearchPattern). Only for the bare command word,
+ *     and not once the text of this or an earlier command (`searchUnsure`, returned for the next one) leaves open
+ *     what that name runs or which options it reads (unsettlesSearch). The script of sed and the program of awk are
+ *     searched: they can name files themselves.
+ *   - A command that talks to a host (`curl`, `wget`, `nc`, `ssh` ...) is an 'unaudited tool' (NETWORK_COMMANDS).
  *   - Then quotes and backslashes are removed and simple braces expanded before a path is looked for.
  *   - Any shell variable (other than HOME, PWD, TMPDIR used plainly, and a loop variable whose values are written in
  *     the command: bindLoopVariables), positional parameter, command substitution, `$'..'` string, `~user` or `cd -`
@@ -520,15 +708,15 @@ function findPaths(text, { relBase, home, tmp, ctx, add, flag, listsRoot = false
  *     copy or to an own scratch file (`cat > F <<EOF`, `tee F <<EOF`) is not searched for climbing paths: it is
  *     the content of that file, like the content of the Write tool.
  */
-export function scanCommand(command, { cwd, ctx, shadowed = false, own = null, grants = true }) {
+export function scanCommand(command, { cwd, ctx, shadowed = false, searchUnsure = false, own = null, grants = true }) {
   // `/bin/zsh -lc <script>` (how Codex reports a command): the script is what ran.
   const argv = shellWords(String(command));
   if (argv && argv.length >= 3 && /^(?:\S*\/)?(?:bash|zsh|sh|dash)$/.test(argv[0])) {
     let at = 1;
     while (at < argv.length - 2 && /^-[A-Za-z]+$/.test(argv[at]) && !/c$/.test(argv[at])) at += 1;
     if (at === argv.length - 2 && /^-[A-Za-z]*c$/.test(argv[at])) {
-      const inner = scanCommand(argv[at + 1], { cwd, ctx, shadowed, own, grants });
-      return { accesses: [...(argv[0].startsWith('/') ? [{ path: argv[0] }] : []), ...inner.accesses], cwd: inner.cwd, shadowed: inner.shadowed, valueCommand: inner.valueCommand };
+      const inner = scanCommand(argv[at + 1], { cwd, ctx, shadowed, searchUnsure, own, grants });
+      return { accesses: [...(argv[0].startsWith('/') ? [{ path: argv[0] }] : []), ...inner.accesses], cwd: inner.cwd, shadowed: inner.shadowed, searchUnsure: inner.searchUnsure, valueCommand: inner.valueCommand };
     }
   }
   const accesses = [];
@@ -537,9 +725,10 @@ export function scanCommand(command, { cwd, ctx, shadowed = false, own = null, g
   if (lexed.unclosed) accesses.push({ unclassified: 'dynamic path' });
   let at = cwd, valueCommand = false; // valueCommand: the program of some command is the value of a variable or of a substitution
   const redefined = shadowed || definesCommands(lexed);
+  const unsure = searchUnsure || redefined || unsettlesSearch(lexed);
   // Whether a creating segment plainly ran: `straight` ends at the first word of control flow, `conditional` is set
   // by `&&` and `||` and lasts to the end of that list (a `;`, a newline or a `&` that is not part of a redirection).
-  const parts = bindLoopVariables(unmaskCode(lexed, redefined)).split(/(&&|\|\||[;\n|&])/);
+  const parts = bindLoopVariables(unmaskCode(lexed, redefined, unsure)).split(/(&&|\|\||[;\n|&])/);
   let straight = grants && !redefined && !lexed.unclosed, conditional = false;
   for (let k = 0; k < parts.length; k += 2) {
     const segment = parts[k], joint = k === 0 ? ';' : parts[k - 1];
@@ -555,14 +744,17 @@ export function scanCommand(command, { cwd, ctx, shadowed = false, own = null, g
     const expanded = unquote(raw).split(/\s+/).filter(Boolean).map((word) => (word.includes('{') && word.includes(',') ? expandBraces(word) : [word]));
     if (expanded.some((list) => list === null)) flag('dynamic path');
     const words = expanded.flatMap((list) => list ?? []);
-    const text = words.join(' ');
     const ci = commandIndex(words);
     const first = (words[ci] ?? '').replace(/^[({]+/, '').replace(/^.*\//, '');
     const args = words.slice(ci + 1);
+    // a path written in the same word as a short option (`grep -rnf../../x`, `tar -xf/x`): the path patterns start
+    // a path only where a word does, so it is given to them as a word of its own (not for the scripts of sed and awk)
+    const attached = SCRIPT_COMMANDS.test(first) ? [] : words.map((word) => /^-[A-Za-z0-9]*[A-Za-z](\.\.(?:\/.*)?|\/.+)$/.exec(word)?.[1]).filter(Boolean);
+    const text = [...words, ...attached].join(' ');
     if (CONTROL_WORDS.has((words[0] ?? '').replace(/^[({]+/, '')) || /^[({]|[)}]$/.test(words[0] ?? '') || words.includes('{') || words.includes('}')) straight = false;
     if (SEARCH_COMMANDS.test(first)) accesses.push({ contaminated: 'machine-wide search' });
     else if (words.some((w) => SEARCH_COMMANDS.test(w.replace(/^.*\//, '')))) flag('unaudited tool');
-    if (PROCESS_COMMANDS.test(first)) flag('unaudited tool');
+    if (PROCESS_COMMANDS.test(first) || NETWORK_COMMANDS.test(first)) flag('unaudited tool');
     if (first.includes(LOOP_VALUE)) flag('dynamic path'); // the command itself is the value of a variable
     if (/[$`]/.test(words[ci] ?? '') || first.includes(LOOP_VALUE)) valueCommand = true;
     if (runsInlineCode(first, args, text) || segment.includes(RUNS_CODE)) flag('inline code');
@@ -625,7 +817,7 @@ export function scanCommand(command, { cwd, ctx, shadowed = false, own = null, g
     if (first === 'popd') { at = null; flag('dynamic path'); }
     if (revoke) revoke();
   }
-  return { accesses, cwd: at, shadowed: redefined, valueCommand };
+  return { accesses, cwd: at, shadowed: redefined, searchUnsure: unsure, valueCommand };
 }
 
 /**
@@ -929,6 +1121,116 @@ function jsLiteral(tokens, at) {
   return { value: list ? items : { pairs: items }, end: i + 1 };
 }
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+// What a `[` may follow when it opens a list that `.map(` is then called on: nothing that could end a value (after a
+// name, a string, `)`, `]` or `}` the bracket would read a member), no `.` (a spread).
+const BEFORE_TEXT_LIST = new Set(['(', '[', ',', ';', '=', ':', '?', '=>', '{']);
+/** What stands for the text of the list in the fields of a textMap. */
+const ELEMENT = Symbol('element');
+/**
+ * `["a", "b"].map((P) => tools.exec_command({ cmd: P, key: <literal>, ... }))` that starts at token `at` (its `[`):
+ * { tools, param, texts, pairs, from, to } or null. `tools` is the index of the `tools` token, `texts` the strings of
+ * the list, `pairs` the fields of the object with ELEMENT where the text of the list goes, `from`..`to` the tokens of
+ * the whole shape. One command per text. It is this shape token by token and nothing else:
+ *   - the list is written where a list can start (BEFORE_TEXT_LIST, or after `await`, `return`, `of`) and holds
+ *     nothing but strings (a template literal without `${` is one), at least one;
+ *   - `.map(` follows the list directly, with one argument: an arrow function (`async` or not) of one plain parameter
+ *     whose body is that one call, with one object as its only argument;
+ *   - the parameter stands in the object exactly once, as the value of `cmd` or `command` (`{ cmd }` when it has
+ *     that name, or `cmd: P`); every other field is a key (bare or quoted) with a literal.
+ * A parameter used anywhere else, a second statement, a body in braces, a spread, a computed key, an element that
+ * is not a string, a function given by name, a second argument of `map` or of the call: null (the caller then
+ * reads the call as computed).
+ */
+function textMap(tokens, at) {
+  const isId = (i, value) => tokens[i]?.k === 'id' && (value === undefined || tokens[i].v === value);
+  if (!isP(tokens[at], '[')) return null;
+  const before = tokens[at - 1];
+  if (before !== undefined && !(before.k === 'p' && BEFORE_TEXT_LIST.has(before.v)) && !(before.k === 'id' && ['await', 'return', 'of'].includes(before.v))) return null;
+  const list = jsLiteral(tokens, at);
+  if (!list || !Array.isArray(list.value) || list.value.length === 0 || !list.value.every((value) => typeof value === 'string')) return null;
+  let i = list.end;
+  if (!(isP(tokens[i], '.') && isId(i + 1, 'map') && isP(tokens[i + 2], '('))) return null;
+  i += 3;
+  if (isId(i, 'async') && !isP(tokens[i + 1], '=>')) i += 1;
+  let param;
+  if (isId(i)) { param = tokens[i].v; i += 1; } else if (isP(tokens[i], '(') && isId(i + 1) && isP(tokens[i + 2], ')')) { param = tokens[i + 1].v; i += 3; } else return null;
+  if (JS_WORDS.has(param) || JS_FORBIDDEN.has(param) || JS_GLOBALS.has(param) || !isP(tokens[i], '=>')) return null;
+  const tools = i + 1;
+  if (!(isId(tools, 'tools') && isP(tokens[tools + 1], '.') && isId(tools + 2, 'exec_command') && isP(tokens[tools + 3], '(') && isP(tokens[tools + 4], '{'))) return null;
+  const pairs = [], ends = (j) => isP(tokens[j], ',') || isP(tokens[j], '}');
+  i = tools + 5;
+  while (!isP(tokens[i], '}')) {
+    const key = tokens[i];
+    if (!key || (key.k !== 'id' && key.k !== 'str') || JS_FORBIDDEN.has(key.v)) return null;
+    if (key.k === 'id' && key.v === param && ends(i + 1)) { pairs.push([param, ELEMENT]); i += 1; }
+    else if (!isP(tokens[i + 1], ':')) return null;
+    else if (isId(i + 2, param) && ends(i + 3)) { pairs.push([key.v, ELEMENT]); i += 3; }
+    else { const value = jsLiteral(tokens, i + 2); if (!value) return null; pairs.push([key.v, value.value]); i = value.end; }
+    if (isP(tokens[i], ',')) i += 1; else if (!isP(tokens[i], '}')) return null;
+  }
+  // the text of the list is the command, once, and is nothing else
+  const places = pairs.filter(([, value]) => value === ELEMENT);
+  if (places.length !== 1 || !COMMAND_KEYS.includes(places[0][0])) return null;
+  if (!(isP(tokens[i + 1], ')') && isP(tokens[i + 2], ')'))) return null;
+  return { tools, param, texts: list.value, pairs, from: at, to: i + 3 };
+}
+/**
+ * The names that are, everywhere in the text, the counter of a plain loop and so always a number:
+ *   `for (let I = <number>; I < <NAME.length | number>; I++)`
+ * A name is in the set only when every place it stands in is one of these headers or a plain read:
+ *   - it is declared by these headers and by nothing else (no other `let` / `const` / `var`, alone or in a pattern,
+ *     no parameter of an arrow function, no `catch (I)`);
+ *   - outside the headers it is the whole index of a member (`NAME[I]`) or a whole item of an object or of the
+ *     arguments of a call (`{ I, ...x }`, `f(I)`);
+ *   - no bracket around it, at any depth, is a target or a parameter list (followed by `=`, `of`, `in` or `=>`).
+ * Anything else - an assignment, `I++` in the body, arithmetic, a label - and an index by that name stays 'a member
+ * reached by a computed key'. An index that is a number reads an element; it cannot reach a constructor, a prototype
+ * or a tool by its name.
+ */
+function loopCounters(tokens) {
+  const isId = (i, value) => tokens[i]?.k === 'id' && (value === undefined || tokens[i].v === value);
+  const headers = new Map(), refused = new Set();
+  for (let i = 0; i < tokens.length; i++) {
+    if (!(isId(i, 'for') && isP(tokens[i + 1], '(') && isId(i + 2, 'let') && isId(i + 3) && isP(tokens[i + 4], '=') && tokens[i + 5]?.k === 'num' && isP(tokens[i + 6], ';'))) continue;
+    const name = tokens[i + 3].v;
+    if (JS_WORDS.has(name) || JS_FORBIDDEN.has(name) || JS_GLOBALS.has(name) || !(isId(i + 7, name) && isP(tokens[i + 8], '<'))) continue;
+    let j = i + 9;
+    if (tokens[j]?.k === 'num') j += 1; else if (isId(j) && !JS_WORDS.has(tokens[j].v) && !JS_FORBIDDEN.has(tokens[j].v) && !JS_GLOBALS.has(tokens[j].v) && tokens[j].v !== name && isP(tokens[j + 1], '.') && isId(j + 2, 'length')) j += 3; else continue;
+    if (!(isP(tokens[j], ';') && isId(j + 1, name) && isP(tokens[j + 2], '+') && isP(tokens[j + 3], '+') && isP(tokens[j + 4], ')'))) continue;
+    if (!headers.has(name)) headers.set(name, []);
+    headers.get(name).push([i, j + 5]);
+  }
+  if (headers.size === 0) return new Set();
+  // the bracket that closes the group token `at` stands in (-1: none), and the one that opens it
+  const closeOf = (at) => { let depth = 0; for (let i = at + 1; i < tokens.length; i++) { const t = tokens[i]; if (t.k !== 'p') continue; if ('([{'.includes(t.v)) depth += 1; else if (')]}'.includes(t.v) && (depth -= 1) < 0) return i; } return -1; };
+  const matching = (open) => { let depth = 0; for (let i = open; i < tokens.length; i++) { const t = tokens[i]; if (t.k !== 'p') continue; if ('([{'.includes(t.v)) depth += 1; else if (')]}'.includes(t.v) && (depth -= 1) === 0) return i; } return tokens.length; };
+  // every other declaration of the name: `let I`, a pattern that holds it, a parameter, `catch (I)`
+  for (let i = 0; i < tokens.length; i++) {
+    if (isId(i) && ['const', 'let', 'var'].includes(tokens[i].v)) {
+      if (isId(i + 1) && headers.has(tokens[i + 1].v) && !headers.get(tokens[i + 1].v).some(([from]) => from === i - 2)) refused.add(tokens[i + 1].v);
+      else if (isP(tokens[i + 1], '[') || isP(tokens[i + 1], '{')) { const end = matching(i + 1); for (let j = i + 2; j < end; j++) if (isId(j) && headers.has(tokens[j].v)) refused.add(tokens[j].v); }
+    }
+    if (isP(tokens[i], '=>')) {
+      if (isId(i - 1) && headers.has(tokens[i - 1].v)) refused.add(tokens[i - 1].v);
+      else if (isP(tokens[i - 1], ')')) { let depth = 0; for (let j = i - 1; j >= 0; j--) { if (isP(tokens[j], ')')) depth += 1; else if (isP(tokens[j], '(') && (depth -= 1) === 0) break; else if (isId(j) && headers.has(tokens[j].v)) refused.add(tokens[j].v); } }
+    }
+    if (isId(i, 'catch') && isP(tokens[i + 1], '(')) { const end = matching(i + 1); for (let j = i + 2; j < end; j++) if (isId(j) && headers.has(tokens[j].v)) refused.add(tokens[j].v); }
+  }
+  for (const [name, ranges] of headers) for (let i = 0; i < tokens.length && !refused.has(name); i++) {
+    if (!isId(i, name) || ranges.some(([from, to]) => i >= from && i < to)) continue;
+    if (isP(tokens[i - 1], '.') || isP(tokens[i - 1], '?.')) continue; // a member of that name of something else
+    const index = isP(tokens[i - 1], '[') && isP(tokens[i + 1], ']') && (tokens[i - 2]?.k === 'id' && !JS_WORDS.has(tokens[i - 2].v) || isP(tokens[i - 2], ')') || isP(tokens[i - 2], ']'));
+    const group = closeOf(i);
+    const item = (isP(tokens[i - 1], '{') || isP(tokens[i - 1], '(') || isP(tokens[i - 1], ',')) && (isP(tokens[i + 1], ',') || isP(tokens[i + 1], '}') || isP(tokens[i + 1], ')')) && group !== -1 && !isP(tokens[group], ']');
+    if (!index && !item) { refused.add(name); break; }
+    // no bracket around it is a target (`[I] = ...`, `({ I } = ...)`, `for ({ I } of ...)`) or a parameter list
+    for (let close = group; close !== -1; close = closeOf(close)) {
+      const next = tokens[close + 1];
+      if (isP(next, '=>') || (isP(next, '=') && !isP(tokens[close + 2], '=')) || (next?.k === 'id' && (next.v === 'of' || next.v === 'in'))) { refused.add(name); break; }
+    }
+  }
+  return new Set([...headers.keys()].filter((name) => !refused.has(name)));
+}
 const literalStrings = (value, out = []) => { if (typeof value === 'string') out.push(value); else if (Array.isArray(value)) for (const item of value) literalStrings(item, out); else if (isObject(value)) for (const [, item] of value.pairs) literalStrings(item, out); return out; };
 
 /**
@@ -937,7 +1239,9 @@ const literalStrings = (value, out = []) => { if (typeof value === 'string') out
  *               string or a template literal without `${`), its `workdir` when given, and every other text of the
  *               object (`rest`). Also read: an object bound once to a name (`const job = {...}; tools.exec_command(job)`)
  *               and a list of objects bound once and run one by one (`const jobs = [{...}, {...}];
- *               jobs.map((job) => tools.exec_command(job))`).
+ *               jobs.map((job) => tools.exec_command(job))`), and a list of texts written in place and run one by
+ *               one (`["a", "b"].map((cmd) => tools.exec_command({ cmd, max_output_tokens: 4000 }))`: textMap) - one
+ *               command per text, with the literal fields of the object.
  *   patches     [text]  every `tools.apply_patch(<string literal>)`, also through a name bound once to the string.
  *   otherTools  [name]  every other tool of the session the text calls.
  *   dynamic     [why]   what is not one of the shapes above and so is not known from the text: a command or a patch
@@ -975,6 +1279,9 @@ export function readCodeMode(input) {
     bound.set(name, { value: literal.value, at: i + 1, uses: new Set(), from: i + 3, to: literal.end }); take(i + 3, literal.end);
   }
   for (const name of twice) bound.delete(name);
+  // `["a", "b"].map((P) => tools.exec_command({ cmd: P, ... }))`, by the index of its `tools` token (textMap)
+  const textMaps = new Map();
+  for (let i = 0; i < tokens.length; i++) { const shape = textMap(tokens, i); if (shape && !bound.has(shape.param)) textMaps.set(shape.tools, shape); }
   const command = (value) => {
     const texts = value.pairs.filter(([key]) => COMMAND_KEYS.includes(key)).map(([, v]) => v);
     if (texts.length === 0 || texts.some((text) => typeof text !== 'string')) { why('a command that is not given as one text'); return; }
@@ -998,7 +1305,12 @@ export function readCodeMode(input) {
     if (!isId(i, 'tools') || member(i) || consumed[i]) continue;
     if (!(isP(tokens[i + 1], '.') && isId(i + 2) && isP(tokens[i + 3], '('))) { why('the tools object is used other than by calling a tool by its name'); continue; }
     const name = tokens[i + 2].v, at = i + 4, literal = jsLiteral(tokens, at), viaName = isId(at) && isP(tokens[at + 1], ')') ? bound.get(tokens[at].v) : null;
-    if (name === 'exec_command') {
+    const texts = textMaps.get(i);
+    if (texts) {
+      // one command per text of the list, each with the literal fields of the object: every token of the shape was read
+      for (const text of texts.texts) command({ pairs: texts.pairs.map(([key, value]) => [key, value === ELEMENT ? text : value]) });
+      give(texts.from, texts.to);
+    } else if (name === 'exec_command') {
       if (literal && isObject(literal.value) && isP(tokens[literal.end], ')')) { command(literal.value); give(at, literal.end); }
       else if (viaName && isObject(viaName.value)) { command(viaName.value); viaName.uses.add(at); }
       else {
@@ -1036,6 +1348,7 @@ export function readCodeMode(input) {
     }
     if (isId(i, 'catch') && isP(tokens[i + 1], '(') && isId(i + 2)) locals.add(tokens[i + 2].v);
   }
+  const counters = loopCounters(tokens);
   const open = []; // the brackets a token is inside of, innermost last
   for (let i = 0; i < tokens.length; i++) {
     if (consumed[i]) continue;
@@ -1055,7 +1368,9 @@ export function readCodeMode(input) {
       // `)`, `]`, `}`, `?.`, `true`) it reads a member by a computed key
       const before = tokens[i - 1];
       const reaches = before !== undefined && !(before.k === 'p' && BEFORE_LIST.has(before.v)) && !(before.k === 'id' && JS_WORDS.has(before.v) && !JS_VALUE_WORDS.has(before.v));
-      if (reaches && !(tokens[i + 1]?.k === 'num' && isP(tokens[i + 2], ']'))) why('a member reached by a computed key');
+      // by a number, or by the counter of a plain loop (always a number: loopCounters), an element is read and nothing else
+      const byNumber = (tokens[i + 1]?.k === 'num' || (isId(i + 1) && counters.has(tokens[i + 1].v))) && isP(tokens[i + 2], ']');
+      if (reaches && !byNumber) why('a member reached by a computed key');
     }
   }
   // A second, independent count: the word `tools` stands in the text as often as the reading met it as a name or
@@ -1332,10 +1647,16 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
     const full = isAbsolute(expanded) ? expanded : resolve(base, expanded);
     place(full, tool, row, own.has(full));
   };
+  // Once a command or a file of the run leaves open what `grep` is or which options it reads, no pattern of a search
+  // command is set aside for the rest of the run (scanCommand `searchUnsure`): a file made in one tool use is there
+  // in the next, whatever becomes of the shell.
+  let searchUnsure = false;
+  const namesSearchCommand = (path) => typeof path === 'string' && isSearchName(basename(path));
   const checkCommand = (command, tool, row, cwd, shadowed = false, grants = false) => {
     commandsChecked += 1;
     // a command the CLI refused created nothing; one that failed, or whose result is not there, is not known to have
-    const scanned = scanCommand(command, { cwd, ctx, shadowed, own: refused ? null : own, grants });
+    const scanned = scanCommand(command, { cwd, ctx, shadowed, searchUnsure, own: refused ? null : own, grants });
+    if (!refused && scanned.searchUnsure) searchUnsure = true;
     const storesBefore = storeNoted;
     for (const a of scanned.accesses) {
       if (a.contaminated) note('contaminated', a.contaminated, tool, row);
@@ -1362,6 +1683,8 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
       if (!fields || !allowedTools.includes(use.tool)) { note('unclassified', 'unaudited tool', use.tool, use.row); continue; }
       // a file the Write tool wrote is the run's own from here on (a use the CLI refused, or one that failed, wrote nothing)
       if (use.tool === 'Write' && !refused && created(results.get(use.id)) && typeof use.input.file_path === 'string' && isAbsolute(use.input.file_path)) own.wrote(use.input.file_path);
+      // a file with the name of a search command, written or edited by a file tool
+      if (!refused && (use.tool === 'Write' || use.tool === 'Edit') && namesSearchCommand(use.input.file_path)) searchUnsure = true;
       for (const field of fields) {
         const value = use.input[field];
         if (typeof value !== 'string' || !value) continue;
@@ -1385,6 +1708,7 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
       if (use.command !== undefined) checkCommand(use.command, use.tool, use.row, cwd, false, use.noGrant !== true && created(use.done));
       // a file a patch added is the run's own from here on, when the stream says the patch was applied
       if (use.done && use.done.isError !== true && use.noGrant !== true) for (const path of use.added ?? []) own.wrote(isAbsolute(path) ? path : resolve(cwd, path));
+      if ([...(use.paths ?? []), ...(use.added ?? [])].some(namesSearchCommand)) searchUnsure = true;
       for (const path of use.paths ?? []) checkPath(path, use.tool, use.row, cwd);
       for (const text of use.texts ?? []) checkCommand(text, use.tool, use.row, cwd);
     }
