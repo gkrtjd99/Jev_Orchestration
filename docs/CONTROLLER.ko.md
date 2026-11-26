@@ -23,7 +23,7 @@ node orchestration/scripts/install.mjs --project /absolute/project --runtime cla
 
 설치 위치와 사용자 파일 보존은 [SETUP.ko.md](SETUP.ko.md)에 있습니다. `JEV_MODE`만 수동으로 바꾸면 이미 설치된 `PreToolUse` matcher가 새 도구를 관찰하지 못할 수 있으므로 **모드 전환 시 설치기를 재실행**하고 `/hooks`에서 신뢰·범위를 확인하세요. 명시적으로 `off`로 중지한 뒤 재설치할 수 있습니다. 설치나 trust 오류에서 훅 강제는 보장되지 않습니다.
 
-4. 새 native 세션의 첫 `UserPromptSubmit`에서 hook이 **첫 관측 목표 해시**를 Main에 돌려줍니다. Main은 원본 사용자 목표를 Astra `Agent`/`Task`에 `description: JEV:bootstrap:plan`으로 위임합니다. 추가 근거가 필요하면 한정된 `JEV:bootstrap:research`(보통 Luna high), 계약 독해에는 `JEV:bootstrap:contract`(Sol xhigh)를 요청할 수 있습니다. 초기 위임만으로 Astra 계획이 자동 파일에 저장되지는 않습니다. Main은 Astra의 계획 결과를 읽고 파일을 기록합니다.
+4. 새 native 세션의 첫 `UserPromptSubmit`에서 hook이 **첫 관측 목표 해시**를 Main에 돌려줍니다. Main은 원본 사용자 목표를 Astra `Agent`/`Task`에 `description: JEV:bootstrap:plan`으로 위임합니다. 추가 근거가 필요하면 한정된 `JEV:bootstrap:research`(보통 Luna xhigh), 계약 독해에는 `JEV:bootstrap:contract`(Sol xhigh)를 요청할 수 있습니다. 초기 위임만으로 Astra 계획이 자동 파일에 저장되지는 않습니다. Main은 Astra의 계획 결과를 읽고 파일을 기록합니다.
 5. Astra가 task별 결과·계약·선행 관계를 JSON schema 2로 제안하면, Main은 `.jev/controller-plan.json`을 **비공개 디렉터리**에 기록합니다. hook은 파일 owner, 일반 파일 여부, symlink, 32 KiB 제한, 목표 SHA-256 일치와 구조·경로·DAG·병렬 쓰기 충돌을 검사합니다. 디렉터리가 owner-only(0700)이면 일반 editor가 만든 0644 파일도 타인이 순회해 읽을 수 없으나 가능하면 파일 자체도 0600으로 유지하세요. 파일을 외부로 이동하거나 공유하는 경우에는 이 보호가 적용되지 않습니다.
 
 ```json
@@ -61,7 +61,7 @@ node orchestration/scripts/install.mjs --project /absolute/project --runtime cla
 
 | 명시된 작업 상태 | 선택 프로필(설치·확인된 경우) |
 |---|---|
-| 일반 근거 탐색 | Luna/light `research/high` |
+| 일반 근거 탐색 | Luna/light `research/xhigh` (light는 `xhigh` 미만으로 요청하지 않음. registry에 confirmed light `xhigh` 프로필이 없으면 보류) |
 | 민감하거나 불확실한 근거 탐색 | Sol/standard `research/xhigh` |
 | 계약 해석·독립 리뷰·테스트 설계 | Sol/standard `review/xhigh` |
 | Astra 계획, 변경되는 인터페이스, 새로운 구조, 높은 손실 | Astra/strategic `xhigh` (단계별 `plan`/`implement`/`review` 역할) |

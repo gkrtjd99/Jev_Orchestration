@@ -13,7 +13,7 @@
 | native 실행 연결 | PreToolUse에서 Agent/spawn 인자 변경 | UserPromptSubmit 권고 중심 | optimized 연결 채택. off/shadow/advisory/active로 분리 |
 | 생성모델 실행 엔진 | 기존 native worker | 기존 native worker | 새 CLI/Main/실행 루프 없음 |
 | 판단 경로 | 분류 후 실제 프로필 선택 | Python 정책/권고 | JS 단일 판단 코어에 통합; 같은 일을 하는 두 router 동시 설치 금지 |
-| effort 정책 | light 저/중 effort, 단계적 승급 | substantive light xhigh/max 중심 | 고-effort 초기 후보·구체 rubric·max/상위 모델 공동 비교 |
+| effort 정책 | light 저/중 effort, 단계적 승급 | substantive light xhigh/max 중심 | 고-effort 초기 후보·구체 rubric·max/상위 모델 공동 비교. 기본 registry의 light는 xhigh·max만 선언(3.3.0) |
 | 외부 전송 | 키와 mode 중심 | 별도 명시적 egress 동의 | egress false 기본, endpoint 제한·secret guard |
 | 가용성 | declared 후보 허용 기본 | 확인한 capability만 후보 | requireConfirmedAvailability=true 기본 |
 | 사용자 설정 | generic call 모델 재작성 가능 | 권고로 Main 설정 보존 | 명시 모델·custom agent·resume·forced env·nested 호출 보존 |
@@ -48,7 +48,7 @@ selector가 defer를 반환해도 incumbent으로 바꿀 수 있던 경로를 �
 
 ### F. 저-effort 기준에 의존한 작은 모델 평가
 
-Sonnet/Luna substantive 작업에서 xhigh/max가 후보에 들어가며, 정형 기계 작업만 high 예외를 둡니다. max는 첫 시도부터 선택할 수 있고, retry에서도 같은 모델의 더 높은 effort와 큰 모델을 함께 비교합니다. 원본의 model role·effort intent·실제 backend 구분은 유지했습니다.
+기본 registry의 Sonnet/Luna(light)는 모든 작업에서 xhigh 또는 max로만 요청됩니다(3.3.0부터 light/high 프로필 없음). 낮은 비용의 모델을 낮은 effort로 돌리면 훨씬 약한 다른 모델처럼 동작한다고 보고, 항상 가장 높은 effort들로만 쓰기로 한 결정입니다. 사용자가 직접 넣은 registry가 light에 high를 선언한 경우에만 이전 규칙이 남아, 그 프로필은 정형 기계 작업 후보로만 쓰이고 그 밖의 작업에서는 `light-work-requires-deep-effort`로 제외됩니다(native hook의 프로필 선택에 한함. ultracode 계획 보조는 그런 registry에서도 light를 xhigh·max로만 권고). max는 첫 시도부터 선택할 수 있고, retry에서도 같은 모델의 더 높은 effort와 큰 모델을 함께 비교합니다. 원본의 model role·effort intent·실제 backend 구분은 유지했습니다.
 
 ### G. 문맥·키·중복 설치
 

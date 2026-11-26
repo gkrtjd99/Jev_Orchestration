@@ -167,3 +167,5 @@ arm별 **합계 비용(USD, `prices.json`의 정가)** = 서브에이전트 토�
 | 분석기에 넘기기 전에 transcript 폴더의 `subagents/`를 분석기가 읽는 위치로 복사함. 분석기 수정 없음(`freeze.mjs --check --strict` 통과) | N, R, L | 분석 때 | 없음 |
 
 결과: [`../results/cost-exp-20261126/README.md`](../results/cost-exp-20261126/README.md).
+
+실행 2(R과 L만, 이 사전 등록의 재실행 규칙 밖의 새 실행)의 사전 등록 추가 문서: [`RUN2.md`](RUN2.md).

@@ -1106,12 +1106,17 @@ cd orchestration && npm run compare:default      # 또는 node scripts/compare-d
 
 - `git archive`로 kernel 이전 커밋(`005d2529`)의 `orchestration/`을 임시 디렉터리에 풀고, 같은 시나리오 코드를 이전 트리와 현재 작업 트리에 각각 별도 프로세스로 실행합니다. fixture는 두 번 모두 같은 정규 경로에 만들고 파일 시각을 고정합니다. judge는 프로세스 내부 mock이며 네트워크를 쓰지 않습니다.
 - 시나리오: hook 모드(`active`/`advisory`/`shadow`) × runtime(`claude`/`codex`) × 14개 이벤트 = 84개. 이벤트는 라우팅 9개(SessionStart, UserPromptSubmit, 위임 PreToolUse, 같은 `tool_use_id` 재호출, PostToolUse, PostToolUseFailure, Read 조언, custom agent, Workflow 경계)와 hand-back 순서 5개(비동기 접수 PostToolUse, SubagentStart, `SubagentHandback` PostToolUse, hand-back `UserPromptSubmit`, SubagentStop)입니다. 뒤의 5개는 supervisor의 hand-back 경로를 넣으면서 추가했고, 기본 설정에서는 judge를 부르지 않습니다. 이를 두 설정으로 돌립니다. `judged`는 judge 경로에 필요한 동의·capability 스위치(egress, Codex rewrite, 모델 confirmed, `readAdvice`)를 두 트리에 똑같이 켠 것이고, `untouched`는 `defaults(home)`에 프로젝트 허용 목록과 hook 모드만 넣은 것입니다. 두 설정 모두 `config.kernel`은 건드리지 않은 기본값입니다.
+- registry: 두 트리 모두 **기준 트리의 기본 registry**로 돌립니다. 모델 registry는 시나리오의 입력이지 kernel 동작이 아니기 때문입니다. 두 트리의 기본 registry 차이는 따로 비교해 `defaultRegistryDifferences`로 전부 출력하고, 이 차이만으로는 종료 코드가 바뀌지 않습니다. 3.3.0에서 기본 registry의 light가 `xhigh`·`max`만 선언하게 되면서 이 방식으로 바꿨습니다. `test/default-behavior.test.mjs`는 registry 차이가 정확히 그 4줄(`claude-light`·`codex-light`의 `effortByIntent`, `supportedEfforts`)인지 검사하므로 다른 registry 변경이 생기면 실패합니다.
 - 비교 대상: 단계별 hook 출력, judge 호출의 순서와 내용(state, questions, scope), 그 시점까지 저장된 세션 이벤트 type의 multiset. JSON 문자열로 byte 단위 비교합니다.
 - 종료 코드: `0` 일치, `1` 차이 있음(차이를 출력), `2` 실행 불가, `3` 기준 커밋 없음(git checkout이 아니거나 shallow clone). `test/default-behavior.test.mjs`가 이 스크립트를 실행하므로 `npm test`에도 포함됩니다. 기준 커밋이 없으면 그 테스트는 통과가 아니라 skip으로 보고됩니다.
 
 **실행 결과 (2026-11-25, Node v24.19.0, 기본 검색 방식 `full`과 supervisor hand-back 경로를 포함한 트리)**: hook 출력 168개(`judged` 84개 중 비어 있지 않은 것 40개, `untouched` 84개 중 42개)와 judge 호출 21건(`judged` 21, `untouched` 0)이 모두 일치했습니다. 차이 0건, 예외로 끝난 출력 0건. 이 문서를 갱신하며 HEAD `2d987ae`에서 다시 실행한 결과도 같습니다(`RESULT: IDENTICAL`, 출력 168개, judge 호출 21건, 종료 코드 0). 기본 검색 방식만 바꾼 트리(이벤트 9개, 출력 108개)에서도 차이 0건이었습니다. 변조 확인: hand-back 판정의 "지점 `off`이면 중단" 한 줄을 일부러 뺐을 때 `eventTypes` 차이 36건과 종료 코드 1이 나왔습니다(확인 후 원복). prompt 쪽의 "지점 `active`일 때만" 조건을 뺀 변조는 잡히지 않습니다. 기본 설정에서는 hand-back 기록이 만들어지지 않아 출력과 이벤트가 같고, 달라지는 것은 이 비교가 보지 않는 지연(유예 250ms)뿐이기 때문입니다. 이전 판에서 한 변조 확인(출력 문구 한 글자, 질문 문구 한 단어 → 각각 `output`, `judgeCalls` 차이)은 `bbb7452` 트리의 것입니다.
 
+**3.3.0 실행 결과 (2026-11-26, Node v24.19.0, 작업 트리)**: 기준 registry로 고정한 비교는 hook 출력 168개와 judge 호출 21건이 모두 일치했습니다(차이 0건, 예외 출력 0건, 종료 코드 0). 기본 registry 차이는 4줄로, `claude-light`와 `codex-light`의 `effortByIntent.brief`가 `high`에서 `xhigh`로, `supportedEfforts`가 `["high","xhigh","max"]`에서 `["xhigh","max"]`로 바뀐 것입니다. registry를 고정하지 않고(각 트리가 자기 기본 registry 사용) 돌리면 168개 중 14곳이 달랐습니다. 모두 `judged` 설정의 위임 `PreToolUse`와 그 재호출입니다. `delegation.profile` judge 호출에서 light 후보의 `deliberationIntents`가 `["balanced","deep"]`에서 `["brief","balanced","deep"]`으로 바뀌고(mode 3 × runtime 2 = 6곳), `decisionId`는 registry fingerprint를 넣어 계산하므로 hook 출력의 `decisionId`가 달라집니다(`active`·`advisory`의 위임과 재호출, 2 × 2 × 2 = 8곳. `shadow`는 출력이 없음). 고른 프로필(light `xhigh`)과 모델은 같았습니다.
+
 이 비교가 **다루지 않는 것**은 다음과 같고, 스크립트도 매번 출력합니다.
+
+- 현재 기본 registry가 기준 registry와 다른 부분에서의 hook 동작(위 `defaultRegistryDifferences`)
 
 - 기본값이 아닌 kernel 설정(skill, supervisor, `openai`/`local` judge, 지점 `shadow`/`off`, escalation)
 - `controller` 모드, hook 모드 `off`, PreCompact/SessionEnd, plan context, 재시도 escalation, `failureMode=block`

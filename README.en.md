@@ -15,7 +15,7 @@ Main delegates to a subagent  →  hook asks the judge            →  model/eff
 Subagent returns its report   →  hook classifies the report     →  advice to Main (advice only)
 ```
 
-Terms used here: **Main** is the session you talk to; a **subagent** is an agent Main delegates work to; the **host** is Claude Code or OpenAI Codex; a **judge** is a small decision model that answers only with probabilities, never prose; a **profile** is one model plus one effort (reasoning effort) level, for example `claude-sonnet-5` + `high` in the example registry.
+Terms used here: **Main** is the session you talk to; a **subagent** is an agent Main delegates work to; the **host** is Claude Code or OpenAI Codex; a **judge** is a small decision model that answers only with probabilities, never prose; a **profile** is one model plus one effort (reasoning effort) level, for example `claude-sonnet-5` + `xhigh` in the example registry.
 
 ## What is Jev Orchestration?
 

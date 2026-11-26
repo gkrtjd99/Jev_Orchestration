@@ -102,6 +102,19 @@ for(const role of ['research','plan','implement','review','integration'])for(con
     }
   });
 
+test('light/high를 선언한 registry에서도 light 후보는 xhigh·max뿐이다',()=>{
+  const r=registry();
+  for(const m of r.models.filter(x=>x.slot==='light')){m.effortByIntent.brief='high';m.supportedEfforts=['high','xhigh','max'];}
+  for(const role of ['research','documentation','implement']){
+    const candidates=advisorCandidates(r,task('work',{role}));
+    const light=candidates.filter(p=>p.slot==='light').map(p=>p.effort);
+    assert.ok(light.length,role);assert.ok(light.every(e=>['xhigh','max'].includes(e)),role+': '+light.join(','));
+  }
+  // light가 high만 선언하면 light 후보는 없고 standard 이상만 남는다.
+  for(const m of r.models.filter(x=>x.slot==='light')){m.effortByIntent={brief:'high'};m.supportedEfforts=['high'];}
+  assert.ok(advisorCandidates(r,task('work',{role:'research'})).every(p=>p.slot!=='light'));
+});
+
 test('실제 catalog role/effort 없는 capability는 만들어 내지 않는다',async t=>{
   const r=registry();
   for(const m of r.models){m.roles=['implement'];m.supportedEfforts=['high'];m.effortByIntent={brief:'high'};}

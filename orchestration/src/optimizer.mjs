@@ -21,6 +21,10 @@ export function targetPolicy(f) {
   if(f.role==='plan'&&intent==='brief')intent='balanced';
   return {slot,intent};
 }
+// The default registry declares the light slot at xhigh and max only (catalog.mjs). A registry supplied by the
+// user may still declare light at high: the 'Exact extraction...' text below and the
+// 'light-work-requires-deep-effort' filter in eligibleProfiles are what such a profile gets. It is offered for
+// mechanical work only and refused for everything else, exactly as before the default changed.
 export function candidateRubric(p,f){
   const high=p.effort==='high',deep=['xhigh','max'].includes(p.effort);
   if(p.effort==='max')return {chooseWhen:'Sufficient evidence and demanding bounded reasoning, many interacting edge cases, or an observed reasoning failure. Compare this model at full effort against the larger model at high/xhigh. No prior failed attempt is required.',avoidWhen:'Exact mechanical lookup, missing context, environment failures, unapproved compute budget or a workload that already meets acceptance at less effort. Max is a model-specific setting, not a universal performance guarantee.',verification:f.risk==='normal'?'Independent acceptance evidence; preserve failures and total work.':'Independent review and exact security/data invariants.',calibration:'Policy candidate; benefit/cost unknown without comparable observations.'};

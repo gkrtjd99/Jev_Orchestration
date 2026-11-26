@@ -87,7 +87,7 @@ export function selectControllerProfile(registry,task,{allowMaxEffort=true}={}){
   if(task.information==='missing')return {deferred:true,reason:'gather_missing_evidence'};
   let role='implement',slot='standard',effort='xhigh',reason='bounded_work';
   switch(task.phase){
-    case 'research': role='research';slot='light';effort='high';reason='evidence_collection';break;
+    case 'research': role='research';slot='light';effort='xhigh';reason='evidence_collection';break;
     case 'contract': role='review';reason='contract_interpretation';break;
     case 'plan': role='plan';slot='strategic';reason='strategic_planning';break;
     case 'implement':

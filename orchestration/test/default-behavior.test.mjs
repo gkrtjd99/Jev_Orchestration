@@ -24,6 +24,14 @@ test('default kernel config is byte-identical to the pre-kernel tree for the com
   assert.equal(report.perVariant.untouched.judgeCalls, 0);
   assert.equal(report.thrownOutputs, 0);
   assert.ok(report.notCovered.length > 0, 'the report must state what it does not cover');
+  // Both trees run with the base tree's default registry, so the comparison above is about the hook code only.
+  // What the default registry itself changed since the pre-kernel tree is listed here in full: 3.3.0 removed
+  // the light/high profile (light is requested at xhigh or max only). Any other registry change fails here.
+  const light = runtime => [
+    `${runtime}-light.effortByIntent: {"brief":"high","balanced":"xhigh","deep":"xhigh","exhaustive":"max"} -> {"brief":"xhigh","balanced":"xhigh","deep":"xhigh","exhaustive":"max"}`,
+    `${runtime}-light.supportedEfforts: ["high","xhigh","max"] -> ["xhigh","max"]`,
+  ];
+  assert.deepEqual(report.defaultRegistryDifferences, [...light('claude'), ...light('codex')]);
 });
 
 test('the comparison reports an unavailable base commit as exit 3, not as a pass', async () => {

@@ -15,7 +15,7 @@ Main이 subagent에게 위임  →  hook이 judge에게 질문      →  모델�
 subagent가 보고를 반환    →  hook이 보고 텍스트를 분류  →  Main에게 조언 (조언만 함)
 ```
 
-이 문서의 용어: **Main**은 사용자가 대화하는 세션, **subagent**는 Main이 일을 위임하는 에이전트, **호스트**는 Claude Code 또는 OpenAI Codex, **judge**는 글 대신 확률로만 답하는 작은 decision model, **프로필**은 모델 하나와 effort(추론 강도) 하나의 조합입니다(예: 예시 registry의 `claude-sonnet-5` + `high`).
+이 문서의 용어: **Main**은 사용자가 대화하는 세션, **subagent**는 Main이 일을 위임하는 에이전트, **호스트**는 Claude Code 또는 OpenAI Codex, **judge**는 글 대신 확률로만 답하는 작은 decision model, **프로필**은 모델 하나와 effort(추론 강도) 하나의 조합입니다(예: 예시 registry의 `claude-sonnet-5` + `xhigh`).
 
 ## Jev Orchestration은 무엇인가요?
 

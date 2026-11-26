@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Offline check of the documented arm set-up of the cost experiment, with the REAL installer and the REAL installed
 // hook, in a temporary folder.
-//   node verify-arm-install.mjs
+//   node verify-arm-install.mjs            starts from ../routing-exp/base-registry.json (run 1)
+//   node verify-arm-install.mjs --run 2    starts from base-registry-run2.json (run 2, RUN2.md)
 // Nothing outside a fresh temporary directory is written, the real home is not touched (the installer always gets
 // --home <temp>), the repository's orchestration/ is only read (its tree hash is taken before and after), no
 // network is used and no API key exists in the run (the private env file of this run holds a placeholder that is
@@ -42,7 +43,7 @@ import { loadConfig } from '../../../orchestration/src/config.mjs';
 import { profileCatalog } from '../../../orchestration/src/catalog.mjs';
 import { assertInstalledProfile } from '../../../orchestration/src/profiles.mjs';
 import { BASE_REGISTRY_FILE } from '../routing-exp/make-base-registry.mjs';
-import { ENV_LINES, EVALUATION_CONTEXT, armDir } from './make-arm-config.mjs';
+import { ENV_LINES, EVALUATION_CONTEXT, RUN2_BASE_FILE, armDir } from './make-arm-config.mjs';
 import { COPY_NAME, PRODUCT_DIR, listFiles, patchArmL, treeHash, verifyPatch } from './patch-arm-l.mjs';
 import { preflight, TEMPLATE_DIR } from './preflight.mjs';
 
@@ -180,7 +181,10 @@ const agentFiles = (home) => {
 };
 const compare = (label, drive) => Object.fromEntries((drive.scenarios ?? []).map((s) => [s.answers, { expected: EXPECTED[label][s.answers], got: s.outcome, ok: s.outcome === EXPECTED[label][s.answers] }]));
 
-export async function verifyArms(root) {
+/** The base registry file a run starts from. */
+export const baseFileOf = (run) => (run === 2 ? RUN2_BASE_FILE : BASE_REGISTRY_FILE);
+
+export async function verifyArms(root, { base = BASE_REGISTRY_FILE } = {}) {
   const work = path.join(root, 'run');
   fs.mkdirSync(work, { recursive: true });
   const repositoryFiles = listFiles(PRODUCT_DIR);
@@ -194,7 +198,7 @@ export async function verifyArms(root) {
   const earlyHome = path.join(work, 'home-early'), earlyProject = path.join(work, 'arm-early');
   fs.mkdirSync(earlyHome, { recursive: true });
   fs.cpSync(TEMPLATE_DIR, earlyProject, { recursive: true });
-  const earlyInstall = run(path.join(PRODUCT_DIR, 'scripts', 'install.mjs'), ['--home', earlyHome, '--project', earlyProject, '--runtime', 'claude', '--yes', '--env-file', privateEnv, '--registry', BASE_REGISTRY_FILE], earlyHome);
+  const earlyInstall = run(path.join(PRODUCT_DIR, 'scripts', 'install.mjs'), ['--home', earlyHome, '--project', earlyProject, '--runtime', 'claude', '--yes', '--env-file', privateEnv, '--registry', base], earlyHome);
   const early = run(makeArmConfig, ['--arm', 'L', '--work', work, '--config', path.join(earlyHome, '.config', 'jev-hooks', 'config.json'), ...CONFIRM]);
   const armLWithoutPatch = { installExit: earlyInstall.status, exit: early.status, saysPatchMissing: /patch\.json is missing/.test(early.stderr), wroteNothing: !fs.existsSync(path.join(work, armDir('L'))) };
 
@@ -220,7 +224,7 @@ export async function verifyArms(root) {
     const registryFile = path.join(work, armDir(arm), 'registry.json');
     const steps = {};
 
-    const first = run(installCli, [...install, '--env-file', privateEnv, '--registry', BASE_REGISTRY_FILE], home);
+    const first = run(installCli, [...install, '--env-file', privateEnv, '--registry', base], home);
     steps.baseInstall = { exit: first.status, applied: firstJson(first.stdout)?.applied ?? null };
     const baseFiles = first.status === 0 ? agentFiles(home) : {};
     const envBefore = first.status === 0 ? fs.readFileSync(envFile, 'utf8') : '';
@@ -236,6 +240,14 @@ export async function verifyArms(root) {
     steps.armInstall = { exit: second.status, applied: firstJson(second.stdout)?.applied ?? null, error: second.status === 0 ? null : second.stderr.trim().split('\n')[0] };
     const verify = run(makeArmConfig, ['--verify', '--arm', arm, '--work', work, '--config', configFile]);
     steps.verify = { exit: verify.status, ok: firstJson(verify.stdout)?.ok ?? null, problems: firstJson(verify.stdout)?.problems ?? null, hookRuntime: firstJson(verify.stdout)?.hookRuntime ?? null };
+    // The same check from an environment that carries a (made-up) TYPESAFE_API_KEY: a problem for a run-2 arm
+    // only, and the value is in neither stream.
+    const madeUpKey = 'made-up-environment-value-not-a-key';
+    const keyed = spawnSync(process.execPath, [makeArmConfig, '--verify', '--arm', arm, '--work', work, '--config', configFile], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: os.homedir(), TMPDIR: os.tmpdir(), TYPESAFE_API_KEY: madeUpKey } });
+    const keyedOut = firstJson(keyed.stdout ?? '');
+    steps.verifyWithEnvironmentKey = { exit: keyed.status, ok: keyedOut?.ok ?? null, baseRun: keyedOut?.baseRun ?? null,
+      problems: (keyedOut?.problems ?? []).map((text) => (/TYPESAFE_API_KEY in its environment/.test(text) ? 'environment key' : text)),
+      valuePrinted: `${keyed.stdout ?? ''}${keyed.stderr ?? ''}`.includes(madeUpKey) };
     const hooks = run(path.join(here, 'project-hooks.mjs'), ['--work', work, '--home', home, '--project', project]);
     steps.projectHooks = { exit: hooks.status, events: firstJson(hooks.stdout)?.events?.length ?? null };
     // A third installer run must now be refused: the project carries the hooks.
@@ -272,7 +284,7 @@ export async function verifyArms(root) {
       product: arm === 'L' ? 'patched copy' : 'repository product', steps, effective, rewriteCheck, hookDrive, asExpected: compare(arm, hookDrive),
       env: { linesPresentOnce: wanted.every((line) => envAfter.split('\n').filter((l) => l === line).length === 1), mode: fs.existsSync(envFile) ? (fs.statSync(envFile).mode & 0o777).toString(8) : null },
       summary: summary && { experiment: summary.experiment, registryRevision: summary.registryRevision, installFrom: summary.installFrom, disabled: summary.disabled, lowestEnabledClaude: summary.lowestEnabledClaude,
-        baseIsCommitted: summary.baseRegistry?.isCommittedBase ?? null, availabilityConfirmed: summary.availability?.entries?.map((e) => e.registryEntry) ?? null,
+        baseIsCommitted: summary.baseRegistry?.isCommittedBase ?? null, baseRun: summary.baseRegistry?.run ?? null, availabilityConfirmed: summary.availability?.entries?.map((e) => e.registryEntry) ?? null,
         patch: summary.patch && { copy: summary.patch.copy, disabledRules: summary.patch.disabledRules, patched: summary.patch.patched.map(({ file, sha256Before, sha256After }) => ({ file, sha256Before, sha256After })) } },
       profileFiles: Object.keys(files), fileHashes: files,
       sameNamesAndBytesAsBaseInstall: arm === 'R' ? JSON.stringify(files) === JSON.stringify(baseFiles) : null,
@@ -360,17 +372,19 @@ export async function verifyArms(root) {
   const repository = { files: repositoryFiles.length, sha256Before: repositoryBefore, sha256After: treeHash(PRODUCT_DIR, listFiles(PRODUCT_DIR)) };
   repository.unchanged = repository.sha256Before === repository.sha256After;
   const patchStillAsRecorded = record ? verifyPatch({ work, record }) : ['no record'];
-  return { base: path.basename(BASE_REGISTRY_FILE), evaluationContext: EVALUATION_CONTEXT, task: driveTask().id, uncertainConfidence: UNCERTAIN_CONFIDENCE,
+  return { base: path.basename(base), evaluationContext: EVALUATION_CONTEXT, task: driveTask().id, uncertainConfidence: UNCERTAIN_CONFIDENCE,
     armLWithoutPatch, patch: { ...patch, copyUnchangedByInstalls: patchStillAsRecorded }, arms, unpatchedProductWithArmLRegistry: unpatched, comparison, armN, preflight: preflightCheck, protocolMismatches, armLNotLight, repository };
 }
 
-export async function runInstallVerification() {
+export async function runInstallVerification({ run = 1 } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cost-exp-install-')));
-  try { return await verifyArms(root); } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  try { return await verifyArms(root, { base: baseFileOf(run) }); } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  const result = await runInstallVerification();
+  const argv = process.argv.slice(2);
+  if (argv.length !== 0 && !(argv.length === 2 && argv[0] === '--run' && ['1', '2'].includes(argv[1]))) { console.error('usage: verify-arm-install.mjs [--run 1|2]'); process.exit(64); }
+  const result = await runInstallVerification({ run: argv.length ? Number(argv[1]) : 1 });
   console.log(JSON.stringify(result, null, 2));
   const ok = result.repository.unchanged && [result.arms.R, result.arms.L, result.unpatchedProductWithArmLRegistry].every((entry) => Object.keys(entry.asExpected).length === ANSWER_SETS.length && Object.values(entry.asExpected).every((s) => s.ok));
   for (const entry of result.armLNotLight) console.error(`note: arm L does not reach a light profile when the judge answers ${entry.answers} (${entry.armL}${entry.armLCode ? `: ${entry.armLCode}` : ''}); arm R sends the same answers to ${entry.armRProfileSlot ?? entry.armR}. Such a delegation runs on the default model in arm L (PROTOCOL.md rule 15).`);

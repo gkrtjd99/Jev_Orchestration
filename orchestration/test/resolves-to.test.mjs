@@ -145,16 +145,27 @@ test('the shipped example registry shows the field as a marked placeholder on a 
 // ---------------------------------------------------------------- fingerprints
 
 test('a registry without the field keeps the fingerprints, profile ids and profile files it had before the field existed', () => {
+  // Digests computed from the tree before `resolvesTo` existed (commit 1bd9add), over the default registry OF
+  // THAT TREE. It declared light at high for the brief intent; 3.3.0 removed that, so the registry of that tree
+  // is rebuilt here (the two light entries only) and the digests are checked against it, unchanged.
+  const old = defaultRegistry();
+  for (const m of old.models.filter(x => x.slot === 'light')) { m.effortByIntent.brief = 'high'; m.supportedEfforts = ['high', 'xhigh', 'max']; }
+  const oldAll = ['claude', 'codex'].flatMap(runtime => profileCatalog(old, runtime));
+  assert.equal(oldAll.length, 54);
+  assert.equal(hash(oldAll.map(p => [p.profileId, p.fingerprint])), '9b620ca849c0af1d79b8c10aea2ebc008083735875a4211880955bb617b6914e');
+  assert.equal(hash(['claude', 'codex'].map(runtime => profileCatalog(old, runtime))), '42833ba35dc21675402de9f66ddf1379707492c70f39c384c6553b999a822849');
+  assert.equal(registryFingerprint(old), '51aeb67e81e61b87ea8b6c26b51d144d598a2466e7b459a10ff389119353b00a');
+  // The default registry of this tree: the three light/high profiles of each runtime are gone (54 - 6), the
+  // profiles of the other slots are the ones of the old tree, byte for byte.
   const r = defaultRegistry();
   const all = ['claude', 'codex'].flatMap(runtime => profileCatalog(r, runtime));
-  // Digests computed from the tree before `resolvesTo` existed (commit 1bd9add), over the default registry.
-  assert.equal(all.length, 54);
-  assert.equal(hash(all.map(p => [p.profileId, p.fingerprint])), '9b620ca849c0af1d79b8c10aea2ebc008083735875a4211880955bb617b6914e');
-  assert.equal(hash(['claude', 'codex'].map(runtime => profileCatalog(r, runtime))), '42833ba35dc21675402de9f66ddf1379707492c70f39c384c6553b999a822849');
-  assert.equal(registryFingerprint(r), '51aeb67e81e61b87ea8b6c26b51d144d598a2466e7b459a10ff389119353b00a');
+  assert.equal(all.length, 48);
+  assert.deepEqual(all.filter(p => p.slot !== 'light'), oldAll.filter(p => p.slot !== 'light'));
+  assert.deepEqual(oldAll.map(p => p.profileId).filter(id => !all.some(p => p.profileId === id)).map(id => id.replace(/_[0-9a-f]{10}$/, '')),
+    ['claude', 'codex'].flatMap(() => ['jev4_research_light_high', 'jev4_documentation_light_high', 'jev4_implement_light_high']));
   // The formula itself: the whole model entry, the role and the effort.
-  for (const p of all) {
-    assert.equal(p.fingerprint, hash({ model: r.models.find(m => m.id === p.modelKey), role: p.role, effort: p.effort }));
+  for (const [registry, profiles] of [[old, oldAll], [r, all]]) for (const p of profiles) {
+    assert.equal(p.fingerprint, hash({ model: registry.models.find(m => m.id === p.modelKey), role: p.role, effort: p.effort }));
     assert.ok(!Object.hasOwn(p, 'resolvesTo'));
   }
 });

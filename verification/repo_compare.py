@@ -39,7 +39,7 @@ def confirmed_models(registry):
     entries=[m for m in value['models'] if isinstance(m,dict) and m.get('runtime')=='claude' and m.get('enabled') is True]
     if len({m.get('slot') for m in entries})!=len(entries):raise Blocked('DUPLICATE_ENABLED_CLAUDE_SLOT')
     models={m['slot']:m for m in entries}
-    for slot,needed,roles in [('light',{'high'},{'research'}),
+    for slot,needed,roles in [('light',{'xhigh'},{'research'}),
                               ('standard',{'high','xhigh'},{'implement','review'}),
                               ('strategic',{'xhigh'},{'plan','implement'})]:
         m=models.get(slot)
@@ -302,7 +302,7 @@ def main():
                                  out/'artifacts/profile-preflight',frozen_registry)
                 inspector.install('controller',runtime='claude')
                 available=inspector.config['installedProfiles']['claude']
-                for role,slot,effort in (('plan','strategic','xhigh'),('research','light','high'),
+                for role,slot,effort in (('plan','strategic','xhigh'),('research','light','xhigh'),
                                          ('review','standard','xhigh'),('implement','standard','high'),
                                          ('implement','standard','xhigh'),('implement','strategic','xhigh')):
                     names=[name for name in available if name.startswith(f'jev4_{role}_{slot}_{effort}_')]

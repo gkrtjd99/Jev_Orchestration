@@ -27,7 +27,7 @@ for(const runtime of ['claude','codex'])for(const scenario of scenarios){
  const cold=optimizeCandidates(candidates,{},config.optimization);
  assert.ok(cold.baseline);assert.equal(cold.basis,'policy_prior_not_measured');
  // Construct known fixtures to check feedback handling. No price or time below describes an actual model.
- const toyBest=candidates.find(p=>p.slot==='light'&&p.effort==='high')||candidates[0];
+ const toyBest=candidates[0];
  const train=[];
  for(const p of candidates)for(let i=0;i<60;i++){
   const best=p.profileId===toyBest.profileId;

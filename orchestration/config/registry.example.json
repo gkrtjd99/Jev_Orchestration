@@ -36,12 +36,11 @@
       "availability": "declared",
       "capabilitySource": "quality-first-policy-2026-09-25",
       "supportedEfforts": [
-        "high",
         "xhigh",
         "max"
       ],
       "effortByIntent": {
-        "brief": "high",
+        "brief": "xhigh",
         "balanced": "xhigh",
         "deep": "xhigh",
         "exhaustive": "max"
@@ -120,12 +119,11 @@
       "availability": "declared",
       "capabilitySource": "quality-first-policy-2026-09-25",
       "supportedEfforts": [
-        "high",
         "xhigh",
         "max"
       ],
       "effortByIntent": {
-        "brief": "high",
+        "brief": "xhigh",
         "balanced": "xhigh",
         "deep": "xhigh",
         "exhaustive": "max"

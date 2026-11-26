@@ -26,7 +26,8 @@ import { fileURLToPath } from 'node:url';
 import { analyzeArm, loadDevTasks, loadPrices, containment, conversationUsage, priced, promptCheck, mergeModels, judgeCost, declaredModelIds, projectProblem } from './analyze.mjs';
 import { compareArms, render, costReading, subsetCost } from './compare.mjs';
 import { writeArmFixture, usageOf, subagentWeight, mainWeight, MAIN_MODEL } from './analyze-fixtures.mjs';
-import { snapshot, differences, problems, ANALYSIS_TOOLS } from './freeze.mjs';
+import { snapshot, differences, problems, frozenFile, run2Rules, writeRefusal, ANALYSIS_TOOLS, RUN2_TOOLS, RUN2_FILLED_LATER } from './freeze.mjs';
+import { createHash } from 'node:crypto';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const taskset = join(here, '..', 'taskset-2');
@@ -712,6 +713,74 @@ test('freeze records the fixed inputs and tells a changed input from a repaired 
   const cli = spawnSync(process.execPath, [join(here, 'freeze.mjs'), '--check'], { encoding: 'utf8' });
   if (existsSync(join(here, 'FROZEN.json'))) assert.equal(cli.status, 0, cli.stderr);
   else assert.deepEqual([cli.status, /not as frozen: FROZEN\.json is missing or unreadable/.test(cli.stderr)], [1, true]);
+});
+
+test('freeze keeps a separate record for run 2 and never rewrites the record of run 1', () => {
+  const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+  const one = snapshot(), two = snapshot(here, { run: 2 });
+  assert.deepEqual([frozenFile(1), frozenFile(2), frozenFile(undefined)], ['FROZEN.json', 'FROZEN.run2.json', 'FROZEN.json']);
+  assert.deepEqual(Object.keys(two), ['schema', 'note', 'run', 'RUN2.md', 'RUN2.md:rules', 'PROTOCOL.md', 'prices.json', 'session-prefix.txt', 'session-prompt.txt', 'tools', 'analysisTools', 'taskset2', 'baseRegistry', 'product']);
+  // Run 2 fixes what run 1 fixed (same prices, session prompt, tools, analysis tools, task set) ...
+  for (const key of ['prices.json', 'session-prefix.txt', 'session-prompt.txt', 'tools', 'analysisTools', 'taskset2']) assert.deepEqual(two[key], one[key], key);
+  // ... with its own base registry, and in addition the addendum, the three run-2 tools and the product.
+  assert.deepEqual([two.run, two['RUN2.md'], two['PROTOCOL.md'], two.baseRegistry], [2, sha(join(here, 'RUN2.md')), sha(join(here, 'PROTOCOL.md')), sha(join(here, 'base-registry-run2.json'))]);
+  assert.deepEqual([one.baseRegistry, one.baseRegistry === two.baseRegistry], [sha(join(here, '..', 'routing-exp', 'base-registry.json')), false]);
+  for (const name of RUN2_TOOLS) assert.match(two.tools[name], /^[0-9a-f]{64}$/, name);
+  assert.equal(two.product.version, JSON.parse(readFileSync(join(here, '..', '..', '..', 'orchestration', 'package.json'), 'utf8')).version);
+  assert.match(two.product.sha256, /^[0-9a-f]{64}$/);
+  assert.deepEqual(problems(two), []);
+  assert.deepEqual(problems({ ...two, 'RUN2.md': null, 'PROTOCOL.md': null, baseRegistry: null, tools: { ...two.tools, 'judge-check.mjs': undefined } }), ['baseRegistry does not exist', 'RUN2.md does not exist', 'PROTOCOL.md does not exist', 'judge-check.mjs does not exist']);
+  assert.deepEqual(differences(clone(two), two), { fixed: [], analysis: [] });
+  assert.deepEqual(differences(null, two), { fixed: ['FROZEN.run2.json is missing or unreadable'], analysis: [] });
+  const stored = clone(two);
+  stored['RUN2.md'] = 'x'; stored['PROTOCOL.md'] = 'x'; stored.baseRegistry = 'x'; stored.product.sha256 = 'x'; stored.tools['judge-check.mjs'] = 'x';
+  assert.deepEqual(differences(stored, two), { fixed: ['baseRegistry', 'tools/judge-check.mjs', 'RUN2.md', 'PROTOCOL.md', 'product/sha256'], analysis: [] });
+  // Filling in the status line, section 6 and section 8 of RUN2.md leaves its pre-registered part as it is; a change anywhere else does not.
+  const addendum = readFileSync(join(here, 'RUN2.md'), 'utf8');
+  const rules = run2Rules(addendum);
+  assert.ok(rules.includes('## 4. ') && rules.includes('33.7601') && rules.includes('## 7. ') && !rules.includes('## 6. ') && !rules.includes('## 8. ') && !rules.includes('- 상태:'));
+  const filled = addendum.replace(/^- 상태:.*$/m, '- 상태: 고정').replace('| `judge-check.mjs` R | (실행 세션이 기입: 출력 한 줄) |', '| `judge-check.mjs` R | ok |').trimEnd() + '\n| 무엇 | R | 세션 뒤 | 없음 |\n';
+  assert.notEqual(filled, addendum);
+  assert.equal(run2Rules(filled), rules);
+  assert.notEqual(run2Rules(addendum.replace('33.7601', '30.0000')), rules);
+  // Only the first status line of the header and the first block under each of the two known headings are left
+  // out. Reading text slipped in under a look-alike heading, a repeated heading or a second status line is covered.
+  for (const heading of RUN2_FILLED_LATER) assert.equal(addendum.split('\n').filter((line) => line.startsWith(heading)).length, 1, heading);
+  const before5 = (block) => addendum.replace('\n## 5. ', `\n${block}\n\n## 5. `);
+  for (const [name, changed] of [
+    ['another heading numbered 6', before5('## 6. 덧붙이는 읽는 법\n\n합계가 22 미만이면 "쌈"으로 읽습니다.')],
+    ['another heading numbered 8', before5('## 8. 덧붙임\n\n합계가 22 미만이면 "쌈"으로 읽습니다.')],
+    ['section 6 repeated', before5('## 6. 실행 설정 (세션 시작 전에 채움)\n\n합계가 22 미만이면 "쌈"으로 읽습니다.')],
+    ['section 8 repeated', `${addendum.trimEnd()}\n\n## 8. 편차 기록\n\n합계가 22 미만이면 "쌈"으로 읽습니다.\n`],
+    ['a status line inside section 4', addendum.replace('\n## 5. ', '\n- 상태: 합계가 22 미만이면 "쌈"으로 읽습니다.\n\n## 5. ')],
+    ['a second status line in the header', addendum.replace(/^(- 상태:.*)$/m, '$1\n- 상태: 합계가 22 미만이면 "쌈"으로 읽습니다.')],
+  ]) { assert.notEqual(changed, addendum, name); assert.notEqual(run2Rules(changed), rules, name); }
+  // A record that exists is never rewritten, for either run: a re-freeze after the sessions would make --check pass again.
+  assert.deepEqual([writeRefusal(1, false), writeRefusal(2, false)], [null, null]);
+  assert.match(writeRefusal(1, true), /FROZEN\.json .*not rewritten/);
+  assert.match(writeRefusal(2, true), /FROZEN\.run2\.json exists: not rewritten/);
+  assert.match(readFileSync(join(here, 'freeze.mjs'), 'utf8'), /const refusal = writeRefusal\(run, existsSync\(target\)\);\n\s+if \(refusal\) \{ console\.error\(refusal\); process\.exit\(1\); \}\n(?:.*\n)?\s+writeFileSync\(target/);
+  assert.equal(two['RUN2.md:rules'], createHash('sha256').update(rules).digest('hex'));
+  // A run-1 record is never taken for a run-2 record.
+  assert.ok(differences(clone(one), two).fixed.includes('run'));
+
+  // The command line. Run 1 is finished: its record is not rewritten, and its check names the run-2 tools without
+  // failing on them (it fails on them, and only on them, with --strict).
+  const cli = (...argv) => spawnSync(process.execPath, [join(here, 'freeze.mjs'), ...argv], { encoding: 'utf8' });
+  if (existsSync(join(here, 'FROZEN.json'))) {
+    const before = readFileSync(join(here, 'FROZEN.json'), 'utf8');
+    const write = cli();
+    assert.deepEqual([write.status, /not rewritten/.test(write.stderr), readFileSync(join(here, 'FROZEN.json'), 'utf8') === before], [1, true, true]);
+    const recorded = JSON.parse(before);
+    const changed = RUN2_TOOLS.filter((name) => recorded.tools[name] !== one.tools[name]).map((name) => `tools/${name}`).sort();
+    const strict = cli('--check', '--strict');
+    if (changed.length) assert.deepEqual([strict.status, strict.stderr.includes(`not as frozen (FROZEN.json): ${changed.join(', ')}\n`)], [1, true], strict.stderr);
+    else assert.equal(strict.status, 0, strict.stderr);
+  }
+  const check2 = cli('--run', '2', '--check');
+  if (existsSync(join(here, 'FROZEN.run2.json'))) assert.equal(check2.status, 0, check2.stderr);
+  else assert.deepEqual([check2.status, /not as frozen \(FROZEN\.run2\.json\): FROZEN\.run2\.json is missing or unreadable/.test(check2.stderr)], [1, true]);
+  assert.deepEqual([cli('--run', '3').status, cli('--strict').status, cli('--nonsense').status], [64, 64, 64]);
 });
 
 test('the analysis files carry no local path, user name or session id', () => {

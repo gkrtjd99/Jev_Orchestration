@@ -17,11 +17,16 @@
 //       - with --verify it also reads the hook runtime that the installer put below the disposable home and
 //         requires the patched files there to be the patched ones (arm L) or the repository's (arm R), and every
 //         other file of that runtime to be the repository's, byte for byte, in both arms
+//       - with --verify, for an arm prepared from the run-2 base, a TYPESAFE_API_KEY in this process's environment
+//         is a problem (environmentKeyProblem): in run 2 the key is the one in the installed .env
 //   * the base registry is ../routing-exp/base-registry.json (pre-registered there; nothing is regenerated here)
+//     for run 1, or base-registry-run2.json of this folder for run 2 (RUN2.md). Nothing is chosen on the command
+//     line: the installed registry is recognised by its content (committedBaseRun), run 1 exactly as the first
+//     experiment's tool decides it, run 2 by equality with the committed file. summary.json records which.
 //
 // The order for one arm (README.arm.md has the exact commands):
 //   0. (arm L only) patch-arm-l.mjs --work <work>
-//   1. <product>/scripts/install.mjs --home <work>/home-x --project <work>/arm-x --runtime claude --env-file <private env> --registry ../routing-exp/base-registry.json --yes
+//   1. <product>/scripts/install.mjs --home <work>/home-x --project <work>/arm-x --runtime claude --env-file <private env> --registry <base registry of the run> --yes
 //   2. make-arm-config.mjs --arm X --work <work> --config <work>/home-x/.config/jev-hooks/config.json --env <work>/home-x/.config/jev-hooks/.env --confirm-availability sonnet --confirm-availability opus
 //   3. <product>/scripts/install.mjs --home <work>/home-x --project <work>/arm-x --runtime claude --registry <work>/cost-exp-arm-X/registry.json --yes
 //   4. make-arm-config.mjs --verify --arm X --work <work> --config <work>/home-x/.config/jev-hooks/config.json
@@ -41,6 +46,31 @@ export const ARMS = Object.freeze(['R', 'L']);
 export const armDir = (arm) => `cost-exp-arm-${arm}`;
 const fail = (message, code = 2) => Object.assign(new Error(message), { exitCode: code });
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+export const RUN2_BASE_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'base-registry-run2.json');
+
+/**
+ * Which pre-registered base an installed registry is: 1 (../routing-exp/base-registry.json, decided by the first
+ * experiment's isCommittedBase, unchanged), 2 (base-registry-run2.json, RUN2.md: equal to the committed file once
+ * both are validated) or null (neither).
+ */
+export function committedBaseRun(registry) {
+  if (isCommittedBase(registry)) return 1;
+  try {
+    const run2 = JSON.parse(fs.readFileSync(RUN2_BASE_FILE, 'utf8'));
+    return JSON.stringify(validateRegistry(structuredClone(registry))) === JSON.stringify(validateRegistry(run2)) ? 2 : null;
+  } catch { return null; }
+}
+
+/**
+ * Run 2 only (RUN2.md): the judge key lives in the installed .env, and the hook's loader takes a TYPESAFE_API_KEY
+ * of its environment BEFORE that file. The first experiment's overridingEnvNames leaves the key out (in run 1 the
+ * key was expected in the environment), so --verify adds this for an arm prepared from the run-2 base. Names only.
+ * It sees the environment of THIS process, which is not necessarily the one the desktop app starts hooks in.
+ */
+export function environmentKeyProblem(baseRun, env = process.env) {
+  if (baseRun !== 2 || !keyFromEnvironment(env)) return null;
+  return 'this process has TYPESAFE_API_KEY in its environment (name only). In run 2 the key is the one in the installed .env; a hook started from an environment with that variable sends the variable instead. Unset it here and in the environment the desktop app starts from';
+}
 
 /** The arm's registry: the first experiment's rule, with this experiment's revision. Pure. */
 export function costArmRegistry(installed, arm, declarations = DECLARED_IDS, options = {}) {
@@ -215,6 +245,11 @@ export function main(argv) {
     const egress = config.safety?.allowEgress === true;
     if (!egress) problems.push('JEV_ALLOW_EGRESS is not true in this install: no judge is called and nothing is routed');
     if (envNames.length) problems.push(`this process has environment variables the hook reads before the arm's .env: ${envNames.join(', ')} (names only). Unset them in the environment the desktop app starts from`);
+    // Which run this arm was prepared for is what summary.json recorded when the arm registry was written.
+    let baseRun = null;
+    try { baseRun = JSON.parse(fs.readFileSync(path.join(outDir, 'summary.json'), 'utf8')).baseRegistry?.run ?? null; } catch { /* run unknown: the check of run 2 does not apply */ }
+    const keyProblem = environmentKeyProblem(baseRun);
+    if (keyProblem) problems.push(keyProblem);
     // The hook runtime the installer copied: patched for arm L, the repository's for arm R.
     let record = null, patch = null;
     if (args.arm === 'L') {
@@ -223,7 +258,7 @@ export function main(argv) {
     } else { try { record = readPatchRecord(work); } catch { record = null; } }
     problems.push(...verifyInstalledRuntime(home, record, args.arm === 'L' ? 'patched' : 'repository'));
     console.log(JSON.stringify({ arm: args.arm, ok: problems.length === 0, problems, stateDir: config.stateDir, allowedProjects: config.allowedProjects,
-      egressAllowed: egress, requireConfirmedAvailability: config.optimization?.requireConfirmedAvailability ?? null,
+      baseRun, mode: config.mode ?? null, egressAllowed: egress, requireConfirmedAvailability: config.optimization?.requireConfirmedAvailability ?? null,
       enabledClaudeEntries: (config.registry?.models ?? []).filter((m) => m.runtime === 'claude' && m.enabled).map((m) => ({ registryEntry: m.id, slot: m.slot, backend: m.backend, availability: m.availability, resolvesTo: m.resolvesTo ?? null })),
       overridingEnvironmentNames: envNames, keyFromEnvironment: keyFromEnvironment(), judges: Object.fromEntries(Object.entries(config.kernel?.points ?? {}).map(([id, point]) => [id, { mode: point.mode, judges: point.judges }])),
       hookRuntime: args.arm === 'L' ? 'patched copy' : 'repository product', patch,
@@ -239,9 +274,10 @@ export function main(argv) {
   }
   for (const backend of args.confirm) if (!/^[A-Za-z0-9_./:[\]-]{1,160}$/.test(backend)) throw fail('--confirm-availability takes a backend name');
   const patchRecord = args.arm === 'L' ? checkedPatch(work) : null;
-  const committedBase = isCommittedBase(config.registry);
+  const baseRun = committedBaseRun(config.registry);
+  const committedBase = baseRun !== null;
   if (!committedBase && !args.allowOtherBase) {
-    throw fail('the installed registry is not the pre-registered ../routing-exp/base-registry.json: install with --registry <routing-exp>/base-registry.json first (step 1), or pass --allow-other-base and record the deviation in PROTOCOL.md section 8', 1);
+    throw fail('the installed registry is not a pre-registered base (run 1: ../routing-exp/base-registry.json, run 2: base-registry-run2.json of this folder): install with --registry <that file> first (step 1), or pass --allow-other-base and record the deviation (PROTOCOL.md section 8, or the table of RUN2.md for run 2)', 1);
   }
   const result = costArmRegistry(config.registry, args.arm, declarations, { confirm: [...new Set(args.confirm)] });
   if (result.unconfirmed.length) {
@@ -270,7 +306,7 @@ export function main(argv) {
   const summary = {
     experiment: 'cost-exp', arm: args.arm, evaluationContext: EVALUATION_CONTEXT, envLines: ENV_LINES, env,
     registryFile, registryRevision: result.registry.revision,
-    baseRegistry: { isCommittedBase: committedBase, allowOtherBase: args.allowOtherBase === true, revision: config.registry?.revision ?? null },
+    baseRegistry: { isCommittedBase: committedBase, run: baseRun, allowOtherBase: args.allowOtherBase === true, revision: config.registry?.revision ?? null },
     availability: { confirmedOnCommandLine: [...new Set(args.confirm)], entries: result.confirmed,
       statement: 'typed by whoever ran this tool: this account can run these backends at the efforts of the registry' },
     declared: result.declared, typedDeclarations: typed, notDeclared: result.notDeclared, allowUndeclared: args.allowUndeclared === true, removedPlaceholders: result.removedPlaceholders,

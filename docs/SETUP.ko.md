@@ -29,6 +29,8 @@ Claude/Codex의 기존 로그인은 native Main/worker 실행용입니다. **Jev
 
 초기 role 정책은 light=Sonnet/Luna, standard=Opus/Sol, strategic=Fable/Astra입니다. 선택적 Haiku/micro는 비활성이고 없는 Codex micro 모델은 만들지 않습니다. 실제로 xhigh를 지원하지 않으면 그 값을 제거하고 모든 intent mapping도 일치하게 수정하세요. 조용히 effort를 낮추는 보정은 하지 않습니다.
 
+기본 registry와 예제 파일의 light는 `xhigh`와 `max`만 선언합니다(`brief`·`balanced`·`deep` → `xhigh`, `exhaustive` → `max`). 3.3.0에서 light `high` 프로필을 없앴습니다. 낮은 비용의 모델을 낮은 effort로 돌리면 훨씬 약한 다른 모델처럼 동작한다고 보고, light는 가장 높은 effort들로만 요청합니다. 사용자가 넣은 registry가 light에 `high`를 선언하는 것은 막지 않습니다. 그 경우 light `high` 프로필은 이전과 같이 기계적 작업(`reasoning=mechanical`)의 후보로만 쓰이고, 그 밖의 작업에서는 `light-work-requires-deep-effort`로 제외됩니다. ultracode 계획 보조(`jev-plan`)는 기계적 작업을 가리지 못하므로 그런 registry에서도 light 후보를 `xhigh`·`max`로만 냅니다. `controller`는 light를 `xhigh`로만 요청하므로, light에 `xhigh`가 없는 registry에서는 일반 근거 탐색이 `confirmed_profile_unavailable`로 보류됩니다. 이미 설치된 config는 저장된 registry를 그대로 유지합니다. 설치기는 그 registry의 light가 `xhigh`보다 낮은 effort를 선언하면 결과의 `notices`(`LIGHT_EFFORT_BELOW_XHIGH`)로 알리기만 하고 바꾸지 않습니다. 새 기본값을 쓰려면 갱신한 registry 파일을 `--registry`로 지정해 다시 설치하세요.
+
 가용성 확인이 없으면 자동 후보가 생기지 않습니다. 이름을 공식 문서에서 보았다는 사실만으로 모든 항목을 confirmed로 바꾸지 마세요.
 
 ### 품질 우선 모델×effort 후보 (기존 Jev 선택 경로)
@@ -37,7 +39,7 @@ Claude/Codex의 기존 로그인은 native Main/worker 실행용입니다. **Jev
 
 | 작업 | 정상 후보 |
 |---|---|
-| 기계적 조회·정형 변환 | Sonnet/Luna high; 원래 Main 직접 처리 가능 |
+| 기계적 조회·정형 변환 | Sonnet/Luna xhigh; 원래 Main 직접 처리 가능 |
 | 실질적인 읽기·문서·범위 제한 구현 | Sonnet/Luna xhigh와 max, 필요하면 Opus/Sol high·xhigh |
 | 여러 모듈의 계약·복합 구현 | Opus/Sol high·xhigh·max |
 | 깊은 원인 추적·민감한 변경 검토 | Opus/Sol xhigh·max 또는 승인된 frontier |
@@ -99,7 +101,7 @@ node orchestration/scripts/install.mjs \
 ~/.config/jev-hooks/config.json        # 프로젝트 allowlist, registry, 검증 조건
 ~/.config/jev-hooks/.env               # 비밀키, 동작 모드: owner-only
 ~/.config/jev-hooks/installation.json  # 소유 파일·hash
-~/.local/share/jev-hooks/3.2.0/        # 작고 단일한 JS hook runtime
+~/.local/share/jev-hooks/3.3.0/        # 작고 단일한 JS hook runtime
 ~/.local/state/jev-hooks/             # 캐시·메타데이터·명시적 평가 자료
 ~/.claude/settings.json + agents/    # 선택한 호스트만
 ~/.codex/hooks.json + agents/        # 선택한 호스트만

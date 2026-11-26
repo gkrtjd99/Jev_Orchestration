@@ -18,7 +18,7 @@
 
 ```sh
 cd qa/kernel/cost-exp
-node --test analysis.test.mjs          # 20 pass
+node --test analysis.test.mjs          # 21 pass
 node freeze.mjs --check                # as frozen
 node ../taskset-2/freeze.mjs --check   # as frozen
 ```
@@ -30,6 +30,12 @@ node ../taskset-2/freeze.mjs --check   # as frozen
 `--check`는 고정 입력이 하나라도 다르면 실패합니다. `analyze.mjs`·`compare.mjs`만 달라진 경우는 알려 주기만 하고 실패하지 않습니다.
 규칙 3이 "실제 파일을 **읽는 방법**"의 수리를 허용하기 때문이고, 수리했다면 `PROTOCOL.md` 8절에 적어야 합니다. 그것도 실패로 보려면
 `node freeze.mjs --check --strict`를 씁니다.
+
+실행 2에는 따로 기록이 있습니다(`FROZEN.run2.json`, `node freeze.mjs --run 2`, 확인은 `node freeze.mjs --run 2 --check`). 실행 1의
+기록에 더해 `RUN2.md`(전체, 그리고 상태 줄·6절·8절을 뺀 사전 등록 부분), `base-registry-run2.json`, 제품의 버전과 tree 해시가 들어갑니다. `FROZEN.json`은 실행 1의 기록이라 다시 쓰지
+않습니다(`node freeze.mjs`는 파일이 있으면 멈춤). 실행 1이 끝난 뒤 실행 2를 위해 바꾸거나 더한 도구 셋은 실행 1의 `--check`가
+이름을 알려 주기만 하고 `--strict`에서만 실패합니다. 실행 2의 분석에서 arm N은 실행 1의 arm 파일을 씁니다(`README.arm.md`의
+"실행 2" 8번).
 
 ## 분석 명령
 

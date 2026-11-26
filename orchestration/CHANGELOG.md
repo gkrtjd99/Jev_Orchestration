@@ -1,3 +1,20 @@
+# 3.3.0 — light는 xhigh·max로만 요청, 2026-11-26
+
+**기본 registry의 light 슬롯에서 `high` 프로필을 없앴습니다.** light의 `effortByIntent`가 `{brief:'high', balanced:'xhigh', deep:'xhigh', exhaustive:'max'}`에서 `{brief:'xhigh', balanced:'xhigh', deep:'xhigh', exhaustive:'max'}`로 바뀌어 `supportedEfforts`는 `['xhigh','max']`입니다. Claude(`claude-sonnet-5`)와 Codex(`gpt-6-luna`) 모두 같습니다. 이유: 낮은 비용의 모델을 낮은 effort로 돌리면 훨씬 약한 다른 모델처럼 동작하므로, 낮은 비용의 모델은 항상 가장 높은 effort들로만 씁니다. micro, standard, strategic 슬롯과 "위험이 normal이 아니거나, 불확실하거나, 리뷰이거나, 넓은 구현이면 최소 standard" 규칙은 그대로입니다.
+
+달라지는 것:
+
+- 생성되는 프로필: runtime마다 27개에서 24개(합 54 → 48). 없어진 것은 `jev4_research_light_high_*`, `jev4_documentation_light_high_*`, `jev4_implement_light_high_*`입니다. light `xhigh` 프로필의 intent는 `brief`·`balanced`·`deep`이 되고, light 항목 전체가 fingerprint에 들어가므로 light `xhigh`·`max` 프로필의 fingerprint도 바뀝니다(프로필 id와 파일 내용은 그대로). 이전 fingerprint로 가져온 light 평가 자료는 세지 않게 됩니다.
+- 기본 registry에서 기계적 작업(`reasoning=mechanical`)의 light 후보가 `high`에서 `xhigh`가 됩니다. 그 밖의 작업은 이전에도 light `high`를 `light-work-requires-deep-effort`로 제외했으므로 고르는 프로필이 같습니다.
+- `controller`: 일반 근거 탐색(`phase=research`)이 light `research/high` 대신 light `research/xhigh`를 요청합니다. 요청한 프로필이 confirmed로 설치돼 있지 않으면 이전과 같이 `confirmed_profile_unavailable`로 보류하고 다른 effort로 바꿔 실행하지 않습니다. standard·strategic의 effort(작고 확정된 일반 구현·도구 실행의 standard `high` 포함)는 그대로입니다.
+- `config/registry.example.json`의 light 항목 두 개, `scripts/evaluate-router.mjs`의 fixture 선택(light `high`를 찾던 분기 제거), 독립 검증기 `verification/repo_compare.py`의 요구 조건(light가 지원해야 하는 effort와 설치 확인 대상 프로필이 `research/light/xhigh`).
+
+사용자가 넣은 registry: light에 `high`(또는 더 낮은 effort)를 선언하는 것은 막지 않고, 그때의 동작은 이전과 같습니다. light `high` 프로필은 기계적 작업의 후보로만 쓰이고 그 밖의 작업에서는 `light-work-requires-deep-effort`로 제외됩니다(`JEV_ALLOW_ECONOMY_CANDIDATES=true`로 품질 하한을 직접 끈 경우 제외). 이 필터와 light `high`용 rubric 문구는 그런 registry를 위해 남겼습니다. 이 예외는 native hook의 프로필 선택에만 있습니다. ultracode 계획 보조(`jev-plan`)의 후보에는 작업의 reasoning 깊이가 없어 기계적 작업을 가릴 수 없으므로, registry가 light `high`를 선언해도 light 후보는 `xhigh`·`max`만 냅니다(이전에는 research·documentation task에 light `high`도 후보로 냈음). `controller`는 light를 `xhigh`로만 요청하므로 light에 `xhigh`가 없는 registry에서는 일반 근거 탐색이 보류됩니다. **이미 설치된 config는 저장된 registry를 유지합니다.** 다시 설치해도 `--registry`를 주지 않으면 registry는 바뀌지 않으므로, 새 기본값을 쓰려면 갱신한 registry 파일로 다시 설치해야 합니다. 설치기는 registry를 자동으로 바꾸지 않고, 사용 중인 registry의 light가 `xhigh`보다 낮은 effort를 선언하면 결과의 `notices`에 `LIGHT_EFFORT_BELOW_XHIGH`와 해당 항목 id를 넣고 한 줄로 알립니다.
+
+기본 동작 비교(`npm run compare:default`): 두 트리를 **기준(kernel 이전) 트리의 기본 registry**로 돌리도록 바꿨고, 두 기본 registry의 차이는 `defaultRegistryDifferences`로 따로 출력합니다. 이 방식으로 hook 출력 168개·judge 호출 21건 일치, 차이 0건입니다. registry 차이는 light 항목의 4줄뿐이고 테스트가 그 4줄과 정확히 같은지 검사합니다. registry를 고정하지 않으면 168개 중 14곳이 다릅니다(`judged` 설정의 위임 `PreToolUse`와 재호출: 프로필 judge에 보내는 light 후보의 `deliberationIntents`, 그리고 registry fingerprint가 들어가는 `decisionId`. 고른 프로필은 같음). 자세한 내용은 `docs/KERNEL.ko.md`의 "기본 동작 비교"에 있습니다.
+
+검증 범위: mock judge와 로컬 fixture로 돌린 계약 검사입니다. light `xhigh`가 light `high`보다 실제 작업에서 나은지, 비용·시간이 얼마나 느는지는 **측정하지 않았습니다**.
+
 # 3.2.0 — decision kernel, skill routing, advisory supervisor, 2026-11-25
 
 기존 native hook의 모든 Jev 판단(위임 분류·프로필 선택·실패 분류·읽기 조언)을 provider-agnostic **decision kernel**(`src/kernel/`)의 지점(`delegation.classify`, `delegation.profile`, `failure.classify`, `read.advice`)으로 옮겼습니다. 기본 설정(`judges:['jev']`, `active`)에서는 hook 출력이 이전과 byte 단위로 같고 judge 호출 횟수도 같습니다. 지점별 `off|shadow|active` 모드와 `jev|openai|local` judge 체인, 낮은 확신 시 다음 judge로의 escalation, 원문 없는(해시·숫자·선택지 이름만) decision log(`stateDir/decisions-log`, 0600/0700)와 calibration 보고(`scripts/decisions.mjs`)를 추가했습니다.

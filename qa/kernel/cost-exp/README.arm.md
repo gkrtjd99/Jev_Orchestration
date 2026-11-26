@@ -1,6 +1,7 @@
 # 비용 실험: arm 준비 (초안)
 
-`PROTOCOL.md` 2~4절의 세 arm(N, R, L)을 준비하는 순서입니다. 여기의 스크립트는 네트워크를 쓰지 않고, 세션을 시작하지 않고,
+`PROTOCOL.md` 2~4절의 세 arm(N, R, L)을 준비하는 순서입니다. "실행 순서"는 실행 1(제품 3.2.0)의 기록이고, **실행 2의 순서는 맨 아래
+["실행 2"](#실행-2-run2md) 절**에 있습니다. 여기의 스크립트는 네트워크를 쓰지 않고, 세션을 시작하지 않고,
 API 키를 읽지 않으며, 실제 홈 디렉터리와 저장소의 `orchestration/`을 바꾸지 않습니다. 세션은 저장소 소유자 쪽에서 직접 엽니다.
 
 | 파일 | 하는 일 |
@@ -11,6 +12,8 @@ API 키를 읽지 않으며, 실제 홈 디렉터리와 저장소의 `orchestrat
 | `preflight.mjs` | 실행 전 점검(읽기 전용) |
 | `verify-arm-install.mjs` | 아래 순서 전체를 임시 폴더에서 실제 설치기와 실제 hook으로 돌려 보는 오프라인 확인 |
 | `session-prefix.txt`, `build-session-prompt.mjs`, `session-prompt.txt` | 세션 첫 메시지(문단 + 빈 줄 + `../taskset-2/main-prompt-dev.txt`) |
+| `judge-check.mjs` | 실행 2: 설치된 설정으로 실제 judge 요청 1건을 보내 보는 확인. 운영자가 세션 전에 실행. 네트워크와 키를 쓰는 유일한 도구(`--self-test`는 오프라인) |
+| `base-registry-run2.json` | 실행 2의 기준 registry(light는 `xhigh`·`max`만) |
 | `arm-tools.test.mjs` | 위 도구들의 테스트 |
 
 ## 실행 순서
@@ -19,7 +22,7 @@ API 키를 읽지 않으며, 실제 홈 디렉터리와 저장소의 `orchestrat
 
 ```bash
 cd qa/kernel/cost-exp
-node --test arm-tools.test.mjs            # 11 pass
+node --test arm-tools.test.mjs            # 14 pass
 node build-session-prompt.mjs --check     # session-prompt.txt matches ...
 node verify-arm-install.mjs               # exit 0. arm별 hook 응답, protocolMismatches, armLNotLight를 JSON으로 출력
 ```
@@ -163,3 +166,181 @@ R과 L이 패치 말고도 달라지므로 사본을 지우고 4-0부터 다시 
 
 대역은 프로필 선택 질문에 항상 첫 후보를 고릅니다. 실제 judge는 후보가 둘 이상일 때(L에서는 light xhigh와 light max) 다른 후보를
 고르거나 기권할 수 있습니다. 그 경우는 PROTOCOL.md 규칙 15가 다룹니다.
+
+## 실행 2 (`RUN2.md`)
+
+실행 2는 **R과 L만** 돌립니다. 제품은 3.3.0(light `xhigh`·`max`만)이고 기준 registry는 `base-registry-run2.json`입니다. 실행 1과
+다른 단계는 5번(키)과 6번(judge 확인)입니다. 위 "실행 순서"의 설명(무엇을 확인하는지, L이 light로 가지 않는 경우)은 그대로입니다.
+위 표의 숫자 가운데 프로필 파일 수만 다릅니다: R 24개, L 6개.
+
+키를 다루는 규칙: 키의 값을 화면에 내는 명령(`echo "$TYPESAFE_API_KEY"`, `cat .env`, `set -x`)을 쓰지 않습니다. 길이와 줄 수만
+봅니다. 이 폴더의 도구 가운데 설치된 키를 읽어 쓰는 것은 `judge-check.mjs`의 실제 모드뿐이고, 그것도 길이만 출력합니다.
+
+### 0. 준비 전 확인 (오프라인)
+
+```bash
+cd qa/kernel/cost-exp
+node --test *.test.mjs                       # arm-tools 14 pass, analysis 21 pass
+node verify-arm-install.mjs --run 2          # exit 0. base가 base-registry-run2.json, R 24개 / L 6개
+node judge-check.mjs --self-test             # ok: true (네트워크 없음)
+node build-session-prompt.mjs --check
+node freeze.mjs --run 2 --check --strict     # as frozen (FROZEN.run2.json)
+node ../taskset-2/freeze.mjs --check
+```
+
+`FROZEN.run2.json`이 아직 없으면 `RUN2.md`의 내용을 확정한 뒤 `node freeze.mjs --run 2`로 한 번 씁니다. 이미 있으면 다시 쓰지
+않습니다(명령이 거부). 그 뒤에 `RUN2.md`의 상태 줄, 6절, 8절을 채우면 `--check`는 알려 주기만 하고 `--check --strict`는
+`RUN2.md`를 이름으로 들어 실패합니다(예상된 차이). 그 밖의 곳을 고치면 `RUN2.md:rules`가 달라져 `--check`도 실패합니다. 빼고
+읽는 것은 머리말의 첫 `- 상태:` 줄과 `## 6. 실행 설정`, `## 8. 편차 기록` 제목 아래의 첫 블록뿐입니다. 같은 제목을 한 번 더
+쓰거나 6·8번의 다른 제목을 더하거나 상태 줄을 하나 더 넣으면 실패합니다. `PROTOCOL.md`도 파일 전체의 해시가 기록되어, 고치면
+`--check`가 실패합니다. 6절과 8절 **안**에 적은 글은 해시에 들어가지 않으므로 그곳에는 설정과 편차만 적습니다.
+
+### 1. 작업 폴더
+
+저장소와 worktree **밖**의 새 폴더입니다. 실행 1의 작업 폴더를 다시 쓰지 않습니다.
+
+```bash
+REPO=<이 worktree의 절대 경로>
+EXP=$REPO/qa/kernel/cost-exp
+BASE=$EXP/base-registry-run2.json
+WORK=<저장소 밖의 새 폴더의 절대 경로>
+mkdir -p "$WORK" "$WORK/home-r" "$WORK/home-l"
+cp -R "$REPO/qa/kernel/taskset-2/template/" "$WORK/arm-n"    # 세션은 열지 않습니다. 점검 도구가 이 폴더를 봅니다
+cp -R "$REPO/qa/kernel/taskset-2/template/" "$WORK/arm-r"
+cp -R "$REPO/qa/kernel/taskset-2/template/" "$WORK/arm-l"
+```
+
+### 2. arm R
+
+`<개인 env>`는 저장소 밖의 `chmod 600` 파일이고 두 줄입니다: `TYPESAFE_API_KEY=<아무 자리표시 값>`, `JEV_ALLOW_EGRESS=true`.
+실제 키는 여기에 넣지 않고 5번에서 설치된 `.env`에 씁니다.
+
+```bash
+node "$REPO/orchestration/scripts/install.mjs" --home "$WORK/home-r" --project "$WORK/arm-r" --runtime claude \
+  --env-file <개인 env의 절대 경로> --registry "$BASE" --yes
+node "$EXP/make-arm-config.mjs" --arm R --work "$WORK" \
+  --config "$WORK/home-r/.config/jev-hooks/config.json" --env "$WORK/home-r/.config/jev-hooks/.env" \
+  --confirm-availability sonnet --confirm-availability opus          # summary의 baseRegistry.run이 2
+node "$REPO/orchestration/scripts/install.mjs" --home "$WORK/home-r" --project "$WORK/arm-r" --runtime claude \
+  --registry "$WORK/cost-exp-arm-R/registry.json" --yes
+node "$EXP/make-arm-config.mjs" --verify --arm R --work "$WORK" --config "$WORK/home-r/.config/jev-hooks/config.json"
+node "$EXP/project-hooks.mjs" --work "$WORK" --home "$WORK/home-r" --project "$WORK/arm-r"
+```
+
+### 3. arm L (패치된 사본에서 설치)
+
+```bash
+node "$EXP/patch-arm-l.mjs" --work "$WORK"
+node "$EXP/patch-arm-l.mjs" --verify --work "$WORK"                  # ok: true
+PATCHED=$WORK/cost-exp-orchestration-L
+node "$PATCHED/scripts/install.mjs" --home "$WORK/home-l" --project "$WORK/arm-l" --runtime claude \
+  --env-file <개인 env의 절대 경로> --registry "$BASE" --yes
+node "$EXP/make-arm-config.mjs" --arm L --work "$WORK" \
+  --config "$WORK/home-l/.config/jev-hooks/config.json" --env "$WORK/home-l/.config/jev-hooks/.env" \
+  --confirm-availability sonnet --confirm-availability opus
+node "$PATCHED/scripts/install.mjs" --home "$WORK/home-l" --project "$WORK/arm-l" --runtime claude \
+  --registry "$WORK/cost-exp-arm-L/registry.json" --yes
+node "$EXP/make-arm-config.mjs" --verify --arm L --work "$WORK" --config "$WORK/home-l/.config/jev-hooks/config.json"
+node "$EXP/project-hooks.mjs" --work "$WORK" --home "$WORK/home-l" --project "$WORK/arm-l"
+```
+
+### 4. 사용자 수준 agent 파일 (운영자가 직접)
+
+```bash
+cp "$WORK/home-r/.claude/agents"/jev4_*.md ~/.claude/agents/          # 24개
+# 두 세션이 모두 끝난 뒤:
+for f in "$WORK/home-r/.claude/agents"/jev4_*.md; do rm -f ~/.claude/agents/"$(basename "$f")"; done
+```
+
+### 5. 키를 설치된 `.env`에 쓰기 (운영자가 자기 셸에서 직접)
+
+셸 변수 `TYPESAFE_API_KEY`에 실제 키가 있어야 합니다. 없으면 `read -rs TYPESAFE_API_KEY`로 넣습니다(입력이 화면에 보이지 않음).
+아래 명령은 값을 화면에 내지 않습니다. `printf`는 셸 내장 명령이라 값이 프로세스 목록에도 나타나지 않습니다.
+
+```bash
+[ -n "${TYPESAFE_API_KEY:-}" ] && echo "key length: ${#TYPESAFE_API_KEY}"     # 길이만. 자리표시 값의 길이(실행 1: 21)가 아니어야 합니다
+for H in "$WORK/home-r" "$WORK/home-l"; do
+  ENVF="$H/.config/jev-hooks/.env"
+  ( umask 077
+    { grep -v '^TYPESAFE_API_KEY=' "$ENVF"; printf 'TYPESAFE_API_KEY=%s\n' "$TYPESAFE_API_KEY"; } > "$ENVF.new" \
+      && mv "$ENVF.new" "$ENVF" && chmod 600 "$ENVF" )
+  grep -c '^TYPESAFE_API_KEY=' "$ENVF"       # 1
+  ls -l "$ENVF" | cut -c1-10                 # -rw-------
+done
+```
+
+`.env`의 나머지 줄(arm의 네 줄, `JEV_ALLOW_EGRESS=true`)은 그대로 남습니다. 이 단계는 마지막 설치 뒤에 합니다(설치기를 다시
+돌려도 `.env`는 유지되지만, 순서를 고정해 둡니다).
+
+쓴 뒤에는 셸 변수를 지우고 설치를 다시 확인합니다. 실행 2의 arm에서 `--verify`는 자기 환경에 `TYPESAFE_API_KEY`가 있으면 문제로
+봅니다.
+
+```bash
+unset TYPESAFE_API_KEY
+node "$EXP/make-arm-config.mjs" --verify --arm R --work "$WORK" --config "$WORK/home-r/.config/jev-hooks/config.json"   # ok: true, baseRun 2, mode active
+node "$EXP/make-arm-config.mjs" --verify --arm L --work "$WORK" --config "$WORK/home-l/.config/jev-hooks/config.json"
+```
+
+### 6. judge 확인 (운영자가 직접. 실제 요청 2건)
+
+```bash
+node "$EXP/judge-check.mjs" --config "$WORK/home-r/.config/jev-hooks/config.json"   # {"ok":true,"code":null,"latencyMs":...,"keyLength":...,"environmentKeyPresent":false}
+node "$EXP/judge-check.mjs" --config "$WORK/home-l/.config/jev-hooks/config.json"
+```
+
+- 둘 다 exit 0, `ok: true`, `environmentKeyPresent: false`여야 합니다. 출력 한 줄씩을 `RUN2.md` 6절에 적습니다.
+- `environmentKeyPresent: true`: 이 셸에 `TYPESAFE_API_KEY` 변수가 남아 있습니다. 요청은 설치된 `.env`의 키로 보냈지만, 그런
+  환경에서 시작된 hook은 변수의 값을 씁니다. `unset TYPESAFE_API_KEY` 뒤에 다시 돌립니다.
+- `MODE_NOT_ACTIVE`: 읽은 설정의 mode가 `active`가 아닙니다(요청을 보내지 않음). `.env`의 `JEV_MODE=active` 줄과 5번의 `--verify`
+  출력을 봅니다. `ok: true`는 mode가 `active`이고 분류 요청 한 건이 답을 받았다는 뜻이고, registry와 프로필 파일은 `--verify`가 봅니다.
+- `JEV_HTTP_401`: 키가 틀렸습니다. `keyLength`가 5번에서 본 길이와 같은지 봅니다. `MISSING_TYPESAFE_API_KEY`: `.env`에 키 줄이
+  없습니다. `EGRESS_NOT_APPROVED`: `JEV_ALLOW_EGRESS=true`가 없습니다. `ENV_REQUIRES_MODE_600`: 파일 모드. `JEV_TIMEOUT`,
+  `JEV_NETWORK_ERROR`: 한 번 더 돌려 봅니다.
+- 이 도구는 `TYPESAFE_*`와 `JEV_*` 환경 변수를 뺀 채로 설정을 읽습니다. 따라서 셸에 키 변수가 남아 있어도 결과는 설치된 `.env`의
+  키로 보낸 요청의 결과입니다. 데스크톱 앱을 띄우는 환경에는 `TYPESAFE_*`·`JEV_*` 변수가 없어야 합니다(있으면 hook이 `.env`보다
+  그 값을 먼저 씁니다). 그 환경은 이 폴더의 어느 도구도 보지 못합니다. 7번 `preflight.mjs` 출력의 `keyFromEnvironment`도 `false`인지
+  봅니다(`preflight.mjs`는 그 값을 실패로 보지 않습니다).
+
+### 7. 실행 전 점검과 세션 시작
+
+```bash
+node "$EXP/preflight.mjs" --work "$WORK" \
+  --settings <사용자 수준 settings.json의 절대 경로> --agents <사용자 수준 agents 폴더의 절대 경로>     # ok: true
+```
+
+R과 L 두 세션을 잇달아 엽니다(각각 `$WORK/arm-r`, `$WORK/arm-l`에서, 권한 모드 `auto`, 첫 메시지는 `session-prompt.txt` 전체).
+`$WORK/arm-n`에서는 세션을 열지 않습니다.
+
+### 8. 세션이 끝난 뒤
+
+분석기를 돌리기 **전에** 사건 파일의 수 세 가지만 셉니다(`RUN2.md` 5절). `<상태 폴더>`는 `make-arm-config.mjs --verify` 출력의
+`stateDir`입니다. 아래 명령은 사건의 종류별 수만 출력합니다.
+
+```bash
+count() { node -e 'const fs=require("fs"),p=require("path"),d=p.join(process.argv[1],"sessions"),n={route:0,route_deferred:0,hook_error:0};
+for(const s of fs.existsSync(d)?fs.readdirSync(d):[]){const e=p.join(d,s,"events");
+for(const f of fs.existsSync(e)?fs.readdirSync(e):[]){try{const t=JSON.parse(fs.readFileSync(p.join(e,f),"utf8")).type;if(Object.hasOwn(n,t))n[t]+=1}catch{}}}
+console.log(JSON.stringify(n))' "$1"; }
+count <arm R의 상태 폴더>      # {"route":..,"route_deferred":..,"hook_error":..}
+count <arm L의 상태 폴더>
+```
+
+- `route` + `route_deferred`가 0인 arm은 다시 돌립니다(원인을 고치고 5~7번을 다시 통과한 뒤, arm마다 한 번). 처음 실행의 자료는
+  지우지 않고 따로 둡니다.
+- 1 이상인 arm은 `hook_error`가 있어도 다시 돌리지 않고 그대로 분석합니다. 세 수는 결과 문서에 적습니다.
+
+분석은 `README.analysis.md`의 명령 그대로이고, arm N만 실행 1의 파일을 씁니다.
+
+```bash
+node "$EXP/analyze.mjs" --arm R --project "$WORK/arm-r" --transcripts <R의 transcript 폴더> --state-dir <R의 상태 폴더> \
+  --registry "$WORK/cost-exp-arm-R/registry.json" --out "$WORK/arm-r.json"
+node "$EXP/analyze.mjs" --arm L --project "$WORK/arm-l" --transcripts <L의 transcript 폴더> --state-dir <L의 상태 폴더> \
+  --registry "$WORK/cost-exp-arm-L/registry.json" --out "$WORK/arm-l.json"
+N1=$REPO/qa/kernel/results/cost-exp-20261126/arm-n.json
+node "$EXP/compare.mjs" --n "$N1" --r "$WORK/arm-r.json" --l "$WORK/arm-l.json"
+node "$EXP/compare.mjs" --n "$N1" --r "$WORK/arm-r.json" --l "$WORK/arm-l.json" --json
+```
+
+`compare.mjs`는 규칙 12의 판정(N 합계 24.7033 기준)을 출력합니다. `RUN2.md` 4절의 범위 판정(20.5861 미만이면 "쌈", 33.7601 초과면
+"비쌈")은 `compare.mjs`가 계산하지 않습니다. 출력의 arm 합계를 그 두 값과 비교해 결과 문서에 적습니다. 결과는 실행 1의 폴더가
+아니라 새 폴더(`../results/` 아래)에 둡니다.

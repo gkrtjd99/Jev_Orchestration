@@ -25,8 +25,10 @@ export function defaultRegistry() {
     const model = runtime === 'claude'
       ? {micro:'haiku',light:'claude-sonnet-5',standard:'claude-opus-5-5',strategic:'claude-fable-5-1'}[slot]
       : {light:'gpt-6-luna',standard:'gpt-6-sol',strategic:'gpt-6-astra'}[slot];
+    // The light slot is only ever requested at xhigh or max: a low-cost model at a lower effort behaves like a
+    // different, much weaker model, so the default registry declares no light profile below xhigh.
     const effortByIntent = slot === 'micro' ? {brief:null}
-      : slot === 'light' ? {brief:'high',balanced:'xhigh',deep:'xhigh',exhaustive:'max'}
+      : slot === 'light' ? {brief:'xhigh',balanced:'xhigh',deep:'xhigh',exhaustive:'max'}
       : slot === 'standard' ? {brief:'high',balanced:'high',deep:'xhigh',exhaustive:'max'}
       : {brief:'high',balanced:'high',deep:'xhigh',exhaustive:'xhigh'};
     models.push({id:`${runtime}-${slot}`,runtime,slot,model,backend:model,enabled:slot!=='micro',

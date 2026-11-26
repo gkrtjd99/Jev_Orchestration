@@ -29,6 +29,31 @@ const summarize=(c,f,ps,rows)=>summarizeEvidence(rows,ps,{context:c.optimization
 test('catalog has all four Claude tiers and no invented Codex micro model',()=>{const c=cfg();assert.equal(c.registry.models.filter(x=>x.runtime==='claude').length,4);assert.ok(!c.registry.models.some(x=>x.runtime==='codex'&&x.slot==='micro'));});
 test('Haiku profiles do not send invented effort values',()=>{const c=cfg();assert.ok(profileCatalog(c.registry,'claude').filter(p=>p.slot==='micro').every(p=>p.effort===null));});
 test('quality-first defaults are policy choices rather than cross-model performance equivalence',()=>{const r=defaultRegistry();assert.equal(r.models.find(x=>x.id==='codex-strategic').effortByIntent.balanced,'high');assert.equal(r.models.find(x=>x.id==='codex-light').effortByIntent.balanced,'xhigh');});
+// The light slot is requested at xhigh or max only (3.3.0). A low-cost model at a lower effort is not offered.
+for(const runtime of ['claude','codex'])test(runtime+' default registry yields no light profile below xhigh',()=>{
+  const r=defaultRegistry(),m=r.models.find(x=>x.runtime===runtime&&x.slot==='light');
+  assert.deepEqual(m.effortByIntent,{brief:'xhigh',balanced:'xhigh',deep:'xhigh',exhaustive:'max'});
+  assert.deepEqual(m.supportedEfforts,['xhigh','max']);
+  const light=profileCatalog(r,runtime).filter(p=>p.slot==='light');
+  assert.deepEqual(light.map(p=>[p.role,p.effort,p.intents]),['research','documentation','implement'].flatMap(role=>[[role,'xhigh',['brief','balanced','deep']],[role,'max',['exhaustive']]]));
+  assert.ok(light.every(p=>['xhigh','max'].includes(p.effort)));
+  // Every task shape, with and without the economy switch: no light candidate below xhigh is ever offered.
+  for(const allowEconomy of [false,true]){const c=cfg();c.safety.allowEconomy=allowEconomy;
+    for(const role of ['research','documentation','implement'])for(const complexity of ['small','bounded','broad'])for(const reasoning of ['mechanical','routine','deep','novel']){
+      const {candidates}=eligibleProfiles(c.registry,runtime,features({role,complexity,reasoning}),c);
+      assert.ok(candidates.every(p=>p.slot!=='light'||['xhigh','max'].includes(p.effort)),[role,complexity,reasoning].join('/'));}}
+});
+// A registry supplied by the user may still declare light at high. It stays what it was before 3.3.0: offered
+// for mechanical work only, refused (light-work-requires-deep-effort) for everything else.
+test('a user registry that still declares light/high is offered it for mechanical work only',()=>{
+  const c=cfg();for(const m of c.registry.models.filter(x=>x.slot==='light')){m.effortByIntent.brief='high';m.supportedEfforts=['high','xhigh','max'];}
+  const high=f=>eligibleProfiles(c.registry,'claude',f,c);
+  const mechanical=high(features({role:'implement',complexity:'small',reasoning:'mechanical'}));
+  assert.equal(mechanical.candidates[0].slot,'light');assert.equal(mechanical.candidates[0].effort,'high');
+  const routine=high(features({role:'implement',complexity:'small',reasoning:'routine'}));
+  assert.ok(!routine.candidates.some(p=>p.slot==='light'&&p.effort==='high'));
+  assert.ok(routine.rejected.some(x=>/^jev4_implement_light_high_/.test(x.profileId)&&x.reason==='light-work-requires-deep-effort'));
+});
 test('same backend setting for two intents creates one execution profile',()=>{const ps=profileCatalog(defaultRegistry(),'codex').filter(p=>p.role==='plan');assert.equal(ps.filter(p=>p.effort==='high').length,1);assert.deepEqual(ps.find(p=>p.effort==='high').intents,['brief','balanced']);});
 for(const [name,change]of [
  ['unsupported effort',r=>r.models[1].effortByIntent.deep='ultracode'],
@@ -81,7 +106,7 @@ test('session request cap is persisted across client instances',async t=>{const 
 test('cache is separated by account identity without persisting the key',async t=>{const f=await fixture(t),s=await server(t);f.config.endpoint=s.endpoint;f.config.allowLoopback=true;for(const key of ['account-A','account-B'])await new JevClient(f.config,key).evaluate({task:'x'},routeQuestions([]),'same');assert.equal(s.requests.length,2);});
 
 test('registry rejects absent model strings rather than matching the string undefined',()=>{const r=defaultRegistry();delete r.models[0].model;assert.throws(()=>validateRegistry(r));});
-test('mechanical fast path uses one Jev stage and a quality-floor light profile',async t=>{const f=await fixture(t),client=mockClient({role:'research',complexity:'small',reasoning:'mechanical'});const o=await handleHook(event(f.project),'claude',{config:f.config,client});assert.equal(client.count,1);assert.match(o.hookSpecificOutput.updatedInput.subagent_type,/research_light_high/);});
+test('mechanical fast path uses one Jev stage and a quality-floor light profile',async t=>{const f=await fixture(t),client=mockClient({role:'research',complexity:'small',reasoning:'mechanical'});const o=await handleHook(event(f.project),'claude',{config:f.config,client});assert.equal(client.count,1);assert.match(o.hookSpecificOutput.updatedInput.subagent_type,/research_light_xhigh/);});
 test('idempotent replay rechecks profile integrity without making another API call',async t=>{const f=await fixture(t),client=mockClient(),e=event(f.project);const first=await handleHook(e,'claude',{config:f.config,client});const id=first.hookSpecificOutput.updatedInput.subagent_type;await fs.appendFile(f.config.installedProfiles.claude[id].path,'tamper');const o=await handleHook(e,'claude',{config:f.config,client});assert.equal(o.hookSpecificOutput.updatedInput,undefined);assert.equal(client.count,2);});
 test('project symlinked agent definitions require review instead of bypassing shadow checks',async t=>{const f=await fixture(t);const p=profileCatalog(f.config.registry,'claude')[0],dir=path.join(f.project,'.claude','agents');await fs.mkdir(dir,{recursive:true});await fs.symlink(f.config.installedProfiles.claude[p.profileId].path,path.join(dir,'alias.md'));await assert.rejects(assertInstalledProfile(f.config,p,f.project),/SYMLINK/);});
 test('incremental snapshot can be read without replaying event files',async t=>{const f=await fixture(t),s=new SessionStore(f.config,f.project,'claude','projection');await s.record('user_prompt',{prompt:'goal',goalHash:'g'});s.events=()=>{throw new Error('should not replay');};assert.equal((await s.snapshot()).goal,'goal');});
