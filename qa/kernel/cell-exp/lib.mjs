@@ -55,23 +55,69 @@ export function parseJsonl(text) {
   return { rows, badLines };
 }
 
-/** What the `cli` block of cells.json may hold. Nothing else is ever turned into a command line (PROTOCOL.md section 4.1). */
+/**
+ * What the `cli` block of cells.json may hold. Nothing else is ever turned into a command line (PROTOCOL.md section 4.1).
+ * There are two shapes, and they do not mix:
+ *   with `cli.outer`     the whole CLI runs inside the outer sandbox of the runner (outer-sandbox.mjs). The sandbox of
+ *                        the CLI itself is then off, because macOS sandboxes cannot be nested: `cli.claude.bash` is
+ *                        "outer-sandbox" and `cli.codex.sandbox` is "danger-full-access", and each CLI declares the
+ *                        hosts its proxy lets through (`network`).
+ *   without `cli.outer`  each CLI runs in its own sandbox: `cli.claude.bash` is "sandbox", `cli.codex.sandbox` one of
+ *                        `sandboxes`. The values of the other shape are refused.
+ */
 export const SAFE_CLI = Object.freeze({ permissionModes: Object.freeze(['acceptEdits', 'dontAsk', 'plan', 'manual']), sandboxes: Object.freeze(['read-only', 'workspace-write']),
-  sessions: Object.freeze(['persisted', 'ephemeral']) });
+  sessions: Object.freeze(['persisted', 'ephemeral']), outerKinds: Object.freeze(['sandbox-exec']) });
 /** A `-c` override or an argument that would switch permission checks, approvals or the sandbox. */
 export const UNSAFE_ARGUMENT = /bypass|danger|full-access|full-read-access|sandbox_mode|sandbox_permissions|sandbox_workspace_write|approval_policy|approvals_reviewer|skip-permissions/i;
 
-/** Why the `cli` block would start a session without permission checks or without the sandbox, or null. */
+const HOST_NAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+/** True for a host name as the proxy of a run writes it down: lower case, letters, digits, dashes and dots. */
+export const isHostName = (host) => typeof host === 'string' && HOST_NAME.test(host);
+const isHostList = (list) => Array.isArray(list) && list.every((host) => isHostName(host) && host.includes('.'));
+/**
+ * Why a `network` block of the `cli` block cannot be used, or null. { allow, vendorSuffixes, expectedRefused }:
+ * the hosts the proxy of a run lets through (port 443 only), the domains of the vendor (a refused host below one of
+ * them is not evidence against a run), and hosts the CLI itself is known to call that stay refused on purpose.
+ */
+export function networkProblem(network) {
+  if (network === null || typeof network !== 'object' || Array.isArray(network)) return 'is missing';
+  if (!isHostList(network.allow) || network.allow.length === 0) return 'allow is a list of host names, at least one';
+  if (!isHostList(network.vendorSuffixes) || network.vendorSuffixes.length === 0) return 'vendorSuffixes is a list of domain names, at least one';
+  if (!isHostList(network.expectedRefused ?? [])) return 'expectedRefused is a list of host names';
+  const vendor = (host) => network.vendorSuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+  if (!network.allow.every(vendor)) return 'every allowed host is a host of the vendor (vendorSuffixes)';
+  if ((network.expectedRefused ?? []).some((host) => network.allow.includes(host))) return 'a host is both allowed and expected to be refused';
+  return null;
+}
+
+/** Why the `cli` block would start a session without permission checks or outside every sandbox, or null. */
 export function cliProblem(cli) {
-  const c = cli?.claude, x = cli?.codex;
+  const c = cli?.claude, x = cli?.codex, o = cli?.outer;
   if (!c || !x) return 'cli needs a claude and a codex block';
   if (!Array.isArray(c.tools) || c.tools.length === 0 || c.tools.some((tool) => typeof tool !== 'string' || !/^[A-Za-z]+$/.test(tool))) return 'cli.claude.tools is a list of tool names';
-  if (c.bash !== 'sandbox') return 'cli.claude.bash must be "sandbox": Bash is never pre-approved outside the sandbox';
+  const entryNames = (list) => Array.isArray(list) && list.every((name) => typeof name === 'string' && /^[A-Za-z0-9.][\w.-]*$/.test(name) && !/^\.+$/.test(name));
+  if (o !== undefined) {
+    if (o === null || typeof o !== 'object' || !SAFE_CLI.outerKinds.includes(o.kind)) return `cli.outer.kind must be one of ${SAFE_CLI.outerKinds.join(', ')}`;
+    if (!Array.isArray(o.tools) || !o.tools.includes('node') || o.tools.some((name) => typeof name !== 'string' || !/^[a-z][a-z0-9.+-]*$/.test(name))) return 'cli.outer.tools is a list of program names that holds node';
+    if (c.bash !== 'outer-sandbox') return 'cli.claude.bash must be "outer-sandbox" together with cli.outer: the sandbox of the CLI cannot be started inside the outer one';
+    if (x.sandbox !== 'danger-full-access') return 'cli.codex.sandbox must be "danger-full-access" together with cli.outer: the sandbox of the CLI cannot be started inside the outer one';
+    for (const [name, block] of [['claude', c], ['codex', x]]) { const bad = networkProblem(block.network); if (bad) return `cli.${name}.network: ${bad}`; }
+    // variables every process of a run is started with (git must not stop at the unreadable settings of the home folder)
+    if (o.env !== undefined && (o.env === null || typeof o.env !== 'object' || Array.isArray(o.env) || Object.entries(o.env).some(([name, value]) => !/^[A-Z][A-Z0-9_]*$/.test(name) || typeof value !== 'string' || ENV_DROP.test(name) || /PROXY|^PATH$|^HOME$|^TMP|EFFORT|MODEL|ANTHROPIC|OPENAI|CLAUDE|CODEX/.test(name)))) return 'cli.outer.env is a map of variable names to texts (never the proxy, PATH, HOME, a temp folder or a variable of a CLI)';
+    // The home of the Claude CLI is an allow-list by name: `denyReadKeeps` is what a run may read of it, `homeWrites`
+    // what it may write (what a headless session must write, never what a later session loads as instructions).
+    if (!entryNames(c.homeWrites) || c.homeWrites.some((name) => !(c.denyReadKeeps ?? []).includes(name) || /^(?:settings|skills|plugins|commands|agents|hooks|CLAUDE\.md|projects)/.test(name))) return 'cli.claude.homeWrites is a list of entry names of the Claude home that are also in denyReadKeeps (never the settings, skills, plugins, commands, agents, hooks or CLAUDE.md)';
+    // The home of the Codex CLI holds, when a run starts, nothing but these entries (the login and what holds no
+    // session); everything else a run leaves there is moved into its records when it ends.
+    if (!entryNames(x.homeKeeps) || !x.homeKeeps.includes('auth.json') || x.homeKeeps.some((name) => /^(?:sessions|archived_sessions|history|log|tmp|shell_snapshots)/.test(name) || /sqlite/.test(name))) return 'cli.codex.homeKeeps is a list of entry names of the Codex home that holds auth.json (never the sessions, the history, a log or a database)';
+  } else {
+    if (c.bash !== 'sandbox') return 'cli.claude.bash must be "sandbox": Bash is never pre-approved outside a sandbox (or "outer-sandbox" together with cli.outer)';
+    if (!SAFE_CLI.sandboxes.includes(x.sandbox)) return `cli.codex.sandbox must be one of ${SAFE_CLI.sandboxes.join(', ')} (or "danger-full-access" together with cli.outer)`;
+  }
   if (c.restricted !== true) return 'cli.claude.restricted must be true';
   if (!SAFE_CLI.permissionModes.includes(c.permissionMode)) return `cli.claude.permissionMode must be one of ${SAFE_CLI.permissionModes.join(', ')}`;
   if (typeof c.settingSources !== 'string' || UNSAFE_ARGUMENT.test(c.settingSources)) return 'cli.claude.settingSources is a list of setting sources';
-  if (c.denyReadKeeps !== undefined && (!Array.isArray(c.denyReadKeeps) || c.denyReadKeeps.some((name) => typeof name !== 'string' || !/^[A-Za-z0-9][\w.-]*$/.test(name) || name === 'projects'))) return 'cli.claude.denyReadKeeps is a list of entry names of the Claude home (never "projects")';
-  if (!SAFE_CLI.sandboxes.includes(x.sandbox)) return `cli.codex.sandbox must be one of ${SAFE_CLI.sandboxes.join(', ')}`;
+  if (c.denyReadKeeps !== undefined && (!Array.isArray(c.denyReadKeeps) || c.denyReadKeeps.some((name) => typeof name !== 'string' || !/^[A-Za-z0-9.][\w.-]*$/.test(name) || /^\.+$/.test(name) || name === 'projects'))) return 'cli.claude.denyReadKeeps is a list of entry names of the Claude home (never "projects")';
   if (x.approvalPolicy !== 'never') return 'cli.codex.approvalPolicy must be "never"';
   if (!SAFE_CLI.sessions.includes(x.session)) return `cli.codex.session must be one of ${SAFE_CLI.sessions.join(', ')}`;
   if (!Array.isArray(x.extraConfig ?? []) || (x.extraConfig ?? []).some((entry) => typeof entry !== 'string' || UNSAFE_ARGUMENT.test(entry))) return 'cli.codex.extraConfig must not hold an override of the sandbox, the approvals or the permissions';

@@ -78,7 +78,9 @@ const slim = (line, review) => {
     problems: line.verification?.problems ?? [], warnings: line.verification?.warnings ?? [], audit: line.audit?.verdict ?? null, auditCategories: Object.keys({ ...line.audit?.contaminated, ...line.audit?.unclassified }),
     // what the audit verdict rests on: the reading of the tool calls alone, or (Claude) that reading with the read
     // restriction the OS enforced, which narrows what a reviewer has to rule out and never clears a finding
+    // ... or (both CLIs) the outer sandbox around the whole CLI: findings the reading cannot follow are covered and counted
     auditBasis: line.audit?.basis ?? 'pattern', auditNarrowed: line.audit?.narrowedByEnforcement ?? {}, deniedAttempts: line.audit?.deniedAttempts ?? null,
+    auditCovered: line.audit?.coveredByOuterSandbox ?? {}, deniedByOuterSandbox: line.audit?.deniedByOuterSandbox ?? {},
     model: line.model, effort: line.effort, cli: line.cli, size: line.size ?? null, taskSet: line.taskSet ?? null, timeoutMinutes: line.timeoutMinutes ?? null, attempt: line.attempt ?? 1, rerunOfUncounted: line.rerunOfUncounted === true,
     cliVersion: line.cliVersion ?? null, harnessVersion: line.harnessVersion ?? null, priceVersion: line.priceVersion ?? null,
     date: typeof line.startedAt === 'string' ? line.startedAt.slice(0, 10) : null, runId: line.runId ?? null,
@@ -418,7 +420,8 @@ const smokeStatus = (s) => (s.infraReason ? `${s.status} (${s.infraReason})` : s
 
 const narrowedText = (narrowed) => Object.entries(narrowed ?? {}).map(([kind, n]) => `${kind} ${n}`).join(', ') || '-';
 /** What the audit of a run rests on beyond the reading alone, and how many reads of a guarded root were refused. Narrowed findings stay findings. */
-const auditBasisText = (s) => (s.auditBasis === 'enforced-read-restriction' ? `; enforced read restriction (guarded roots ruled out for: ${narrowedText(s.auditNarrowed)})` : '') + (s.deniedAttempts ? `; denied attempts ${s.deniedAttempts}` : '');
+const auditBasisText = (s) => (s.auditBasis === 'enforced-read-restriction' ? `; enforced read restriction (guarded roots ruled out for: ${narrowedText(s.auditNarrowed)})` : '')
+  + (s.auditBasis === 'outer-sandbox' ? `; outer sandbox (covered: ${narrowedText(s.auditCovered)}; refused by the OS: ${narrowedText(s.deniedByOuterSandbox)})` : '') + (s.deniedAttempts ? `; denied attempts ${s.deniedAttempts}` : '');
 /** The decision of a person about a run, and whether it was made without the outcome in view. */
 const reviewText = (s) => (s.reviewed ? `${s.reviewed} (${s.reviewBlind === true ? 'blind' : 'NOT blind'})` : '-');
 const staleFingerprint = (section) => (section.fingerprintIsRecorded === false ? ' - NOT the fingerprint version.json records for this version: these lines were made before what is measured changed; they stand as recorded and never share a ledger with runs made now' : '');

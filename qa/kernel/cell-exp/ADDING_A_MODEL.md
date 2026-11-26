@@ -45,7 +45,15 @@
 
    `version`을 올리고 `checked`를 가격 페이지를 본 날짜로 고칩니다. 기존 모델의 숫자는 고치지 않습니다.
 
-3. **테스트.** `node --test qa/kernel/cell-exp/*.test.mjs`
+   **새 모델이 이미 있는 두 CLI 가운데 하나로 돌면 네트워크 선언은 건드리지 않습니다.** 실행은 바깥 샌드박스 안에서 돌고, 프록시는
+   `cells.json`의 `cli.<claude|codex>.network.allow`에 있는 호스트만 통과시킵니다(`PROTOCOL.md` 4.2절 (5)). 새 모델이 같은 CLI에서 **다른
+   호스트**를 부른다면(0단계의 `network.json`에서 `refused.vendor`에 이름이 나오고 실행이 `infrastructure-failure`(`network`)로 끝남)
+   그 이름을 `allow`에 더해야 하는데, 그것은 `cli`를 고치는 일이라 **지문이 바뀝니다**: 앞선 숫자와 같은 표에 놓을 수 없고 새 벤치마크
+   버전이 됩니다. 다른 벤더의 CLI를 새로 붙이는 것도 같습니다(그 CLI의 `network` 선언, 홈에서 읽고 쓸 수 있는 항목, 명령줄 만들기가 모두
+   필요하고, 이 문서의 순서로는 할 수 없습니다).
+
+3. **테스트.** `node --test qa/kernel/cell-exp/*.test.mjs`, 그리고 보통 터미널에서 `node qa/kernel/cell-exp/sandbox-selftest.mjs`
+   (바깥 샌드박스의 규칙을 실제로 시험. 모델을 부르지 않음. `FAIL`이 있으면 멈춥니다).
    지문이 바뀌었다는 실패가 나오면 `models` 밖의 것을 건드린 것입니다. 되돌립니다. 테스트는 모델 수, 가격표의 날짜와 버전을 정해
    두지 않으므로 이 순서대로 모델과 가격을 더한 것만으로는 실패하지 않습니다. 처음 계획의 칸과 실행 수(1단계 80회, 2단계 60회)가
    그대로인지는 확인합니다.
@@ -62,7 +70,8 @@
    ```
 
    README의 "0단계에서 확인할 것"을 새 모델에 대해 봅니다. 특히 모델이 출력에서 확인되고 effort의 근거가 앞선 모델과 같은가(Claude는 `requested-not-observable`, Codex는 `observed`), 사용량과 비용을 읽을 수 있는가,
-   유출 감사가 `clean`인가. 0단계 실행은 결과 표에 들어가지 않습니다.
+   유출 감사가 `clean`이고 근거가 앞선 실행과 같이 `outer-sandbox`인가(`pattern`이면 `audit.json`의 `outer.missing`을 읽습니다).
+   `network.json`의 `refused`가 앞선 모델의 실행과 같은가. 0단계 실행은 결과 표에 들어가지 않습니다.
 
 6. **본 실행.** `node qa/kernel/cell-exp/run-stage.mjs --stage 4 --work "$WORK" --copies "$COPIES" --results "$RESULTS"`
    칸마다 dev 과제 10개, 한 번씩입니다. 한도에 걸리면 풀린 뒤 같은 명령을 다시 실행합니다.
@@ -81,7 +90,9 @@
 - prompt 틀(`prompt.txt`)
 - 채점기와 프로젝트 템플릿(과제 세트 2의 고정 기록이 지키는 것)
 - 자동 압축 기준(250,000 토큰)과 시간 제한(45분)
-- 실행의 격리 조건(`cells.json`의 `cli`): 도구 목록, 샌드박스, 권한 방식, 설정 원천, 읽기 금지 목록, 세션 기록 방식. Codex 모델은
+- 실행의 격리 조건(`cells.json`의 `cli`): 도구 목록, 바깥 샌드박스(`cli.outer`)와 그 안에서 읽을 수 있는 도구, **프록시가 통과시키는
+  호스트 목록(`cli.<이름>.network`)**, 실행에 주는 환경 변수(`cli.outer.env`), CLI 홈에서 읽고 쓸 수 있는 항목(`cli.claude.denyReadKeeps`,
+  `cli.claude.homeWrites`, `cli.codex.homeKeeps`), 권한 방식, 설정 원천, 읽기 금지 목록, 세션 기록 방식, Codex의 `-c` 덮어쓰기(웹 검색 끔). Codex 모델은
   앞선 실행과 같이 사용자 수준 설정이 없는 Codex 홈(`CODEX_HOME`)에서 실행합니다(README 운영자 순서 3)
 - 과제 세트 2의 과제별 기록(`candidates/`)과 보고서 도구(`report.mjs`)
 - 읽는 규칙의 기준값(비용 비 1.2 등)

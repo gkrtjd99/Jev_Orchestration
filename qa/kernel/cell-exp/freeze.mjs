@@ -16,7 +16,8 @@
 //                       or hypothesis is reported ("added since the freeze") and does not fail the check, so a model
 //                       can be added later under the same frozen conditions (ADDING_A_MODEL.md)
 //   prices              prices.json in the same way: one hash per model (numbers and basis), `rest` for the rules
-//   tools               every *.mjs of this folder except tests and this file (the runner, the audit, the readers, the report)
+//   tools               every *.mjs of this folder except tests, their stand-ins (test-doubles.mjs) and this file (the runner, the
+//                       outer sandbox and its self-test, the audit, the readers, the report)
 //   dependencies        files outside this folder that the tools import
 //   taskset2            ../taskset-2/FROZEN.json (its first 12 hex digits are the task-set freeze id), the dev task
 //                       file, the checker entry point, and the tree hashes of the template, of the checkers and of
@@ -76,7 +77,7 @@ export function protocolRules(text) {
 }
 
 export function snapshot(dir = here, taskset = TASKSET) {
-  const tools = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.mjs') && entry.name !== 'freeze.mjs' && !/\.test\.mjs$/.test(entry.name)).map((entry) => entry.name).sort();
+  const tools = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.mjs') && entry.name !== 'freeze.mjs' && entry.name !== 'test-doubles.mjs' && !/\.test\.mjs$/.test(entry.name)).map((entry) => entry.name).sort();
   const protocol = join(dir, 'PROTOCOL.md');
   return {
     schema: 1,

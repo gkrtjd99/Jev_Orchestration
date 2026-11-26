@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Runs one stage of the cell experiment from cells.json (PROTOCOL.md sections 2 and 5).
 //   node run-stage.mjs --stage <n> --work <dir outside any git repository> --copies <another such dir> --results <dir>
-//        [--parallel-claude 2] [--parallel-codex 2] [--only-cell a,b] [--only-model a,b]
+//        [--parallel-claude 1] [--parallel-codex 1] [--only-cell a,b] [--only-model a,b]
 //        [--timeout-minutes <n>, stage 0 only: the time limit of a counted run is part of the benchmark]
-//        [--claude-bin <file>] [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir>] [--redo-interrupted] [--dry-run]
+//        [--claude-bin <file>] [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir>] [--redo-interrupted] [--clear-codex-home] [--dry-run]
 //   stage 0     the first listed effort of every model on the smoke task only; records go to <work>/records/smoke
 //               and ledger lines are marked smoke: never counted
 //   stage 3     replicate 2 of the cells report.mjs selects by the pre-registered rule (reads the ledger)
@@ -32,6 +32,7 @@ import { COUNTED, LEDGER_FILE, attemptDir, cellInfo, enclosingGitRepo, here, loa
 import { check as freezeCheck } from './freeze.mjs';
 import { collect, stage3Plan } from './report.mjs';
 import { runCell } from './run-cell.mjs';
+import { sandboxUsable } from './outer-sandbox.mjs';
 
 /**
  * The runs of a stage, in order: [{ cell, model, cli, task, label, rep, smoke }]. `label` is what stands for the
@@ -129,7 +130,7 @@ export async function dryRun({ plan, cells, work, options = {}, readState = (ite
     const head = `[${item.cli}] ${item.cell} ${item.label ?? item.task} rep${item.rep}`;
     if (next.action !== 'run') { lines.push(`${head}: ${next.action} (${next.why})`); continue; }
     const launch = await runCell({ ...options, cells, cell: item.cell, task: item.task, work, rep: item.rep, attempt: next.attempt, smoke: item.smoke, dryRun: true });
-    lines.push(`${head} attempt${next.attempt}: ${[launch.bin ?? `<${item.cli} not found on PATH>`, ...launch.argv].map(quote).join(' ')}`);
+    lines.push(`${head} attempt${next.attempt}: ${[...(launch.wrapper ? [launch.wrapper, '-f', '<profile of the run>'] : []), launch.bin ?? `<${item.cli} not found on PATH>`, ...launch.argv].map(quote).join(' ')}`);
     for (const why of launch.notRunnable ?? []) lines.push(`  NOT RUNNABLE as things are: ${why}`);
   }
   return lines;
@@ -141,8 +142,11 @@ function runOneProcess(work, options) {
     if (item.smoke) argv.push('--smoke');
     for (const [flag, value] of [['--copies', options.copies], ['--timeout-minutes', options.timeoutMinutes], ['--claude-bin', options.claudeBin], ['--codex-bin', options.codexBin], ['--private-tasks', options.privateTasks]]) if (value !== undefined) argv.push(flag, String(value));
     if (options.codexEphemeral) argv.push('--codex-ephemeral');
+    if (options.clearCodexHome) argv.push('--clear-codex-home');
+    // The arguments go in on standard input: a command line that names the cell and the task could be read by the run itself.
     // The runner's own stderr is passed on and its end is kept: when it refuses to start a run, that is the only place the reason is.
-    const child = spawn(process.execPath, argv, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(process.execPath, [argv[0], '--args-stdin'], { stdio: ['pipe', 'ignore', 'pipe'] });
+    child.stdin.on('error', () => {}); child.stdin.end(JSON.stringify(argv.slice(1)));
     let tail = '';
     child.stderr.on('data', (chunk) => { process.stderr.write(chunk); tail = (tail + chunk).slice(-2000); });
     const why = () => tail.trim().split('\n').at(-1)?.slice(0, 500) || 'the runner wrote no result and no message';
@@ -155,9 +159,9 @@ function runOneProcess(work, options) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
-    const a = parseArgs(process.argv.slice(2), ['dry-run', 'codex-ephemeral', 'redo-interrupted']);
+    const a = parseArgs(process.argv.slice(2), ['dry-run', 'codex-ephemeral', 'redo-interrupted', 'clear-codex-home']);
     const stage = Number(a.stage);
-    const usage = 'usage: run-stage.mjs --stage <n> --work <dir> --copies <dir> --results <dir> [--parallel-claude 2] [--parallel-codex 2] [--timeout-minutes <n>, stage 0 only] [--only-cell a,b] [--only-model a,b] [--claude-bin <file>] [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir>] [--redo-interrupted] [--dry-run]';
+    const usage = 'usage: run-stage.mjs --stage <n> --work <dir> --copies <dir> --results <dir> [--parallel-claude 1] [--parallel-codex 1] [--timeout-minutes <n>, stage 0 only] [--only-cell a,b] [--only-model a,b] [--claude-bin <file>] [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir>] [--redo-interrupted] [--clear-codex-home] [--dry-run]';
     if (a.stage === undefined || !Number.isInteger(stage) || stage < 0 || !a.work) throw new Error(usage);
     if (!a['dry-run'] && !a.results) throw new Error(`--results is required: the folder whose ${LEDGER_FILE} gets one line per attempt\n${usage}`);
     if (!a['dry-run'] && !a.copies) throw new Error(`--copies is required: a folder of its own for the project copies, outside every git repository, neither inside nor above --work\n${usage}`);
@@ -181,7 +185,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     if (plan.length === 0 && stage !== 3) throw new Error(`no cell of cells.json is in stage ${stage}`);
     const parallel = { claude: Number(a['parallel-claude'] ?? cells.run.parallel.claude), codex: Number(a['parallel-codex'] ?? cells.run.parallel.codex) };
     if (!Number.isInteger(parallel.claude) || !Number.isInteger(parallel.codex) || parallel.claude < 1 || parallel.codex < 1) throw new Error('--parallel-claude and --parallel-codex are whole numbers from 1');
-    const options = { copies: a.copies ? resolve(a.copies) : undefined, timeoutMinutes: a['timeout-minutes'], claudeBin: a['claude-bin'], codexBin: a['codex-bin'], codexEphemeral: a['codex-ephemeral'] === true, privateTasks: a['private-tasks'], results: a.results ? resolve(a.results) : undefined };
+    // Inside the outer sandbox a Codex run can read the sessions folder of its home, where a run in progress keeps its record.
+    if (cells.cli.outer !== undefined && parallel.codex !== 1) throw new Error('with the outer sandbox Codex runs go one at a time (--parallel-codex 1): a run in progress keeps its session record in the Codex home, where a second run could read it');
+    // The command lines of the user's processes can be listed inside the sandbox (no profile rule hides them), and the Claude
+    // runs share the readable part of one home: two Claude runs at once could see each other's commands as they are typed.
+    if (cells.cli.outer !== undefined && parallel.claude !== 1) throw new Error('with the outer sandbox Claude runs go one at a time (--parallel-claude 1): the command lines of a run in progress can be listed by another run of the same user');
+    const options = { copies: a.copies ? resolve(a.copies) : undefined, timeoutMinutes: a['timeout-minutes'], claudeBin: a['claude-bin'], codexBin: a['codex-bin'], codexEphemeral: a['codex-ephemeral'] === true, clearCodexHome: a['clear-codex-home'] === true, privateTasks: a['private-tasks'], results: a.results ? resolve(a.results) : undefined };
     const frozen = stage === 0 ? null : freezeCheck();
     if (a['dry-run']) {
       console.log(`stage ${stage}: ${plan.length} planned run(s), at most ${parallel.claude} claude and ${parallel.codex} codex at once, timeout ${options.timeoutMinutes ?? cells.run.timeoutMinutes} min, compaction at ${cells.run.autoCompactTokens} tokens, benchmark ${taskset.benchmarkVersion}`);
@@ -191,6 +200,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
       process.exit(0);
     }
     if (frozen && !frozen.ok) throw new Error(`stage ${stage} needs the freeze record: ${frozen.messages.join('; ')}`);
+    if (cells.cli.outer !== undefined) { const can = sandboxUsable(); if (!can.usable) throw new Error(`the outer sandbox cannot be started: ${can.why}`); }
     mkdirSync(work, { recursive: true });
     const logFile = join(work, 'stage-log.jsonl');
     const log = (entry) => appendFileSync(logFile, JSON.stringify({ at: new Date().toISOString(), stage, ...entry }) + '\n');

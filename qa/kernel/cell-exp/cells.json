@@ -12,27 +12,32 @@
   "run": {
     "timeoutMinutes": 45,
     "autoCompactTokens": 250000,
-    "parallel": { "claude": 2, "codex": 2 },
+    "parallel": { "claude": 1, "codex": 1 },
     "maxInfraRetries": 1,
     "stopModelAfterConsecutiveInfraFailures": 2,
     "stage3MaxRuns": 40
   },
   "cli": {
+    "outer": { "kind": "sandbox-exec", "tools": ["node", "npm", "npx", "git", "python3"], "env": { "GIT_CONFIG_GLOBAL": "/dev/null" } },
     "claude": {
       "tools": ["Bash", "Read", "Edit", "Write", "Glob", "Grep"],
-      "bash": "sandbox",
+      "bash": "outer-sandbox",
       "permissionMode": "acceptEdits",
       "settingSources": "local",
       "restricted": true,
       "denyRead": true,
-      "denyReadKeeps": ["shell-snapshots", "session-env"],
-      "builtinPlugins": ["cc-plugin-sec-default", "cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy", "cc-plugin-plugin-authoring", "cc-plugin-easel"]
+      "denyReadKeeps": ["shell-snapshots", "session-env", "settings.json", "policy-limits.json", "policy-limits.json.signature.json", "policy-limits.json.stamp.json", "remote-settings.json", "remote-settings.json.signature.json", "remote-settings.json.synced-at", "plugins", "cache", ".claude.json"],
+      "homeWrites": ["shell-snapshots", "session-env"],
+      "builtinPlugins": ["cc-plugin-sec-default", "cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy", "cc-plugin-plugin-authoring", "cc-plugin-easel"],
+      "network": { "allow": ["api.anthropic.com", "platform.claude.com"], "vendorSuffixes": ["anthropic.com", "claude.ai", "claude.com"], "expectedRefused": ["http-intake.logs.us5.datadoghq.com"] }
     },
     "codex": {
-      "sandbox": "workspace-write",
+      "sandbox": "danger-full-access",
       "approvalPolicy": "never",
       "session": "persisted",
-      "extraConfig": []
+      "extraConfig": ["history.persistence=\"none\"", "web_search=\"disabled\""],
+      "homeKeeps": ["auth.json", "auth.json.lock", "auth.lock", "installation_id", "models_cache.json", "version.json", "cache", "plugins", "skills"],
+      "network": { "allow": ["chatgpt.com", "auth.openai.com", "api.openai.com"], "vendorSuffixes": ["openai.com", "chatgpt.com", "oaistatic.com", "openai.org"], "expectedRefused": [] }
     }
   },
   "models": {

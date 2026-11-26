@@ -16,8 +16,13 @@ import { BENCHMARK_VERSION, COST_RULES, ENV_DROP, READING_RULES, HARNESS_VERSION
 import { RULES, aggregate, buildReport, collect, costBand, costSide, evaluateHypotheses, formatMarkdown, formatReport, freezeState, lineProblem, passRelation, stage3Plan } from './report.mjs';
 import { FORBIDDEN_FLAGS, OUTPUT_GAP_TOLERANCE, assessRun, buildLaunch, classifyFailure, codexHomeCustomisation, decideStatus, ledgerLine, runCell, verifyRun } from './run-cell.mjs';
 import { attemptsOf, dryRun, nextAction, planStage, runPlan } from './run-stage.mjs';
+import { buildProfile } from './outer-sandbox.mjs';
+import { PROFILE, ownSandboxCells, standInSandbox } from './test-doubles.mjs';
+import { sha256 } from './lib.mjs';
 
 const cells = loadCells();
+// the shape without the outer sandbox (each CLI in its own): still accepted, and what the older tests were written for
+const own = ownSandboxCells(cells);
 const prices = readJson(join(here, 'prices.json'));
 // A neutral name: the path of a project copy must not say what it is for.
 const temp = () => realpathSync(mkdtempSync(join(tmpdir(), 'ws-')));
@@ -75,7 +80,7 @@ test('a model is declared in cells.json only: adding one needs no code change an
   assert.equal(planStage(more, 0).at(-1).cell, 'nova-high', 'the smoke run of a model is its first listed effort');
   assert.equal(planStage(more, 1).length, 80, 'the earlier stages are what they were');
   assert.equal(benchmarkFingerprint(more), benchmarkFingerprint(cells), 'a new model does not change what is measured');
-  const launch = buildLaunch({ cells: more, cell: cellInfo(more, 'nova-low'), prompt: 'p', projectDir: '/w/x' });
+  const launch = buildLaunch({ cells: more, cell: cellInfo(more, 'nova-low'), prompt: 'p', projectDir: '/w/x', outer: { profileFile: PROFILE } });
   assert.ok(launch.argv.includes('vendor-nova-1') && launch.argv.includes('model_reasoning_effort="low"'));
   for (const bad of [{ ...raw.models.nova, price: 'missing' }, { ...raw.models.nova, cli: 'other' }, { ...raw.models.nova, efforts: [{ effort: 'high', stage: 3 }] }, { ...raw.models.nova, vendor: undefined }]) {
     writeFileSync(join(dir, 'cells.json'), JSON.stringify({ ...raw, models: { ...raw.models, nova: bad } }));
@@ -158,7 +163,7 @@ test('prices.json: every number of every model has a recorded basis, none claims
 // ---- Claude stream -----------------------------------------------------------------------------------------------
 
 const claudeRows = (model = 'claude-sonnet-5-5', effort = 'xhigh') => [
-  { type: 'system', subtype: 'init', model, effort, permissionMode: 'acceptEdits', sandbox_enabled: true, tools: ['Bash', 'Read'], mcp_servers: [], plugins: [], claude_code_version: '9.9.9', session_id: 'S-SECRET' },
+  { type: 'system', subtype: 'init', model, effort, permissionMode: 'acceptEdits', sandbox_enabled: false, tools: ['Bash', 'Read'], mcp_servers: [], plugins: [], claude_code_version: '9.9.9', session_id: 'S-SECRET' },
   { type: 'assistant', message: { id: 'm1', model, usage: { input_tokens: 10, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, content: [{ type: 'tool_use' }] } },
   { type: 'assistant', message: { id: 'm1', model, usage: { input_tokens: 10, output_tokens: 40, cache_read_input_tokens: 1000, cache_creation: { ephemeral_5m_input_tokens: 200, ephemeral_1h_input_tokens: 30 } }, content: [{ type: 'tool_use' }] } },
   { type: 'user', message: { content: [] } },
@@ -409,39 +414,69 @@ test('codex --inspect: event types, item types and usage field names of a stream
 const DENY = [{ category: 'repository', path: '/secret/repo' }, { category: 'run records', path: '/secret/work/records' }];
 
 test('command lines: model, effort and compaction pinned; reads limited where the CLI can; no flag that switches permission checks or the sandbox off', () => {
-  for (const c of cells.cells) {
-    const cell = cellInfo(cells, c.id);
-    const { argv, recorded } = buildLaunch({ cells, cell, prompt: 'PROMPT TEXT', projectDir: '/work/project', deny: DENY });
+  for (const shape of [own, cells]) for (const c of shape.cells) {
+    const cell = cellInfo(shape, c.id), wrapped = shape === cells;
+    const built = buildLaunch({ cells: shape, cell, prompt: 'PROMPT TEXT', projectDir: '/work/project', deny: DENY, outer: wrapped ? { profileFile: PROFILE } : null });
+    const { argv, recorded } = built;
+    assert.equal(built.wrapped, wrapped);
+    if (wrapped) {
+      // what is executed: the outer sandbox with the profile of the run, then the binary of the CLI, then its arguments
+      assert.deepEqual(built.command('/usr/bin/sandbox-exec', '/bin/of/the/cli'), { file: '/usr/bin/sandbox-exec', argv: ['-f', PROFILE, '/bin/of/the/cli', ...argv] });
+      assert.throws(() => built.command(null, '/bin/of/the/cli'), /without the outer sandbox/);
+      assert.throws(() => built.command('/usr/bin/sandbox-exec', ''), /without the outer sandbox/);
+    } else assert.equal(built.command, undefined);
     for (const flag of FORBIDDEN_FLAGS) assert.equal(argv.includes(flag), false);
     assert.equal(argv.some((arg) => /dangerous|bypass/i.test(arg)), false);
     assert.equal(recorded.some((arg) => arg.includes('PROMPT TEXT') || arg.includes('/work/project') || arg.includes('/secret')), false, 'no prompt and no local path in the recorded form');
-    assert.ok(recorded.some((arg) => /^<prompt sha256:[0-9a-f]{64}>$/.test(arg)));
+    // a wrapped launch gets the prompt on standard input: the command lines of the user's processes can be read inside a run
+    assert.equal(recorded.some((arg) => /^<prompt sha256:[0-9a-f]{64}>$/.test(arg)), !wrapped);
+    assert.equal(argv.includes('PROMPT TEXT'), !wrapped, 'the prompt is an argument only where the CLI runs in its own sandbox');
+    assert.equal(built.stdin, wrapped ? 'PROMPT TEXT' : null);
     if (cell.cli === 'claude') {
       const value = (flag) => argv[argv.indexOf(flag) + 1];
       assert.deepEqual([argv[0], argv[1], value('--model'), value('--effort'), value('--autocompact'), value('--output-format'), value('--permission-mode'), value('--permission-prompts')],
-        ['-p', 'PROMPT TEXT', cell.modelId, cell.effort, '250000', 'stream-json', 'acceptEdits', 'none']);
+        ['-p', wrapped ? '--output-format' : 'PROMPT TEXT', cell.modelId, cell.effort, '250000', 'stream-json', 'acceptEdits', 'none']);
       for (const flag of ['--restricted', '--safe-mode', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--verbose']) assert.ok(argv.includes(flag), flag);
       assert.equal(argv.includes('--bare'), false);
       assert.equal(argv.includes('--add-dir'), false, 'no directory besides the project copy is opened');
-      assert.equal(value('--allowedTools').includes('Bash'), false, 'Bash runs through the sandbox, not through a blanket allow rule');
       const settings = JSON.parse(value('--settings'));
-      assert.deepEqual([settings.sandbox.enabled, settings.sandbox.allowUnsandboxedCommands], [true, false]);
-      assert.deepEqual(settings.sandbox.filesystem.denyRead, ['/secret/repo', '/secret/work/records']);
+      assert.equal(argv.includes('bypassPermissions'), false);
+      if (wrapped) {
+        // inside the outer sandbox the CLI's own is off and Bash is pre-approved by name; the Read rules stay
+        assert.equal(value('--allowedTools'), 'Bash,Read,Edit,Write,Glob,Grep');
+        assert.deepEqual(settings.sandbox, { enabled: false });
+      } else {
+        assert.equal(value('--allowedTools').includes('Bash'), false, 'Bash runs through the sandbox, not through a blanket allow rule');
+        assert.deepEqual([settings.sandbox.enabled, settings.sandbox.allowUnsandboxedCommands], [true, false]);
+        assert.deepEqual(settings.sandbox.filesystem.denyRead, ['/secret/repo', '/secret/work/records']);
+      }
       assert.deepEqual(settings.permissions.deny, ['Read(//secret/repo/**)', 'Read(//secret/work/records/**)']);
       assert.match(recorded[recorded.indexOf('--settings') + 1], /<repository>.*<run records>/);
     } else {
       assert.deepEqual(argv.slice(0, 4), ['exec', '--json', '-m', cell.modelId]);
-      for (const part of [`model_reasoning_effort="${cell.effort}"`, 'model_auto_compact_token_limit=250000', 'workspace-write', '--ignore-user-config', '--skip-git-repo-check']) assert.ok(argv.includes(part));
+      for (const part of [`model_reasoning_effort="${cell.effort}"`, 'model_auto_compact_token_limit=250000', 'approval_policy="never"', '--ignore-user-config', '--skip-git-repo-check']) assert.ok(argv.includes(part));
+      assert.equal(argv[argv.indexOf('-s') + 1], wrapped ? 'danger-full-access' : 'workspace-write');
       assert.equal(argv[argv.indexOf('-C') + 1], '/work/project');
-      assert.equal(argv.at(-1), 'PROMPT TEXT');
+      assert.equal(argv.at(-1), wrapped ? '-' : 'PROMPT TEXT', 'inside the outer sandbox the prompt is read from standard input');
+      if (wrapped) assert.ok(argv.includes('web_search="disabled"'), 'the search tool of the vendor runs on its servers, past the proxy: off');
       assert.equal(argv.includes('--ephemeral') || argv.includes('--add-dir'), false);
-      assert.equal(argv.includes('danger-full-access'), false);
+      assert.equal(argv.filter((arg) => /danger|full-access/.test(arg)).length, wrapped ? 1 : 0, 'the one value that leaves the sandboxing to the outer sandbox, and only in a wrapped launch');
     }
   }
-  assert.ok(buildLaunch({ cells, cell: cellInfo(cells, 'sol-high'), prompt: 'p', projectDir: '/w', codexEphemeral: true }).argv.includes('--ephemeral'));
-  assert.ok(buildLaunch({ cells, cell: cellInfo(cells, 'sol-high'), prompt: '--dangerously-bypass-approvals-and-sandbox', projectDir: '/w' }).argv.length > 0, 'a prompt is not a flag');
+  // The CLI's own sandbox is off ONLY in a launch the outer sandbox wraps: without a profile nothing is built ...
+  for (const id of ['sol-high', 'opus-high']) {
+    assert.throws(() => buildLaunch({ cells, cell: cellInfo(cells, id), prompt: 'p', projectDir: '/w' }), /allowed only for a launch wrapped by the outer sandbox/);
+    assert.throws(() => buildLaunch({ cells, cell: cellInfo(cells, id), prompt: 'p', projectDir: '/w', outer: {} }), /allowed only for a launch wrapped by the outer sandbox/);
+    // ... and a CLI that keeps its own sandbox is not put inside another one
+    assert.throws(() => buildLaunch({ cells: own, cell: cellInfo(own, id), prompt: 'p', projectDir: '/w', outer: { profileFile: PROFILE } }), /cells\.json declares none/);
+  }
+  // the value is exempt in its own place only: anywhere else it is refused like before
+  const smuggled = structuredClone(cells); smuggled.cli.codex.extraConfig = ['x="danger-full-access"'];
+  assert.throws(() => buildLaunch({ cells: smuggled, cell: cellInfo(smuggled, 'sol-high'), prompt: 'p', projectDir: '/w', outer: { profileFile: PROFILE } }), /refusing to build a command line/);
+  assert.ok(buildLaunch({ cells: own, cell: cellInfo(own, 'sol-high'), prompt: 'p', projectDir: '/w', codexEphemeral: true }).argv.includes('--ephemeral'));
+  assert.ok(buildLaunch({ cells: own, cell: cellInfo(own, 'sol-high'), prompt: '--dangerously-bypass-approvals-and-sandbox', projectDir: '/w' }).argv.length > 0, 'a prompt is not a flag');
   // an operator-supplied Codex override gets the deny list, and its recorded form holds no path
-  const withExtra = structuredClone(cells); withExtra.cli.codex.extraConfig = ['some.read.rule={{DENY_READ}}'];
+  const withExtra = structuredClone(own); withExtra.cli.codex.extraConfig = ['some.read.rule={{DENY_READ}}'];
   const extra = buildLaunch({ cells: withExtra, cell: cellInfo(withExtra, 'sol-high'), prompt: 'p', projectDir: '/w', deny: DENY });
   assert.ok(extra.argv.includes('some.read.rule=["/secret/repo", "/secret/work/records"]'));
   assert.ok(extra.recorded.includes('some.read.rule=["<repository>", "<run records>"]'));
@@ -449,14 +484,39 @@ test('command lines: model, effort and compaction pinned; reads limited where th
 
 test('cells.json cannot start a session without permission checks or without the sandbox: every such value is refused before a command line exists', () => {
   assert.equal(cliProblem(cells.cli), null);
+  assert.equal(cliProblem(own.cli), null, 'the shape without the outer sandbox is still accepted');
   const sol = (c) => cellInfo(c, 'sol-high'), opus = (c) => cellInfo(c, 'opus-high');
   const unsafe = [
-    [(c) => { c.cli.claude.bash = 'allow'; }, /bash must be "sandbox"/],
+    [(c) => { c.cli.claude.bash = 'allow'; }, /bash must be "outer-sandbox"/],
+    // the two shapes do not mix: a CLI's own sandbox is off only together with the outer sandbox, and on only without it
+    [(c) => { c.cli.claude.bash = 'sandbox'; }, /bash must be "outer-sandbox"/],
+    [(c) => { c.cli.codex.sandbox = 'workspace-write'; }, /sandbox must be "danger-full-access"/],
+    [(c) => { delete c.cli.outer; }, /bash must be "sandbox"/],
+    [(c) => { delete c.cli.outer; c.cli.claude.bash = 'sandbox'; }, /sandbox must be one of/],
+    [(c) => { c.cli.outer.kind = 'none'; }, /outer\.kind must be one of/],
+    [(c) => { c.cli.outer.tools = ['npm']; }, /outer\.tools/],
+    [(c) => { c.cli.outer.tools = ['node', '../x']; }, /outer\.tools/],
+    [(c) => { delete c.cli.claude.network; }, /claude\.network: is missing/],
+    [(c) => { c.cli.codex.network.allow = []; }, /codex\.network: allow/],
+    [(c) => { c.cli.claude.network.allow = ['api.anthropic.com', 'github.com']; }, /every allowed host is a host of the vendor/],
+    [(c) => { c.cli.claude.network.allow = ['*.anthropic.com']; }, /claude\.network: allow/],
+    [(c) => { c.cli.claude.network.expectedRefused = ['api.anthropic.com']; }, /both allowed and expected to be refused/],
+    [(c) => { c.cli.codex.homeKeeps = ['auth.json', 'sessions']; }, /homeKeeps/],
+    [(c) => { c.cli.codex.homeKeeps = ['auth.json', 'state_5.sqlite']; }, /homeKeeps/],
+    [(c) => { c.cli.codex.homeKeeps = ['installation_id']; }, /homeKeeps/],
+    [(c) => { delete c.cli.codex.homeKeeps; }, /homeKeeps/],
+    [(c) => { c.cli.claude.homeWrites = ['shell-snapshots', 'settings.json']; }, /homeWrites/],
+    [(c) => { c.cli.claude.homeWrites = ['skills']; }, /homeWrites/],
+    [(c) => { c.cli.claude.homeWrites = ['telemetry']; }, /homeWrites/],
+    [(c) => { delete c.cli.claude.homeWrites; }, /homeWrites/],
+    [(c) => { c.cli.outer.env = { HTTPS_PROXY: 'http://elsewhere' }; }, /outer\.env/],
+    [(c) => { c.cli.outer.env = { ANTHROPIC_MODEL: 'x' }; }, /outer\.env/],
+    [(c) => { c.cli.outer.env = { PATH: '/x' }; }, /outer\.env/],
     [(c) => { c.cli.claude.permissionMode = 'bypassPermissions'; }, /permissionMode must be one of/],
     [(c) => { c.cli.claude.permissionMode = 'auto'; }, /permissionMode must be one of/],
     [(c) => { c.cli.claude.restricted = false; }, /restricted must be true/],
     [(c) => { c.cli.claude.tools = ['Read', 'Bash(*) --dangerously-skip-permissions']; }, /list of tool names/],
-    [(c) => { c.cli.codex.sandbox = 'danger-full-access'; }, /sandbox must be one of/],
+    [(c) => { c.cli.codex.sandbox = 'read-only'; }, /sandbox must be "danger-full-access"/],
     [(c) => { c.cli.codex.approvalPolicy = 'on-request'; }, /approvalPolicy must be "never"/],
     [(c) => { c.cli.codex.session = 'other'; }, /session must be one of/],
     [(c) => { c.cli.codex.extraConfig = ['sandbox_mode="danger-full-access"']; }, /extraConfig must not hold/],
@@ -468,14 +528,17 @@ test('cells.json cannot start a session without permission checks or without the
   for (const [change, why] of unsafe) {
     const bad = structuredClone(cells); change(bad);
     assert.match(cliProblem(bad.cli), why);
-    for (const cell of [sol(bad), opus(bad)]) assert.throws(() => buildLaunch({ cells: bad, cell, prompt: 'p', projectDir: '/w' }), /refusing to build a command line/, 'neither CLI is started with an unsafe block');
+    for (const cell of [sol(bad), opus(bad)]) for (const outer of [null, { profileFile: PROFILE }]) assert.throws(() => buildLaunch({ cells: bad, cell, prompt: 'p', projectDir: '/w', outer }), /refusing to build a command line/, 'neither CLI is started with an unsafe block');
     const raw = readJson(join(here, 'cells.json')); change(raw);
     writeFileSync(join(dir, 'cells.json'), JSON.stringify(raw));
     assert.throws(() => loadCells(join(dir, 'cells.json'), join(here, 'prices.json')), /^Error: cells\.json: cli\./, 'refused when the file is loaded: no stage and no dry run gets further');
   }
   // the safe values stay usable
-  for (const mode of ['acceptEdits', 'dontAsk', 'plan']) { const c = structuredClone(cells); c.cli.claude.permissionMode = mode; assert.ok(buildLaunch({ cells: c, cell: opus(c), prompt: 'p', projectDir: '/w' }).argv.includes(mode)); }
-  const ro = structuredClone(cells); ro.cli.codex.sandbox = 'read-only';
+  for (const mode of ['acceptEdits', 'dontAsk', 'plan']) { const c = structuredClone(cells); c.cli.claude.permissionMode = mode; assert.ok(buildLaunch({ cells: c, cell: opus(c), prompt: 'p', projectDir: '/w', outer: { profileFile: PROFILE } }).argv.includes(mode)); }
+  // without the outer sandbox: the CLI's own sandbox is never off
+  assert.match(cliProblem({ ...own.cli, codex: { ...own.cli.codex, sandbox: 'danger-full-access' } }), /sandbox must be one of/);
+  assert.match(cliProblem({ ...own.cli, claude: { ...own.cli.claude, bash: 'outer-sandbox' } }), /bash must be "sandbox"/);
+  const ro = structuredClone(own); ro.cli.codex.sandbox = 'read-only';
   assert.ok(buildLaunch({ cells: ro, cell: sol(ro), prompt: 'p', projectDir: '/w' }).argv.includes('read-only'));
   cleanup(dir);
 });
@@ -504,7 +567,16 @@ test('misconfiguration: a run counts only when the output shows the requested mo
   assert.deepEqual([silent.verified, silent.mismatch, silent.effort.ok], [false, false, null]);
   const mixed = readClaudeStream([...claudeRows('claude-sonnet-5-5', 'xhigh'), { type: 'assistant', message: { id: 'm9', model: 'claude-haiku-5-5', usage: { input_tokens: 1, output_tokens: 1 } } }]);
   assert.equal(verifyRun({ cells, cell, claude: mixed }).mismatch, true, 'one request on another model');
-  assert.equal(verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh', { sandbox_enabled: false }) }).mismatch, true);
+  // the CLI's own sandbox must be what cells.json says: off inside the outer sandbox, on without it
+  assert.equal(verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh', { sandbox_enabled: true }) }).mismatch, true);
+  assert.match(verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh', { sandbox_enabled: true }) }).problems.join(), /on inside the outer sandbox/);
+  assert.equal(verifyRun({ cells: own, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh', { sandbox_enabled: false }) }).mismatch, true);
+  assert.equal(verifyRun({ cells: own, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh', { sandbox_enabled: true }) }).verified, true);
+  // what cells.json switches off in the CLI is off only inside the outer sandbox: a launch record without the wrapper is a mismatch
+  const unwrapped = verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh'), launch: { argv: [], envNames: [], wrapper: null } });
+  assert.ok(unwrapped.mismatch && unwrapped.problems.includes('the launch was not wrapped by the outer sandbox'));
+  assert.equal(verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh'), launch: { argv: [], envNames: [], wrapper: 'sandbox-exec' } }).problems.length, 0);
+  assert.ok(verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh'), tempOutside: true }).problems.includes('the CLI kept temp files outside the temp folder of the run'));
   assert.equal(verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh', { permissionMode: 'bypassPermissions' }) }).mismatch, true);
   // user-level customisation in the session is not the declared condition: the run is not counted
   for (const [extra, why] of [[{ plugins: [{ name: 'p' }] }, /plugin/], [{ skills: ['s'] }, /skill/], [{ mcp_servers: [{ name: 'm', status: 'connected' }] }, /MCP server/], [{ tools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'WebFetch'] }, /tools beyond the requested set: WebFetch/]]) {
@@ -814,7 +886,7 @@ const get = (flag) => argv[argv.indexOf(flag) + 1];
 const model = mode === 'wrong-model' ? 'claude-other-9' : get('--model');
 const out = (row) => console.log(JSON.stringify(row));
 const use = (id, name, input) => out({ type: 'assistant', message: { id: 'u-' + id, model, usage: { input_tokens: 0, output_tokens: 0 }, content: [{ type: 'tool_use', id, name, input }] } });
-out({ type: 'system', subtype: 'init', model, effort: mode === 'no-effort' || mode === 'real-shape' ? undefined : get('--effort'), permissionMode: get('--permission-mode'), sandbox_enabled: true, tools: get('--tools').split(','), mcp_servers: [],
+out({ type: 'system', subtype: 'init', model, effort: mode === 'no-effort' || mode === 'real-shape' ? undefined : get('--effort'), permissionMode: get('--permission-mode'), sandbox_enabled: JSON.parse(get('--settings')).sandbox.enabled, tools: get('--tools').split(','), mcp_servers: [],
   plugins: mode === 'real-shape' ? [{ name: 'cc-plugin-sec-default', path: 'x', source: 'cc-plugin-sec-default@builtin' }] : [], claude_code_version: '9.9.9', session_id: 'S-SECRET', cwd: process.cwd() });
 // a child in a session and a process group of its own: killing the group of the CLI does not reach it
 if (mode.startsWith('detach')) {
@@ -903,14 +975,32 @@ test('run-cell: a fake Claude run is verified, scored by the checker on a read-o
   const env = { PATH: process.env.PATH, HOME: bins, JEV_MODE: 'active' };
   // a Claude home with something in it: a launch whose deny list holds no entry of that home does not show the restriction
   mkdirSync(join(bins, '.claude', 'file-history'), { recursive: true });
-  const run = (cell, mode, more = {}) => runCell({ cell, task: 'h07', work, results, smoke: true, claudeBin: fakeClaude(bins, mode), env, ...more });
+  const run = (cell, mode, more = {}) => runCell({ cell, task: 'h07', work, results, smoke: true, claudeBin: fakeClaude(bins, mode), env, outerTest: standInSandbox(bins), ...more });
   const result = await run('haiku-xhigh', 'ok');
   assert.equal(result.status, 'failed', 'an untouched template does not pass, whatever the solver printed');
   // the launch record keeps a digest of the deny list (a salt and one hash per entry, no path), and the audit took the list as the one of the launch
   const launched = JSON.parse(readFileSync(join(attemptDir(work, { smoke: true, cell: 'haiku-xhigh', task: 'h07', rep: 1 }, 1), 'launch.json'), 'utf8'));
-  const tags = JSON.parse(launched.argv[launched.argv.indexOf('--settings') + 1]).sandbox.filesystem.denyRead;
+  const tags = JSON.parse(launched.argv[launched.argv.indexOf('--settings') + 1]).permissions.deny.map((rule) => /^Read\(\/(<[^>]+>)/.exec(rule)[1]);
   assert.deepEqual([launched.denyDigest.sha256.length, launched.denyDigest.sha256.every((hash) => /^[0-9a-f]{64}$/.test(hash)), /^[0-9a-f]{32}$/.test(launched.denyDigest.salt)], [tags.length, true, true]);
-  assert.deepEqual([tags.includes('<cli state>'), tags.includes('<other cli home>'), result.audit.enforcement.holds], [true, true, true]);
+  // the CLI's own sandbox is off, so the read restriction of that sandbox is not a basis any more
+  assert.deepEqual([tags.includes('<cli state>'), tags.includes('<other cli home>'), result.audit.enforcement.holds], [true, true, false]);
+  // The outer sandbox of the run: the launch is wrapped, the profile, what it says and what the proxy saw are in the
+  // attempt folder, the launch record and the ledger keep the hash and counts - and no path.
+  const attempt = attemptDir(work, { smoke: true, cell: 'haiku-xhigh', task: 'h07', rep: 1 }, 1);
+  const profileText = readFileSync(join(attempt, 'outer-sandbox.sb'), 'utf8'), described = readJson(join(attempt, 'outer-sandbox.json'));
+  assert.deepEqual([launched.wrapper, launched.outer.wrapper, launched.outer.profileSha256, launched.outer.selfTest.passed, launched.outer.selfTest.profileSha256], ['sandbox-exec', 'sandbox-exec', sha256(profileText), true, sha256(profileText)]);
+  assert.equal(buildProfile(described.spec), profileText, 'the description in the records builds the profile in the records');
+  assert.match(profileText, /^\(deny file-read\* .*\(subpath "\/Users"\)/m);
+  assert.ok(profileText.includes(`(allow network-outbound (remote ip "localhost:${described.spec.proxyPort}"))`));
+  assert.deepEqual(readJson(join(attempt, 'network.json')), { allowed: {}, refused: { vendor: {}, expected: {}, other: {} } }, 'the refusal the self-test asked for is not in the record of the run');
+  for (const name of ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'TMPDIR', 'CLAUDE_CODE_TMPDIR']) assert.ok(launched.envNames.includes(name), name);
+  assert.equal(JSON.stringify(launched).includes(work) || JSON.stringify(launched).includes(bins), false, 'no path in the launch record');
+  // a stand-in is not the sandbox: such a run never gets the basis
+  assert.deepEqual([launched.outer.testDouble, result.audit.basis, result.audit.outer.holds], [true, 'pattern', false]);
+  assert.ok(result.audit.outer.missing.includes('the sandbox of this run was the stand-in of a test'));
+  const line = ledgerOf(results).at(-1);
+  assert.deepEqual([line.outerSandbox.wrapper, line.outerSandbox.profileSha256, line.outerSandbox.selfTestPassed, line.outerSandbox.testDouble, line.audit.outerSandbox], ['sandbox-exec', sha256(profileText), true, true, false]);
+  assert.deepEqual(Object.keys(line.outerSandbox.counts).sort(), ['allowRead', 'allowWrite', 'denyRead', 'lastDenyRead', 'prefixes']);
   assert.deepEqual([result.verification.model.ok, result.verification.effort.ok, result.audit.verdict, result.solverTreeExited], [true, true, 'clean', true]);
   assert.deepEqual([result.checker.done, result.checker.passed], [false, false]);
   assert.ok(result.checker.failedChecks.length > 0);
@@ -991,11 +1081,12 @@ test('run-cell: a fake Claude run is verified, scored by the checker on a read-o
   assert.deepEqual([leak.status, leak.audit.contaminated], ['contaminated', { checker: 1 }]);
   const peek = await run('sonnet-xhigh', 'peek', { attempt: 3 });
   assert.deepEqual([peek.status, peek.audit.contaminated], ['contaminated', { 'work root': 1 }], 'the folder right above the copy holds the copy only; searching the folder of the copies is contamination');
-  // a path the text does not give: the launch carried the deny list and the session ran in the sandbox, so the
-  // finding is narrowed (no guarded root was read) - and still a finding: a person rules out the other places
+  // a path the text does not give: with a stand-in for the sandbox no basis holds (neither the CLI's own sandbox
+  // nor the outer one is shown by the records), so the finding stays a finding and a person looks. What the real
+  // outer sandbox changes is tested in outer-sandbox.test.mjs.
   const odd = await run('sonnet-xhigh', 'odd', { attempt: 4 });
-  assert.deepEqual([odd.audit.enforcement.holds, odd.audit.enforcement.missing], [true, []]);
-  assert.deepEqual([odd.status, odd.audit.verdict, odd.audit.basis, odd.audit.unclassified, odd.audit.narrowed], ['needs-review', 'needs-review', 'enforced-read-restriction', { 'dynamic path': 1 }, { 'dynamic path': 1 }]);
+  assert.deepEqual([odd.audit.enforcement.holds, odd.audit.outer.holds], [false, false]);
+  assert.deepEqual([odd.status, odd.audit.verdict, odd.audit.basis, odd.audit.unclassified, odd.audit.narrowed, odd.audit.covered], ['needs-review', 'needs-review', 'pattern', { 'dynamic path': 1 }, {}, {}]);
   // a temp folder that runs share is not a guarded root: nothing enforces that, a person looks
   const stray = await run('sonnet-xhigh', 'stray', { attempt: 5 });
   assert.deepEqual([stray.status, stray.audit.basis, stray.audit.unclassified], ['needs-review', 'pattern', { 'outside path': 1 }]);
@@ -1008,10 +1099,10 @@ test('run-cell: a fake Claude run is verified, scored by the checker on a read-o
   assert.equal(lines.length, 21);
   assert.deepEqual(lines.map((line) => line.status), ['failed', 'passed', 'misconfigured', 'failed', 'infrastructure-failure', 'timeout', 'failed', 'failed', 'failed', 'timeout', 'passed', 'infrastructure-failure',
     'failed', 'failed', 'failed', 'failed', 'contaminated', 'contaminated', 'contaminated', 'needs-review', 'needs-review']);
-  // what the verdict of the audit rests on is in the line: the reading alone, or the enforced read restriction
-  assert.deepEqual(lines.slice(-2).map((line) => [line.audit.verdict, line.audit.basis, line.audit.enforced, line.audit.unclassified, line.audit.narrowedByEnforcement, line.audit.deniedAttempts]),
-    [['needs-review', 'enforced-read-restriction', true, { 'dynamic path': 1 }, { 'dynamic path': 1 }, 0], ['needs-review', 'pattern', true, { 'outside path': 1 }, {}, 0]]);
-  assert.deepEqual([first.audit.basis, first.audit.enforced], ['pattern', true], 'nothing was set aside: the verdict rests on the reading');
+  // what the verdict of the audit rests on is in the line: here the reading alone (the sandbox of these runs is a stand-in)
+  assert.deepEqual(lines.slice(-2).map((line) => [line.audit.verdict, line.audit.basis, line.audit.enforced, line.audit.outerSandbox, line.audit.unclassified, line.audit.narrowedByEnforcement, line.audit.coveredByOuterSandbox, line.audit.deniedAttempts]),
+    [['needs-review', 'pattern', false, false, { 'dynamic path': 1 }, {}, {}, 0], ['needs-review', 'pattern', false, false, { 'outside path': 1 }, {}, {}, 0]]);
+  assert.deepEqual([first.audit.basis, first.audit.enforced, first.audit.outerSandbox], ['pattern', false, false], 'nothing was set aside: the verdict rests on the reading');
   assert.deepEqual(lines.filter((line) => line.statusDetail === 'cli-error').map((line) => [line.cell, line.pass]), [['haiku-high', true]]);
   assert.deepEqual([first.timeoutMinutes, lines[5].timeoutMinutes], [45, 0.02], 'the time limit a run had is in its line');
   assert.deepEqual(first.taskSet, { tasks: 10, sizes: Object.fromEntries(Object.entries(cells.sizes).map(([name, ids]) => [name, ids.length])) });
@@ -1035,7 +1126,7 @@ test('run-cell: a fake Claude run is verified, scored by the checker on a read-o
 test('run-cell: a counted run is run once: the time limit is the one of cells.json, and only an attempt that was not the outcome of the solver is repeated', async () => {
   const work = temp(), bins = temp(), results = temp();
   const env = { PATH: process.env.PATH, HOME: bins };
-  const run = (cell, mode, more = {}) => runCell({ cell, task: 'h07', work, results, claudeBin: fakeClaude(bins, mode), env, ...more });
+  const run = (cell, mode, more = {}) => runCell({ cell, task: 'h07', work, results, claudeBin: fakeClaude(bins, mode), env, outerTest: standInSandbox(bins), ...more });
   // the time limit of a counted run is not a command-line choice
   await assert.rejects(run('haiku-xhigh', 'ok', { timeoutMinutes: 1 }), /--timeout-minutes is for smoke runs only: a counted run uses the 45 minutes of cells\.json/);
   await assert.rejects(run('haiku-xhigh', 'ok', { timeoutMinutes: 90 }), /smoke runs only/);
@@ -1088,7 +1179,7 @@ test('run-cell: a counted run is run once: the time limit is the one of cells.js
 test('run-cell: a fake Codex run is verified from its rollout; without one (ephemeral) or with another effort it is not counted; a read of the checker is contamination', async () => {
   const work = temp(), bins = temp(), results = temp();
   const env = { PATH: process.env.PATH, HOME: bins, CODEX_HOME: join(bins, 'codex-home'), OPENAI_API_KEY: 'never-passed' };
-  const run = (cell, mode, more = {}) => runCell({ cell, task: 'h07', work, results, smoke: true, codexBin: fakeCodex(bins, mode), env, ...more });
+  const run = (cell, mode, more = {}) => runCell({ cell, task: 'h07', work, results, smoke: true, codexBin: fakeCodex(bins, mode), env, outerTest: standInSandbox(bins), ...more });
   const result = await run('sol-high', 'ok');
   assert.deepEqual([result.status, result.audit.verdict, result.audit.toolUses], ['failed', 'clean', 1]);
   assert.deepEqual([result.usage.granularity, result.usage.requests, result.maxRequestInputTokens, result.compactions, result.requestsOver272k], ['request', 1, 1000, 0, 0]);
@@ -1112,7 +1203,9 @@ test('run-cell: a fake Codex run is verified from its rollout; without one (ephe
   await assert.rejects(run('sol-medium', 'ok', { env: custom }), /user-level customisation would be in the session \(AGENTS\.md, skills\): start the runner with CODEX_HOME set to a home that holds the login and nothing of these/);
   assert.equal(existsSync(attemptDir(work, { smoke: true, cell: 'sol-medium', task: 'h07', rep: 1 }, 1)), false, 'nothing was started or written');
   const planned = await run('sol-medium', 'ok', { env: custom, dryRun: true });
-  assert.equal(planned.notRunnable.length, 1, 'a dry run says so instead of failing');
+  // AGENTS.md and the skills are also entries a login-only home does not hold: the second reason
+  assert.equal(planned.notRunnable.length, 2, 'a dry run says so instead of failing');
+  assert.match(planned.notRunnable[1], /the Codex home holds 1 entry beside the login and the declared entries \(AGENTS\.md\)/);
   assert.deepEqual((await run('sol-medium', 'ok', { dryRun: true })).notRunnable, []);
   assert.deepEqual((await runCell({ cell: 'opus-high', task: 'h07', work, env: custom, dryRun: true })).notRunnable, [], 'the Codex home is no matter of a Claude run');
   assert.equal(ledgerOf(results).length, 4);
@@ -1143,10 +1236,10 @@ console.log(JSON.stringify({ tasks: [{ id, done: true, passed: false, details: [
   assert.deepEqual(planStage(cells, 0, [], taskset).map((r) => `${r.task}|${r.label}`).filter((v, i, a) => a.indexOf(v) === i), [`secret-task-one|${taskset.label('secret-task-one')}`]);
 
   const env = { PATH: process.env.PATH, HOME: bins };
-  const result = await runCell({ cell: 'opus-high', task: 'secret-task-one', work, results, privateTasks: set, claudeBin: fakeClaude(bins, 'ok'), env });
+  const result = await runCell({ cell: 'opus-high', task: 'secret-task-one', work, results, privateTasks: set, claudeBin: fakeClaude(bins, 'ok'), env, outerTest: standInSandbox(bins) });
   assert.deepEqual([result.status, result.benchmarkVersion, result.privateTaskSet, result.task, result.size], ['failed', 'private-next-1', true, taskset.label('secret-task-one'), 'small']);
   assert.match(result.checker.failedChecks[0], /^check-[0-9a-f]{10}$/);
-  const leak = await runCell({ cell: 'opus-high', task: 'secret-task-one', work, results, privateTasks: set, rep: 2, env,
+  const leak = await runCell({ cell: 'opus-high', task: 'secret-task-one', work, results, privateTasks: set, rep: 2, env, outerTest: standInSandbox(bins),
     claudeBin: (() => { const file = join(bins, 'claude-private-leak'); writeFileSync(file, readFileSync(fakeClaude(bins, 'leak'), 'utf8').split(JSON.stringify(CHECKER_FILE)).join(JSON.stringify(join(set, 'checkers', 'check.mjs')))); chmodSync(file, 0o755); return file; })() });
   assert.deepEqual([leak.status, leak.audit.contaminated], ['contaminated', { checker: 1 }]);
   const stored = [readFileSync(join(results, LEDGER_FILE), 'utf8'), readFileSync(join(attemptDir(work, { smoke: false, cell: 'opus-high', task: taskset.label('secret-task-one'), rep: 1 }, 1), 'result.json'), 'utf8')].join('\n');
@@ -1227,24 +1320,28 @@ test('dry run: prints the planned runs with exact command lines, starts nothing,
   assert.equal(lines.length, plan.length, 'one line per planned run when nothing stands in the way');
   // a Codex home with user-level customisation: the dry run says which runs would not start, and why
   const blocked = await dryRun({ plan, cells, work, options: { claudeBin: '/x/claude', codexBin: '/x/codex', env: { PATH: '/x', HOME: emptyHome, CODEX_HOME: customHome } } });
-  assert.equal(blocked.length, plan.length + codexRuns);
+  assert.equal(blocked.length, plan.length + 2 * codexRuns, 'two reasons per Codex run: the customisation, and an entry a login-only home does not hold');
   assert.equal(blocked.filter((line) => /^ {2}NOT RUNNABLE as things are: user-level customisation would be in the session \(hooks\.json\)/.test(line)).length, codexRuns);
   assert.equal(blocked.some((line) => line.includes(customHome)), false);
   // a run the ledger already settled is not planned again, even with an empty work folder
   const settled = await dryRun({ plan: plan.slice(0, 2), cells, work, options: { claudeBin: '/x/claude', env: { PATH: '/x', HOME: emptyHome } },
     readState: (item) => attemptsOf([ledgerRun(plan[0].cell, plan[0].task, { smoke: true })], BENCHMARK_VERSION, work, item) });
   assert.match(settled[0], /: skip \(/);
-  assert.match(settled[1], / attempt1: claude -p /);
-  assert.match(lines[0], /^\[claude\] haiku-xhigh h07 rep1 attempt1: claude -p '<prompt sha256:[0-9a-f]{64}>' --output-format stream-json --verbose --model claude-haiku-5-5 --effort xhigh --autocompact 250000 --restricted --safe-mode /);
-  assert.match(lines[0], /"denyRead":\["<repository>","<run records>","<session records>","<session records>","<other cli home>"\]/, 'an empty Claude home: no entry of CLI state, and the Codex home as the home of the other CLI');
-  assert.match(lines[4], /^\[codex\] luna-max h07 rep1 attempt1: codex exec --json -m gpt-6-luna -c 'model_reasoning_effort="max"' -c model_auto_compact_token_limit=250000 .* -C '<project>' '<prompt sha256:[0-9a-f]{64}>'$/);
+  assert.match(settled[1], / attempt1: sandbox-exec -f '<profile of the run>' claude -p /, 'what is executed first is the outer sandbox');
+  assert.match(lines[0], /^\[claude\] haiku-xhigh h07 rep1 attempt1: sandbox-exec -f '<profile of the run>' claude -p --output-format stream-json --verbose --model claude-haiku-5-5 --effort xhigh --autocompact 250000 --restricted --safe-mode /);
+  assert.match(lines[0], /"deny":\["Read\(\/<repository>\/\*\*\)","Read\(\/<run records>\/\*\*\)","Read\(\/<session records>\/\*\*\)","Read\(\/<session records>\/\*\*\)","Read\(\/<other cli home>\/\*\*\)"\]/, 'an empty Claude home: no entry of CLI state, and the Codex home as the home of the other CLI');
+  assert.match(lines[4], /^\[codex\] luna-max h07 rep1 attempt1: sandbox-exec -f '<profile of the run>' codex exec --json -m gpt-6-luna -c 'model_reasoning_effort="max"' -c model_auto_compact_token_limit=250000 .* -c 'web_search="disabled"' .* -C '<project>' -$/);
+  // what every process of a wrapped run is started with: the temp folder of the run for zsh's here-documents too, and a git that does not stop at the unreadable settings of the home folder
+  const planned = await runCell({ cells, cell: 'haiku-xhigh', task: 'h07', work, dryRun: true, env: { PATH: '/x', HOME: emptyHome } });
+  for (const name of ['TMPDIR', 'TMPPREFIX', 'GIT_CONFIG_GLOBAL', 'HTTPS_PROXY', 'NO_PROXY', 'CLAUDE_CODE_TMPDIR']) assert.ok(planned.envNames.includes(name), name);
+  assert.deepEqual([planned.promptVia, planned.argv.some((arg) => /^<prompt/.test(arg))], ['stdin', false], 'the prompt is in no command line');
   assert.equal(lines.some((line) => /dangerous|bypass/i.test(line)), false);
   assert.equal(lines.some((line) => line.includes(work) || line.includes(homedir()) || line.includes(here)), false, 'no local path in a printed command line');
   assert.equal(existsSync(work), false);
 
   const cli = spawnSync(process.execPath, [join(here, 'run-stage.mjs'), '--stage', '1', '--work', work, '--dry-run', '--only-cell', 'opus-high,sol-high'], { encoding: 'utf8' });
   assert.equal(cli.status, 0, cli.stderr);
-  assert.match(cli.stdout, new RegExp(`stage 1: 20 planned run\\(s\\), at most 2 claude and 2 codex at once, timeout 45 min, compaction at 250000 tokens, benchmark ${BENCHMARK_VERSION}`));
+  assert.match(cli.stdout, new RegExp(`stage 1: 20 planned run\\(s\\), at most 1 claude and 1 codex at once, timeout 45 min, compaction at 250000 tokens, benchmark ${BENCHMARK_VERSION}`));
   assert.equal(cli.stdout.split('\n').filter((line) => /^\[(claude|codex)\] /.test(line)).length, 20);
   assert.match(cli.stdout, /nothing was started, nothing was written/);
   assert.equal(existsSync(work), false);
@@ -1632,8 +1729,8 @@ test('freeze: the pre-registered part of PROTOCOL.md excludes only the status li
   assert.notEqual(protocolRules(protocol), protocol);
 
   const now = snapshot();
-  for (const tool of ['audit.mjs', 'claude-usage.mjs', 'codex-usage.mjs', 'lib.mjs', 'report.mjs', 'run-cell.mjs', 'run-stage.mjs']) assert.match(now.tools[tool], /^[0-9a-f]{64}$/);
-  assert.equal(Object.keys(now.tools).some((name) => name.includes('test') || name === 'freeze.mjs'), false);
+  for (const tool of ['audit.mjs', 'claude-usage.mjs', 'codex-usage.mjs', 'lib.mjs', 'outer-sandbox.mjs', 'report.mjs', 'run-cell.mjs', 'run-stage.mjs', 'sandbox-selftest.mjs']) assert.match(now.tools[tool], /^[0-9a-f]{64}$/);
+  assert.equal(Object.keys(now.tools).some((name) => name.endsWith('.test.mjs') || name === 'test-doubles.mjs' || name === 'freeze.mjs'), false);
   for (const key of ['PROTOCOL.md:rules', 'prompt.txt', 'version.json']) assert.match(now[key], /^[0-9a-f]{64}$/);
   assert.match(now.cells.benchmark, /^[0-9a-f]{64}$/);
   const declared = readJson(join(here, 'cells.json'));
@@ -1676,7 +1773,7 @@ const realCtx = () => auditContext({ project: COPY, work: '/w', copies: '/w/ws',
 const builtinPlugin = (name) => ({ name, path: `/h/.claude/plugins/builtin/${name}`, source: `${name}@builtin` });
 /** An init event as the CLI writes it: no effort anywhere, the built-in plugins with their source. */
 const realInit = (model, extra = {}) => ({ type: 'system', subtype: 'init', cwd: COPY, session_id: 'SESSION', tools: [...cells.cli.claude.tools], mcp_servers: [], model, permissionMode: 'acceptEdits', slash_commands: [],
-  apiKeySource: 'none', claude_code_version: '2.1.332', output_style: 'default', agents: ['general-purpose'], skills: [], plugins: ['cc-plugin-sec-default', 'cc-plugin-easel'].map(builtinPlugin), sandbox_enabled: true,
+  apiKeySource: 'none', claude_code_version: '2.1.332', output_style: 'default', agents: ['general-purpose'], skills: [], plugins: ['cc-plugin-sec-default', 'cc-plugin-easel'].map(builtinPlugin), sandbox_enabled: false,
   original_cwd: COPY, additional_directories: [], fast_mode_state: 'off', per_turn_effort_active: true, uuid: 'UUID', ...extra });
 /** An assistant row: the usage of the start of the response (input side exact, output a placeholder, no stop reason). */
 const realAssistant = (model, id, usage, content = [{ type: 'text', text: 'ok' }]) => ({ type: 'assistant', message: { model, id, type: 'message', role: 'assistant', content, container: null, stop_reason: null, stop_sequence: null,
@@ -1689,7 +1786,7 @@ const denial = (id, tool) => ({ type: 'system', subtype: 'permission_denied', to
 const realResult = (model, totals, extra = {}) => ({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1000, num_turns: 3, stop_reason: 'end_turn', session_id: 'SESSION', total_cost_usd: totals.costUSD ?? 0,
   usage: { input_tokens: 1, output_tokens: 1, service_tier: 'standard', iterations: [{ input_tokens: 1, output_tokens: 1, type: 'message' }] }, permission_denials: [],
   modelUsage: { [model]: { inputTokens: totals.input, outputTokens: totals.output, cacheReadInputTokens: totals.read ?? 0, cacheCreationInputTokens: totals.write ?? 0, webSearchRequests: 0, costUSD: totals.costUSD ?? 0, thinkingTokens: totals.thinking ?? 0 } }, ...extra });
-const claudeLaunch = (cell, extra = {}) => ({ argv: ['claude', '-p', '--model', cell.modelId, '--effort', cell.effort, '--settings', '{"sandbox":{"enabled":true}}'], envNames: ['PATH', 'HOME', 'TMPDIR'], ...extra });
+const claudeLaunch = (cell, extra = {}) => ({ argv: ['claude', '-p', '--model', cell.modelId, '--effort', cell.effort, '--settings', '{"sandbox":{"enabled":false}}'], envNames: ['PATH', 'HOME', 'TMPDIR'], wrapper: 'sandbox-exec', ...extra });
 const RAN = { spawnError: null, exitCode: 0, timedOut: false, treeExited: true };
 const assessClaude = (cellId, rows, extra = {}) => { const cell = cellInfo(cells, cellId);
   return assessRun({ cells, cell, rows, launch: claudeLaunch(cell), ran: RAN, ctx: realCtx(), checker: { passed: true }, price: prices.models[cell.price], ...extra }); };
@@ -2088,7 +2185,7 @@ test('real Claude stream: the request for an effort is established only with an 
   }
   const settings = (text) => run(claudeLaunch(cell, { argv: claudeLaunch(cell).argv.map((arg) => (arg.startsWith('{') ? text : arg)) })).verification.effort;
   // the text the runner really writes, as recorded
-  const real = buildLaunch({ cells, cell, prompt: 'x', projectDir: '/w/ws/abc/harborline', deny: [{ category: 'repository', path: '/h/repo' }] });
+  const real = buildLaunch({ cells, cell, prompt: 'x', projectDir: '/w/ws/abc/harborline', deny: [{ category: 'repository', path: '/h/repo' }], outer: { profileFile: PROFILE } });
   assert.equal(run({ argv: real.recorded, envNames: ['PATH'] }).verification.effort.basis, 'requested-not-observable');
   assert.match(settings('{"sandbox":{"enabled":true},"reasoningLevel":"low"}').notEstablished.join('; '), /--settings holds a key the runner does not write/);
   assert.match(settings('{"sandbox":{"enabled":true,"network":{}}}').notEstablished.join('; '), /a key the runner does not write/);
@@ -2178,7 +2275,7 @@ test('real Codex rollout: the session says what it was given; skills of the user
   const count = { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 600, cached_input_tokens: 0, output_tokens: 20 }, total_token_usage: { input_tokens: 600, cached_input_tokens: 0, output_tokens: 20 } } } };
   const stream = [{ type: 'thread.started', thread_id: 'THREAD' }, { type: 'turn.started' }, streamCommand('cat package.json'), { type: 'turn.completed', usage: { input_tokens: 600, cached_input_tokens: 0, output_tokens: 20 } }];
   const assess = (state, extra = {}) => assessRun({ cells, cell, rows: stream, rolloutRows: [{ type: 'session_meta', payload: { id: 'THREAD', cli_version: '0.172.0' } }, ...(state ? [state] : []), turn, execDone('cat package.json'), count],
-    launch: { argv: ['codex', 'exec'], envNames: ['PATH'] }, ran: RAN, ctx: realCtx(), checker: { passed: true }, price: prices.models[cell.price], codexHome: '/cx', ...extra });
+    launch: { argv: ['codex', 'exec'], envNames: ['PATH'], wrapper: 'sandbox-exec' }, ran: RAN, ctx: realCtx(), checker: { passed: true }, price: prices.models[cell.price], codexHome: '/cx', ...extra });
   const own = assess(worldState());
   assert.deepEqual([own.status, own.verification.effort.basis, own.verification.effort.ok, own.verification.problems], ['passed', 'observed', true, []]);
   assert.match(own.verification.warnings.join('; '), /1 connector tool namespace\(s\)/);
@@ -2247,7 +2344,7 @@ test('run-cell: the project copies live apart from the records; the folder above
   const work = temp(), copies = temp(), results = temp(), bins = temp();
   try {
     const env = { PATH: process.env.PATH, HOME: bins, JEV_MODE: 'active' };
-    const base = { cell: 'sonnet-xhigh', task: 'h07', work, copies, results, smoke: true, claudeBin: fakeClaude(bins, 'real-shape'), env };
+    const base = { cell: 'sonnet-xhigh', task: 'h07', work, copies, results, smoke: true, claudeBin: fakeClaude(bins, 'real-shape'), env, outerTest: standInSandbox(bins) };
     const result = await runCell(base);
     assert.equal(result.status, 'passed');
     assert.equal(result.copiesApartFromRecords, true);

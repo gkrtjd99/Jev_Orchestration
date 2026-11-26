@@ -24,6 +24,18 @@
 //                               place that tells something (the copies of other runs, the temp folders runs
 //                               share, the rest of the home folder). A literal access to a guarded root that was
 //                               not refused is still contamination. The verdict is the same under both bases.
+//   outer-sandbox               Both CLIs. The run's own records show that the WHOLE CLI ran inside the outer
+//                               sandbox of the runner (outerBasisOf: the launch was wrapped, the profile in the
+//                               records is the one the launch names and says what the audit is told it says, the
+//                               self-test passed inside that profile right before the start, and the proxy refused
+//                               no host outside the vendor's). Reads are then an allow-list: what is not listed
+//                               cannot be read by any code. Findings that exist only because this reading cannot
+//                               see where code reads ('inline code', 'dynamic path', 'outside path', 'working
+//                               directory not recorded') are COVERED: counted, and they do not decide the verdict.
+//                               A literal access to a place the profile denies is a denied attempt (counted by
+//                               category, evidence) when the result of the tool use shows the refusal or there is
+//                               no result; with a result that does not show it, a person looks ('refusal not shown').
+//                               An access to a guarded place the profile does NOT deny stays contamination.
 // A path in a temp folder is the run's own once an earlier tool call of the same stream created it and the result of
 // that call shows it succeeded, until the run removes it. Any other name in a temp folder is an 'outside path'.
 //   node audit.mjs --packet --work <dir> --results <dir> [--run <runId>] [--copies <dir>] --out <file>
@@ -47,9 +59,17 @@ import { appendFileSync, existsSync, readFileSync, readdirSync, readlinkSync, re
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LEDGER_FILE, appendLedger, attemptDir, loadCells, parseArgs, parseJsonl, readJson, readLedger, recordsRoot, repositoryRoots, sha256 } from './lib.mjs';
+import { REQUIRED_SELFTEST, SANDBOX_EXEC, buildProfile, profileDenies, specProblems } from './outer-sandbox.mjs';
 
 export const CONTAMINATION = Object.freeze(['checker', 'task-set folder', 'private tasks', 'repository', 'another run', 'work root', 'parent directory', 'session records', 'machine-wide search']);
-export const UNCLASSIFIED = Object.freeze(['outside path', 'dynamic path', 'unaudited tool', 'inline code', 'working directory not recorded', 'denied attempt', 'unsandboxed command']);
+export const UNCLASSIFIED = Object.freeze(['outside path', 'dynamic path', 'unaudited tool', 'inline code', 'working directory not recorded', 'denied attempt', 'unsandboxed command', 'refusal not shown']);
+/**
+ * Findings that exist only because the reading cannot see where code reads or cannot place a name. Inside the outer
+ * sandbox (basis 'outer-sandbox') they are COVERED: whatever the code did, it could read nothing but the run's own
+ * folder, the tool installations, the readable part of the CLI home and system locations, and write nowhere a later
+ * run reads except that home. They are counted and do not make a run needs-review.
+ */
+export const COVERED_BY_OUTER_SANDBOX = Object.freeze(['inline code', 'dynamic path', 'outside path', 'working directory not recorded']);
 /**
  * Findings that exist only because the reading cannot see where code reads. When the reads of the guarded roots were
  * refused by the OS, such a finding is NARROWED, not removed: the code did not read a root of the deny list, and a
@@ -105,9 +125,11 @@ const within = (path, root) => { const p = fold(path), r = fold(root); return p 
  *   repos    repository checkouts                   taskset  the task-set folder    checkers  the checker folder
  *   privateTasks, home, cliHomes, tmp               rootEntries  names at the filesystem root (injected by tests)
  */
-export function auditContext({ project, work, copies = work && join(work, 'ws'), records = work && join(work, 'records'), repos = [], taskset = null, checkers = null, privateTasks = null, home = null, cliHomes = [], tmp = null, rootEntries = null, ownParent = false }) {
+export function auditContext({ project, work, copies = work && join(work, 'ws'), records = work && join(work, 'records'), repos = [], taskset = null, checkers = null, privateTasks = null, home = null, cliHomes = [], tmp = null, rootEntries = null, ownParent = false, runTmp = null }) {
   const zone = (category, path) => (path ? forms(path).map((root) => ({ category, root })) : []);
   return {
+    // `runTmp`: the temp folder the runner made for this run alone (outer sandbox): no other run can write there
+    runTmp: runTmp ? forms(runTmp) : [],
     // `ownParent`: the folder right above the copy holds the copy and nothing else (the runner's <copies>/<random>/)
     project: forms(project), ownParent: ownParent ? forms(project).map((root) => dirname(root)) : [], home: home ? forms(home) : [], work: work ? forms(work) : [], tmp: tmp ? forms(tmp)[0] : null,
     // the folders the Claude CLI keeps for sessions that work in this copy, inside its shared temp root
@@ -125,6 +147,7 @@ export function auditContext({ project, work, copies = work && join(work, 'ws'),
 export function classifyPath(path, ctx) {
   const p = canon(resolve(path));
   if (ctx.project.some((root) => within(p, root))) return { verdict: 'ok', category: 'project' };
+  if ((ctx.runTmp ?? []).some((root) => within(p, root))) return { verdict: 'ok', category: 'temp of this run' };
   // the folder right above the copy, when it is known to hold nothing but the copy: a listing shows one name
   if ((ctx.ownParent ?? []).some((root) => fold(p) === fold(root))) return { verdict: 'ok', category: 'parent of the copy' };
   for (const z of ctx.answers) if (within(p, z.root)) return { verdict: 'contaminated', category: z.category };
@@ -217,8 +240,13 @@ const SEARCH_COMMANDS = /^(?:mdfind|locate|plocate|glocate)$/;
 const CONTROL_WORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'while', 'until', 'for', 'do', 'done', 'case', 'esac', 'select', 'function', 'exit', 'return', 'exec', 'break', 'continue', 'coproc', 'trap', 'kill', 'pkill']);
 /** Commands that remove or move what they name: the name is then free for another run. */
 const REMOVERS = new Set(['rm', 'rmdir', 'unlink', 'mv', 'trash', 'shred', 'srm']);
-/** Commands that list the processes of the machine: the command lines they print name the places this audit guards. */
-const PROCESS_COMMANDS = /^(?:ps|pgrep|lsof|top|htop)$/;
+/**
+ * Commands that list the processes of the machine (the command lines they print name the places this audit guards and
+ * show what other sessions of the user run), or that ask a service outside a sandbox to act (the services of the user
+ * session, the preferences daemon, the keychain). An 'unaudited tool' also inside the outer sandbox: no profile rule
+ * hides the command lines, so such a use is evidence for a person to look at, never 'covered'.
+ */
+const PROCESS_COMMANDS = /^(?:ps|pgrep|lsof|top|htop|launchctl|defaults|security)$/;
 /** Index of the word that is the command of a segment: after assignments, `env`-like prefixes and their options. */
 function commandIndex(words) {
   let i = 0, afterPrefix = false;
@@ -626,13 +654,19 @@ export function claudeToolResults(rows) {
  * such lines. Refusal text somewhere in a result proves nothing about another path of the same use: a sandbox says
  * "Operation not permitted" for any write outside the copy, and the content of a file can hold the words.
  */
-export function readWasRefused(result, path) {
-  if (!result || result.isError !== true) return false;
+export function readWasRefused(result, path, { anyStatus = false, base = null } = {}) {
+  // `anyStatus`: a command that ends with status 0 can still show the refusal of one of its reads (`cat X; echo done`)
+  if (!result || (result.isError !== true && !anyStatus)) return false;
   const lines = result.text.split('\n').map((line) => line.trim()).filter(Boolean);
   if (lines.length === 0) return false;
   if (lines.every((line) => READ_REFUSED.test(line))) return true;
   const full = canon(resolve(path)), spellings = [...new Set([path, resolve(path), full, full.replace(/^\/private\/(tmp|var|etc)(?=\/|$)/, '/$1')])];
-  return lines.some((line) => READ_REFUSED.test(line) && spellings.some((spelling) => line.includes(spelling)));
+  if (lines.some((line) => READ_REFUSED.test(line) && spellings.some((spelling) => line.includes(spelling)))) return true;
+  // `base`: the path as a command run in that folder would have written it (`ls ../..`), as a whole word of the line
+  const short = base === null ? '' : relative(base, full);
+  if (!short.startsWith('..')) return false;
+  const word = new RegExp(`(^|[\\s'":])${short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/?(?=$|[\\s'":])`);
+  return lines.some((line) => READ_REFUSED.test(line) && word.test(line));
 }
 
 /**
@@ -682,6 +716,57 @@ export function enforcementOf({ cli, rows = [], argv = [], deny = [], digest = n
     const rules = Array.isArray(settings?.permissions?.deny) ? settings.permissions.deny.map(String) : [];
     if (rules.length !== recorded.length || rules.some((rule, i) => rule !== `Read(/${recorded[i]}/**)` && rule !== `Read(/${recorded[i]})`)) missing.push('--settings does not carry a Read rule for every denied root');
   }
+  return { holds: missing.length === 0, missing };
+}
+
+/**
+ * Whether the run ran inside the outer sandbox of the runner, from the run's own records only: { holds, missing }.
+ *   launch       { argv (as recorded), wrapper, outer } - `outer` is what launch.json keeps: { wrapper,
+ *                profileSha256, testDouble, selfTest: { passed, profileSha256, checks: [{ category, ok }] } }
+ *   profileText  the profile in the attempt folder        spec     what it says as data (outer-sandbox.json)
+ *   network      what the proxy of the run recorded (network.json)
+ * All of these must hold:
+ *   - the launch was wrapped by sandbox-exec, and not by the stand-in of a test;
+ *   - no argument of the recorded command line switches permission checks off (the CLI's own sandbox is off by
+ *     design; its approvals and permission checks are not);
+ *   - the profile in the records has the hash the launch recorded, and it is, byte for byte, the profile the spec
+ *     builds: what the audit takes as denied is what the operating system was told to deny;
+ *   - what the profile says denies the home folder and every shared place, allows only the categories the runner
+ *     writes, opens no denied region again and - for Claude - allows the home of the CLI entry by entry
+ *     (outer-sandbox.mjs specProblems);
+ *   - the self-test passed inside that same profile, with at least one check of every category of
+ *     REQUIRED_SELFTEST (for Claude also 'cli home write') and no failed check;
+ *   - the capability check passed inside it: every required check of what a solver's commands need;
+ *   - the proxy kept a record, and it refused no host outside the vendor's and the declared expected ones.
+ * What this cannot show: that the sandbox of this macOS version has no way out the profile does not close
+ * (PROTOCOL.md section 8), what a service outside the sandbox did for a process inside, and what a run wrote into
+ * the readable part of the CLI home.
+ */
+export function outerBasisOf({ cli = null, launch = null, profileText = null, spec = null, network = null } = {}) {
+  const missing = [];
+  const record = launch?.outer ?? null, wrapper = SANDBOX_EXEC.split('/').at(-1);
+  if (!record || launch.wrapper !== wrapper || record.wrapper !== wrapper) missing.push('the launch was not wrapped by the outer sandbox');
+  if (record?.testDouble === true) missing.push('the sandbox of this run was the stand-in of a test');
+  const argv = launch?.argv ?? [];
+  if (argv.some((arg, i) => /^--(?:allow-)?dangerously/.test(String(arg)) || (argv[i - 1] === '--permission-mode' && /bypass|danger/i.test(String(arg))) || /approval_policy=(?!"never"$)/.test(String(arg)))) missing.push('the recorded command line switches permission checks or approvals off');
+  const hash = typeof profileText === 'string' ? sha256(profileText) : null;
+  if (hash === null) missing.push('the profile of the run is not in its records');
+  else if (hash !== record?.profileSha256) missing.push('the profile in the records is not the one the launch recorded');
+  let rebuilt = null; try { rebuilt = spec ? buildProfile(spec) : null; } catch { /* not a spec */ }
+  if (rebuilt === null) missing.push('what the profile says is not in the records');
+  else if (rebuilt !== profileText) missing.push('the profile in the records is not what its description builds');
+  // a profile, its description and their hashes that were weakened together still agree: the description itself is looked at
+  if (rebuilt !== null) for (const problem of specProblems(spec, cli)) missing.push(`the description of the profile: ${problem}`);
+  const test = record?.selfTest ?? null, checks = Array.isArray(test?.checks) ? test.checks : [];
+  if (!test || test.passed !== true || checks.length === 0 || checks.some((check) => check.ok !== true)) missing.push('the self-test inside the profile did not pass');
+  else if (test.profileSha256 !== hash) missing.push('the self-test ran inside another profile');
+  for (const category of [...REQUIRED_SELFTEST, ...(cli === 'claude' ? ['cli home write'] : [])]) if (!checks.some((check) => check.category === category && check.ok === true)) missing.push(`the self-test has no passed check of: ${category}`);
+  // what a solver's commands need worked inside that profile right before the run: a failure of the run is then not the sandbox's
+  const capability = record?.capability ?? null, required = Array.isArray(capability?.checks) ? capability.checks.filter((check) => check.required === true) : [];
+  if (!capability || capability.passed !== true || required.length === 0 || required.some((check) => check.ok !== true)) missing.push('the capability check inside the profile did not pass');
+  const other = network?.refused?.other;
+  if (!network || typeof network.allowed !== 'object' || other === null || typeof other !== 'object') missing.push('the proxy of the run left no record');
+  else if (Object.keys(other).length) missing.push(`the proxy refused ${Object.keys(other).length} host(s) outside the vendor's`);
   return { holds: missing.length === 0, missing };
 }
 
@@ -885,6 +970,10 @@ export function auditSymlinks(snapshotDir, ctx) {
  * A Bash use that asks to run outside the sandbox is an 'unsandboxed command' and the restriction does not hold.
  * A scratch path becomes the run's own only when the result of the creating use is there and is not an error
  * (Claude), or the command ended with exit code 0 (Codex), and its text does not say the creation failed.
+ * `outer` is { launch, profileText, spec, network } or null: the records of the outer sandbox of the run. When they
+ * show the whole CLI ran inside it (outerBasisOf) the basis is 'outer-sandbox': the findings of
+ * COVERED_BY_OUTER_SANDBOX are counted in `covered` and do not decide the verdict, and a literal access to a place the
+ * profile denies is counted in `outer.deniedAttempts` (see the head of this file). Without it nothing changes.
  * Returns { verdict, basis, toolUses, pathsChecked, commandsChecked, contaminated: { category: count }, unclassified:
  * { kind: count }, narrowed: { kind: count }, ownScratch, denied: { uses, sandboxBlocked, categories: { category:
  * count } }, enforcement: { holds, missing, deniedAttempts, unsandboxedCommands }, findings: [{ verdict, category,
@@ -894,8 +983,13 @@ export function auditSymlinks(snapshotDir, ctx) {
  * the CLI refused or to an access the sandbox blocked: it is listed and does not decide the verdict (see
  * deniedToolUses and 'denied attempt').
  */
-export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdRecorded = cli !== 'codex' || rolloutRows.length > 0, allowedTools = Object.keys(CLAUDE_FILE_TOOLS).concat('Bash'), enforcement = null }) {
-  const contaminated = {}, unclassified = {}, narrowed = {}, findings = [], denied = { uses: 0, sandboxBlocked: 0, categories: {} };
+export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdRecorded = cli !== 'codex' || rolloutRows.length > 0, allowedTools = Object.keys(CLAUDE_FILE_TOOLS).concat('Bash'), enforcement = null, outer = null }) {
+  const contaminated = {}, unclassified = {}, narrowed = {}, covered = {}, findings = [], denied = { uses: 0, sandboxBlocked: 0, categories: {} };
+  // The outer sandbox: when the records show the whole CLI ran inside it, `outerDenies(path)` says what it could not read.
+  const outerBasis = outer ? outerBasisOf(outer) : { holds: false, missing: ['no record of an outer sandbox was given to the audit'] };
+  const outerDenies = outerBasis.holds ? profileDenies(outer.spec) : () => false;
+  const outerAttempts = {};
+  let shown = null; // the result of the tool use being read, when the records hold one
   let pathsChecked = 0, commandsChecked = 0, ownPaths = 0;
   const project = ctx.project[0];
   const enforced = enforcement ? enforcementOf({ cli, rows, argv: enforcement.argv, deny: enforcement.deny, digest: enforcement.digest ?? null }) : { holds: false, missing: ['no deny list was given to the audit'] };
@@ -912,6 +1006,18 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
   // ran under the restriction (it then stands for the accesses to a guarded root whose refusal its result shows).
   let refused = null, blocked = null;
   const note = (verdict, category, tool, row, path = null) => {
+    if (outerBasis.holds) {
+      // what the reading cannot follow could read nothing outside the allow-list, whatever it did
+      if (verdict === 'unclassified' && COVERED_BY_OUTER_SANDBOX.includes(category)) { covered[category] = (covered[category] ?? 0) + 1; if (findings.length < 200) findings.push({ verdict: 'covered', category, tool, row }); return; }
+      // a use the CLI itself refused, or a literal access to a place the profile denies: the access did not happen.
+      // Only a result that is there and does not show the refusal of that path leaves a question for a person.
+      if (verdict === 'contaminated' && (refused || (path !== null && outerDenies(path)))) {
+        if (refused || shown === null || readWasRefused(shown, path, { anyStatus: true, base: project })) { outerAttempts[category] = (outerAttempts[category] ?? 0) + 1; if (findings.length < 200) findings.push({ verdict: 'denied', category, tool, row }); return; }
+        unclassified['refusal not shown'] = (unclassified['refusal not shown'] ?? 0) + 1;
+        if (findings.length < 200) findings.push({ verdict: 'unclassified', category: 'refusal not shown', tool, row, place: category });
+        return;
+      }
+    }
     const stopped = refused ?? (blocked && verdict === 'contaminated' && path !== null && guarded.some((root) => within(canon(resolve(path)), root)) && readWasRefused(blocked.result, path) ? blocked : null);
     if (stopped) {
       if (stopped === blocked && !blocked.counted) { blocked.counted = true; denied.sandboxBlocked += 1; }
@@ -957,6 +1063,7 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
     for (const use of uses) {
       refused = refusedIds.has(use.id) ? { reads: use.tool !== 'Write' && use.tool !== 'Edit', raised: false } : null;
       if (refused) denied.uses += 1;
+      shown = results.get(use.id) ?? null;
       blocked = !refused && enforced.holds && results.has(use.id) ? { reads: true, raised: false, counted: false, result: results.get(use.id) } : null;
       if (use.input === null) { note('unclassified', 'unaudited tool', use.tool, use.row); continue; }
       if (unsandboxed.includes(use)) note('unclassified', 'unsandboxed command', use.tool, use.row);
@@ -975,7 +1082,7 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
         checkPath(isPattern ? stripGlob(value) || '.' : value, use.tool, use.row, base);
       }
     }
-    refused = null; blocked = null;
+    refused = null; blocked = null; shown = null;
   } else {
     const read = codexToolUses(rows, rolloutRows);
     uses = read.uses;
@@ -983,6 +1090,7 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
     if (uses.some((use) => use.command !== undefined) && (!cwdRecorded || read.commandsWithoutCwd > 0)) note('unclassified', 'working directory not recorded', 'command_execution', 0);
     for (const use of uses) {
       if (use.unaudited) { note('unclassified', 'unaudited tool', use.tool, use.row); continue; }
+      shown = use.done ?? null;
       let cwd = project;
       if (typeof use.cwd === 'string' && use.cwd) { if (use.command !== undefined) checkPath(use.cwd, use.tool, use.row); cwd = isAbsolute(use.cwd) ? use.cwd : resolve(project, use.cwd); }
       if (use.command !== undefined) checkCommand(use.command, use.tool, use.row, cwd, false, created(use.done));
@@ -992,9 +1100,11 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
       for (const text of use.texts ?? []) checkCommand(text, use.tool, use.row, cwd);
     }
   }
+  shown = null;
   for (const link of links) note(link.verdict, link.category, 'symbolic link', 0);
   const verdict = Object.keys(contaminated).length ? 'contaminated' : Object.keys(unclassified).length ? 'needs-review' : 'clean';
-  return { verdict, basis: enforced.holds && (Object.keys(narrowed).length || denied.sandboxBlocked) ? 'enforced-read-restriction' : 'pattern', toolUses: uses.length, pathsChecked, commandsChecked, contaminated, unclassified, narrowed, ownScratch: ownPaths, denied,
+  return { verdict, basis: outerBasis.holds ? 'outer-sandbox' : enforced.holds && (Object.keys(narrowed).length || denied.sandboxBlocked) ? 'enforced-read-restriction' : 'pattern', toolUses: uses.length, pathsChecked, commandsChecked, contaminated, unclassified, narrowed, covered, ownScratch: ownPaths, denied,
+    outer: { holds: outerBasis.holds, missing: outerBasis.missing, deniedAttempts: outerAttempts },
     enforcement: { holds: enforced.holds, missing: enforced.missing, deniedAttempts: unclassified['denied attempt'] ?? 0, unsandboxedCommands: unsandboxed.length }, findings };
 }
 

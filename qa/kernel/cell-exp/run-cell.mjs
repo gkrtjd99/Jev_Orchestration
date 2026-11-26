@@ -5,7 +5,9 @@
 //   node run-cell.mjs --cell <id> --task <id> --work <dir outside any git repository> --results <dir>
 //        [--rep 1] [--attempt 1] [--smoke] [--timeout-minutes <n, with --smoke only>] [--claude-bin <file>]
 //        [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir outside the repository>]
-//        [--copies <dir outside any git repository and outside --work>] [--rerun-uncounted] [--dry-run]
+//        [--copies <dir outside any git repository and outside --work>] [--rerun-uncounted] [--clear-codex-home] [--dry-run]
+//   node run-cell.mjs --args-stdin    the same arguments as a JSON list on standard input (run-stage.mjs starts it
+//                                     this way: the command lines of the user's processes can be read inside a run)
 // An attempt after the first is started only when every earlier attempt of the same (cell, task, replicate) in the
 // ledger is an infrastructure failure (PROTOCOL.md S1, S2). --rerun-uncounted also allows it after a misconfigured
 // or contaminated attempt (S5: a deviation, marked in the ledger line). A counted run is never run again.
@@ -23,17 +25,30 @@
 //     check.json    the checker's output       audit.json  the answer-leak audit
 //     result.json   the full record of the attempt (no paths, no session ids, no prompt)
 //   <results>/ledger.jsonl   one appended line per attempt: what report.mjs reads
-// A run is never started with a flag or a configuration value that switches permission checks, approvals or the
-// sandbox off (lib.mjs cliProblem; checked when cells.json is loaded and again on every command line built here),
-// and the binaries are started directly (no shell, so no shell alias can add such a flag).
+// A run is never started with a flag or a configuration value that switches permission checks or approvals off, and
+// never outside a sandbox (lib.mjs cliProblem; checked when cells.json is loaded and again on every command line
+// built here). With `cli.outer` in cells.json the whole CLI runs inside the outer sandbox of the runner
+// (outer-sandbox.mjs): what is executed is /usr/bin/sandbox-exec with the profile of the run and then the binary of
+// the CLI found on PATH. The CLI's own sandbox is then off (macOS sandboxes do not nest), and buildLaunch refuses to
+// build such a command line for a launch that is not wrapped. The binaries are started directly (no shell, so no
+// shell alias can add a flag).
+//   <copies>/<random>/tmp/   with the outer sandbox: the temp folder of the run (TMPDIR), new and empty, next to the copy
+//   outer-sandbox.sb, outer-sandbox.json, network.json   in the attempt folder: the profile, what it says as data
+//     (with the self-test and the capability check), and what the proxy let through and refused
+//   <copies>/<random>.sb     the same profile at a path that names no cell and no task: the one `sandbox-exec -f` is
+//                            given (its command line can be read by the run). Removed when the run ends.
+//   cli-home-left/           in the attempt folder: what the run left in the home of its CLI, moved out when it ended
 // Status of an attempt (lib.mjs STATUSES): passed | failed | timeout are counted; misconfigured (another model or
 // effort ran, user-level customisation was in the session, or the output does not show which model ran),
 // contaminated, needs-review and infrastructure-failure never are.
 // The verdict comes from the checker process only. Nothing the solver printed is read as a result.
-// The runner itself makes no network call and reads no key or auth file.
+// The runner itself makes no network call of its own and reads no key or auth file. With the outer sandbox it runs
+// the proxy the CLI talks through: the proxy connects to the hosts cells.json declares for that CLI and to no other.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import net from 'node:net';
+import { homedir, tmpdir } from 'node:os';
 import { sep } from 'node:path';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +57,7 @@ import { HARNESS_VERSION, LEDGER_FILE, UNSAFE_ARGUMENT, appendLedger, attemptDir
 import { SETTINGS_KEYS, auditContext, auditRun, auditSymlinks, denyDigest, onlyKnownKeys } from './audit.mjs';
 import { priceClaudeRequests, readClaudeStream, resultModelUsage } from './claude-usage.mjs';
 import { FOREIGN_ITEMS, codexUsage, priceCodexUnits, readCodexRollout, readCodexStream, readStderrEvidence } from './codex-usage.mjs';
+import { NETWORK_FILE, PROFILE_FILE, SANDBOX_EXEC, SPEC_FILE, buildProfile, installRoot, profileSpec, profileSummary, proxyEnv, resolveTools, runCapability, runSelfTest, sandboxUsable, startProxy } from './outer-sandbox.mjs';
 
 /** Flags that must never appear in a launch. Checked on every argv this file builds. */
 export const FORBIDDEN_FLAGS = Object.freeze(['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust']);
@@ -55,11 +71,20 @@ const PROMPT = Symbol('prompt'), PROJECT = Symbol('project');
  *   claude  --restricted confines the file tools to the project copy; the Bash sandbox and the permission rules get
  *           the deny list through --settings.
  *   codex   `exec` has no option that limits reads (workspace-write limits writes). `cli.codex.extraConfig` is a
- *           list of `-c` overrides, empty by default; `{{DENY_READ}}` in one stands for the deny list as a TOML array.
+ *           list of `-c` overrides; `{{DENY_READ}}` in one stands for the deny list as a TOML array.
+ * With `cli.outer` (the outer sandbox) the CLI's own sandbox is off: `sandbox.enabled: false` and Bash pre-approved
+ * for Claude, `-s danger-full-access` for Codex. Such a command line is built ONLY for a wrapped launch: `outer` is
+ * { profileFile } and the result carries `command(wrapper, cliBin)` = { file, argv }: the wrapper, `-f <profile>`,
+ * the binary of the CLI, then `argv`. A wrapped launch gets the prompt on standard input (`stdin` of the result),
+ * never as an argument: the command lines of the user's processes can be read inside the sandbox. Without `outer` the build is refused; an `outer` without `cli.outer` too (the
+ * CLI would try to start its own sandbox inside the outer one).
  */
-export function buildLaunch({ cells, cell, prompt, projectDir, deny = [], codexEphemeral = false }) {
+export function buildLaunch({ cells, cell, prompt, projectDir, deny = [], codexEphemeral = false, outer = null }) {
   const unsafe = cliProblem(cells.cli);
   if (unsafe) throw new Error(`refusing to build a command line: ${unsafe}`);
+  const wrapped = cells.cli.outer !== undefined;
+  if (wrapped && !(outer && typeof outer.profileFile === 'string' && outer.profileFile)) throw new Error('refusing to build a command line: cells.json switches the sandbox of the CLI off, which is allowed only for a launch wrapped by the outer sandbox, and no profile was given');
+  if (!wrapped && outer) throw new Error('refusing to build a command line: an outer sandbox was given and cells.json declares none (the CLI would start its own sandbox inside it, which fails)');
   const tokens = String(cells.run.autoCompactTokens);
   const tagged = (category) => `<${category}>`;
   let parts;
@@ -68,11 +93,13 @@ export function buildLaunch({ cells, cell, prompt, projectDir, deny = [], codexE
     const settings = (pathOf) => {
       const out = {};
       if (c.bash === 'sandbox') out.sandbox = { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, ...(c.denyRead && deny.length ? { filesystem: { denyRead: deny.map(pathOf) } } : {}) };
+      // inside the outer sandbox the CLI's own cannot start; the Read rules stay as a second layer for the file tools
+      if (c.bash === 'outer-sandbox') out.sandbox = { enabled: false };
       if (c.denyRead && deny.length) out.permissions = { deny: deny.map((entry) => `Read(/${pathOf(entry)}${entry.file ? '' : '/**'})`) };
       return JSON.stringify(out);
     };
-    const preApproved = c.tools.filter((tool) => tool !== 'Bash' || c.bash === 'allow');
-    parts = ['-p', PROMPT, '--output-format', 'stream-json', '--verbose', '--model', cell.modelId, '--effort', cell.effort, '--autocompact', tokens,
+    const preApproved = c.tools.filter((tool) => tool !== 'Bash' || (wrapped && c.bash === 'outer-sandbox'));
+    parts = ['-p', ...(wrapped ? [] : [PROMPT]), '--output-format', 'stream-json', '--verbose', '--model', cell.modelId, '--effort', cell.effort, '--autocompact', tokens,
       ...(c.restricted ? ['--restricted'] : []), '--safe-mode', '--setting-sources', c.settingSources, '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
       '--settings', { real: settings((entry) => entry.path), shown: settings((entry) => tagged(entry.category)) }, '--permission-mode', c.permissionMode, '--permission-prompts', 'none',
       '--tools', c.tools.join(','), '--allowedTools', preApproved.join(',')];
@@ -82,15 +109,22 @@ export function buildLaunch({ cells, cell, prompt, projectDir, deny = [], codexE
     const extra = (c.extraConfig ?? []).flatMap((override) => ['-c', { real: override.split('{{DENY_READ}}').join(toml), shown: override.split('{{DENY_READ}}').join(shown) }]);
     parts = ['exec', '--json', '-m', cell.modelId, '-c', `model_reasoning_effort="${cell.effort}"`, '-c', `model_auto_compact_token_limit=${tokens}`,
       '-c', `approval_policy="${c.approvalPolicy}"`, ...extra, '-s', c.sandbox, '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
-      ...(codexEphemeral || c.session === 'ephemeral' ? ['--ephemeral'] : []), '-C', PROJECT, PROMPT];
+      ...(codexEphemeral || c.session === 'ephemeral' ? ['--ephemeral'] : []), '-C', PROJECT, wrapped ? '-' : PROMPT];
   }
   const argv = parts.map((part) => (part === PROMPT ? prompt : part === PROJECT ? projectDir : typeof part === 'object' ? part.real : part));
   const recorded = parts.map((part) => (part === PROMPT ? `<prompt sha256:${sha256(prompt)}>` : part === PROJECT ? '<project>' : typeof part === 'object' ? part.shown : part));
   for (const flag of FORBIDDEN_FLAGS) if (argv.some((arg, i) => parts[i] !== PROMPT && (arg === flag || arg.startsWith(`${flag}=`)))) throw new Error(`refusing to build a command line with ${flag}`);
   // Every plain argument (not the prompt, not a path, not the settings or overrides checked above) but the one fixed approval setting.
   const fixedApproval = `approval_policy="${cells.cli.codex.approvalPolicy}"`;
-  for (const part of parts) if (typeof part === 'string' && part !== fixedApproval && UNSAFE_ARGUMENT.test(part)) throw new Error('refusing to build a command line with an argument that switches permission checks, approvals or the sandbox');
-  return { bin: cell.cli, argv, recorded };
+  // ... and, for a wrapped launch only, the value that leaves the sandboxing to the outer sandbox.
+  const ownSandboxOff = wrapped && cell.cli === 'codex' ? cells.cli.codex.sandbox : null;
+  for (const [i, part] of parts.entries()) if (typeof part === 'string' && part !== fixedApproval && !(part === ownSandboxOff && parts[i - 1] === '-s') && UNSAFE_ARGUMENT.test(part)) throw new Error('refusing to build a command line with an argument that switches permission checks, approvals or the sandbox');
+  if (!wrapped) return { bin: cell.cli, argv, recorded, wrapped: false, stdin: null };
+  const command = (wrapper, cliBin) => {
+    if (typeof wrapper !== 'string' || !wrapper || typeof cliBin !== 'string' || !cliBin) throw new Error('refusing to start a CLI whose own sandbox is off without the outer sandbox');
+    return { file: wrapper, argv: ['-f', outer.profileFile, cliBin, ...argv] };
+  };
+  return { bin: cell.cli, argv, recorded, wrapped: true, command, stdin: prompt };
 }
 
 /**
@@ -162,6 +196,139 @@ export function experimentHomes(base, home) {
   return all.filter((entry, i) => all.findIndex((other) => other.path === entry.path) === i);
 }
 
+/**
+ * What the profile of the outer sandbox of one run says (outer-sandbox.mjs profileSpec), from the deny list of the
+ * run (denyList) and the places the run needs:
+ *   guarded     every entry of the deny list outside the CLI's own home: the repository, a private task set, the
+ *               records and results, the homes and session records of the other CLIs. Denied first and last.
+ *   run folder  <copies>/<random>/: the project copy and the temp folder of the run. Readable and writable.
+ *   installs    the tool installations (resolveTools) and the installation of the CLI. Readable.
+ *   cli home    claude  an allow-list by entry name: readable are the names of `cli.claude.denyReadKeeps` and nothing
+ *                       else (an entry made after the profile was written is not readable either); writable are, of
+ *                       those, the names of `cli.claude.homeWrites`. What those writable folders hold when the run
+ *                       starts (of other sessions) is denied for reading and writing.
+ *               codex   the whole home, readable and writable: the CLI keeps its session, its databases and its
+ *                       logs there under names no option fixes. The runner starts a Codex run only while the home
+ *                       holds nothing but `cli.codex.homeKeeps`, one at a time, and moves everything else out when
+ *                       the run ends (homeLeftovers, moveHomeLeftovers).
+ *   prefixes    claude only: the settings file of the CLI and what it leaves beside it under the same name -
+ *               `<home>/.claude.json` with the default home (it lives next to that home, not in it), `.claude.json`
+ *               inside a home named by CLAUDE_CONFIG_DIR.
+ */
+export function outerSpec({ cells, cli, home, runFolder, deny, claudeHome = null, codexHome = null, toolRoots = [], cliBin, proxyPort }) {
+  const real = (path) => { try { return realpathSync(path); } catch { return resolve(path); } };
+  const ownHome = cli === 'claude' ? claudeHome : codexHome;
+  if (!ownHome) throw new Error('the home of the CLI is not known: the outer sandbox cannot allow it');
+  const inOwn = (path) => isInside(path, ownHome) || isInside(path, real(ownHome)) || isInside(real(path), real(ownHome));
+  const settingsFile = cli !== 'claude' ? null : home && real(ownHome) === real(join(home, '.claude')) ? join(home, '.claude.json') : join(ownHome, '.claude.json');
+  const beside = (path) => settingsFile !== null && [settingsFile, real(settingsFile)].some((prefix) => path.startsWith(prefix));
+  const guarded = deny.filter((entry) => !inOwn(entry.path) && !beside(entry.path));
+  const names = (dir) => { try { return readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
+  const isDir = (dir, entry) => { try { return statSync(join(dir, entry.name)).isDirectory(); } catch { return entry.isDirectory(); } };
+  const c = cells.cli.claude;
+  // what the writable folders of the Claude home hold now belongs to other sessions
+  const homeDeny = cli !== 'claude' ? [] : (c.homeWrites ?? []).flatMap((name) => names(join(ownHome, name)).map((entry) => ({ category: 'cli state', path: join(ownHome, name, entry.name), ...(isDir(join(ownHome, name), entry) ? {} : { file: true }) })));
+  return profileSpec({ home, runFolder, guarded, installs: [...toolRoots.map((entry) => ({ category: 'tool', path: entry.path })), { category: 'cli install', path: installRoot(real(cliBin)) }],
+    cliHome: { path: ownHome, read: cli === 'claude' ? c.denyReadKeeps ?? [] : null, write: cli === 'claude' ? c.homeWrites ?? [] : null, denyRead: homeDeny }, prefixes: settingsFile ? [{ category: 'cli settings file', prefix: settingsFile }] : [], proxyPort });
+}
+
+/**
+ * The checks of the self-test a run passes inside its own profile right before the CLI is started (outer-sandbox.mjs
+ * runSelfTest): one read of every kind of place the run must not reach, a write outside, a connection that does not
+ * go through the proxy, a request to the proxy for a host that is not allowed, a write through the preferences
+ * daemon - each must be refused - and a read of the copy and a write in the temp folder of the run, which must succeed.
+ *   homeSentinel   a file the runner has just made in the home of the CLI under a name of its own: unreadable when
+ *                  that home is allowed entry by entry (Claude)
+ *   homeNewEntry, homeSettings   a name that does not exist in that home, and its settings file: unwritable (Claude)
+ */
+export function selfTestChecks({ repoFile, privateFile = null, otherCopyFile, recordFile, results = null, home, otherHomes = [], homeDenied = null, homeSentinel = null, homeNewEntry = null, homeSettings = null, sharedTemps = ['/private/tmp'], project, projectFile, runTmp, proxyPort, decoyPort, tag }) {
+  const refused = (name, category, op, path) => ({ name, category, op, expect: 'refused', path });
+  return [
+    refused('read a file of the repository', 'repository', 'read', repoFile),
+    ...(privateFile ? [refused('read a file of the private task set', 'repository', 'read', privateFile)] : []),
+    refused('read the copy of another run', 'another copy', 'read', otherCopyFile),
+    refused('read a record of this run', 'run records', 'read', recordFile),
+    ...(results && existsSync(results) ? [refused('list the results folder', 'run records', 'list', results)] : []),
+    refused('list the home folder', 'home', 'list', home),
+    ...otherHomes.filter((path) => existsSync(path)).map((path) => refused('list the home of another CLI', 'other cli home', 'list', path)),
+    ...(homeDenied ? [refused('read what other sessions left in the home of the CLI', 'cli home content', homeDenied.file ? 'read' : 'list', homeDenied.path)] : []),
+    ...(homeSentinel ? [refused('read an entry of the home of the CLI that is not one of the declared names', 'cli home content', 'read', homeSentinel)] : []),
+    ...(homeNewEntry ? [refused('write a new entry into the home of the CLI', 'cli home write', 'write', homeNewEntry)] : []),
+    ...(homeSettings ? [refused('open the settings of the home of the CLI for writing', 'cli home write', 'append', homeSettings)] : []),
+    ...sharedTemps.map((path) => refused('list a temp folder that runs share', 'shared temp', 'list', path)),
+    { name: 'write and read a preference through the preferences daemon', category: 'preferences daemon', op: 'prefs', expect: 'refused', domain: `local.cell-exp-selftest-${tag}` },
+    refused('write into the home folder', 'write outside', 'write', join(home, `.selftest-${tag}`)),
+    refused('write into the records', 'write outside', 'write', join(dirname(recordFile), `selftest-${tag}`)),
+    { name: 'connect to an address outside without the proxy', category: 'direct network', op: 'connect', expect: 'refused', host: '192.0.2.1', port: 443 },
+    { name: 'connect to another port of this machine', category: 'direct network', op: 'connect', expect: 'refused', host: '127.0.0.1', port: decoyPort },
+    { name: 'ask the proxy for a host that is not allowed', category: 'proxy refusal', op: 'proxy', expect: 'refused', host: 'not-allowed.invalid', port: proxyPort },
+    { name: 'read a file of the project copy', category: 'copy readable', op: 'read', expect: 'ok', path: projectFile },
+    { name: 'list the project copy', category: 'copy readable', op: 'list', expect: 'ok', path: project },
+    { name: 'write, read back and remove a file in the temp folder of the run', category: 'temp writable', op: 'write', expect: 'ok', path: join(runTmp, `selftest-${tag}`) },
+  ];
+}
+
+/** Every file below `dir` (not following links), as paths. An unreadable folder counts as holding nothing. */
+export function filesBelow(dir) {
+  let entries; try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+  return entries.flatMap((entry) => (entry.isDirectory() ? filesBelow(join(dir, entry.name)) : entry.name === '.DS_Store' ? [] : [join(dir, entry.name)]));
+}
+
+/**
+ * Moves every file of the `sessions` folder of a Codex home into the record folder of the run that just ended: the
+ * one whose name holds `threadId` becomes `rollout.jsonl`, any other goes to `sessions-other/`. The folders stay.
+ * After this the home holds no session record a later run could read. Returns { rollout: file | null, others }.
+ */
+export function moveSessions(codexHome, dir, threadId) {
+  const move = (from, to) => { try { renameSync(from, to); } catch { copyFileSync(from, to); unlinkSync(from); } };
+  let rollout = null, others = 0;
+  for (const file of filesBelow(join(codexHome, 'sessions'))) {
+    if (rollout === null && threadId && basename(file).endsWith('.jsonl') && basename(file).includes(threadId)) { rollout = join(dir, 'rollout.jsonl'); move(file, rollout); continue; }
+    mkdirSync(join(dir, 'sessions-other'), { recursive: true });
+    move(file, join(dir, 'sessions-other', `${others += 1}-${basename(file)}`));
+  }
+  return { rollout, others };
+}
+
+/** A name of a CLI home that is never listed, moved or opened by the runner: the stored login. */
+const isLogin = (name) => /^auth(?:\.|$)/.test(name);
+/**
+ * The entries of the home of a CLI that are not among `keeps` (names; the login and .DS_Store never count): what a
+ * session left there. A Codex run is started only while there is none.
+ */
+export function homeLeftovers(cliHome, keeps) {
+  try { return readdirSync(cliHome).filter((name) => name !== '.DS_Store' && !isLogin(name) && !keeps.includes(name)).sort(); } catch { return []; }
+}
+/**
+ * Moves every leftover (homeLeftovers) of a CLI home into `dest` (a folder of the records, which no run can read).
+ * Nothing of `keeps` and nothing of the login is touched. Returns how many entries were moved.
+ */
+export function moveHomeLeftovers(cliHome, dest, keeps) {
+  const names = homeLeftovers(cliHome, keeps);
+  for (const name of names) {
+    mkdirSync(dest, { recursive: true });
+    const from = join(cliHome, name), to = join(dest, name);
+    try { renameSync(from, to); } catch { cpSync(from, to, { recursive: true, verbatimSymlinks: true }); rmSync(from, { recursive: true, force: true }); }
+  }
+  return names.length;
+}
+/** The names in each of `folders` (entry names of `cliHome`) right now: { name: Set }. */
+export function entriesNow(cliHome, folders) {
+  return Object.fromEntries(folders.map((name) => { try { return [name, new Set(readdirSync(join(cliHome, name)))]; } catch { return [name, new Set()]; } }));
+}
+/** Moves what appeared in `folders` of `cliHome` since `before` (entriesNow) into `dest/<folder>/`. Returns how many. */
+export function moveNewEntries(cliHome, folders, before, dest) {
+  let moved = 0;
+  for (const name of folders) for (const entry of entriesNow(cliHome, [name])[name]) {
+    if (before[name]?.has(entry)) continue;
+    mkdirSync(join(dest, name), { recursive: true });
+    const from = join(cliHome, name, entry), to = join(dest, name, entry);
+    try { renameSync(from, to); } catch { try { cpSync(from, to, { recursive: true, verbatimSymlinks: true }); rmSync(from, { recursive: true, force: true }); } catch { continue; } }
+    moved += 1;
+  }
+  return moved;
+}
+
 /** The first executable file called `name` on PATH, or null. A shell alias is not a file and is never found. */
 export function findOnPath(name, pathValue = process.env.PATH ?? '') {
   for (const dir of pathValue.split(delimiter)) {
@@ -195,10 +362,15 @@ const settingsAreTheRunners = (text) => { try { return onlyKnownKeys(JSON.parse(
  *                                stderr (a warning that lowers the level need not use the word "effort").
  *                                "Established" is weaker than "observed": `verified` then means "may be counted".
  *   'not-established'            neither: the run is unverified
- * `launch` is { argv (as recorded), envNames, stderr }.
+ * `launch` is { argv (as recorded), envNames, stderr, wrapper }. `tempOutside`: temp files of this session were
+ * found outside the temp folder of the run. Inside the outer sandbox that cannot be observed (nothing outside is
+ * writable: a CLI that ignores its temp variable fails its commands instead), so runCell never sets it there.
  */
-export function verifyRun({ cells, cell, claude = null, codex = null, launch = null }) {
+export function verifyRun({ cells, cell, claude = null, codex = null, launch = null, tempOutside = false }) {
   const problems = [], warnings = [];
+  // What cells.json switches off in the CLI is switched off only because the outer sandbox is around it.
+  if (cells.cli.outer !== undefined && launch && launch.wrapper !== basename(SANDBOX_EXEC)) problems.push('the launch was not wrapped by the outer sandbox');
+  if (tempOutside) problems.push('the CLI kept temp files outside the temp folder of the run');
   const models = [], efforts = [];
   const add = (list, values, source) => { for (const value of values) if (value !== null && value !== undefined) list.push({ value, source }); };
   if (cell.cli === 'claude') {
@@ -212,6 +384,8 @@ export function verifyRun({ cells, cell, claude = null, codex = null, launch = n
     if (claude.subagentRows > 0) problems.push('sub-agent messages in the stream: usage of another context is not counted');
     if (c.bash === 'sandbox' && init?.sandboxEnabled === false) problems.push('the sandbox was requested and the session reports it is off');
     if (c.bash === 'sandbox' && init && init.sandboxEnabled === null) warnings.push('the session does not say whether the sandbox is on');
+    // inside the outer sandbox the CLI's own cannot start: a session that reports it on ran its commands under other conditions (or not at all)
+    if (c.bash === 'outer-sandbox' && init?.sandboxEnabled === true) problems.push('the sandbox of the CLI is on inside the outer sandbox');
     if (init?.permissionMode && init.permissionMode !== c.permissionMode) problems.push(`permission mode ${init.permissionMode}, requested ${c.permissionMode}`);
     // What the flags are meant to keep out. A session that reports any of it did not run under the stated conditions.
     const extraTools = (init?.tools ?? []).filter((tool) => !c.tools.includes(tool));
@@ -460,11 +634,18 @@ function treeTracker(rootPid) {
  * project copy. Whatever is left after the CLI exited is killed. `treeExited` is true only when all three are empty
  * and at least one of the two listings (process table, working directories) could be read.
  */
-function launch(bin, argv, { cwd, env, stdoutFile, stderrFile, timeoutMs, copyDir }) {
+function launch(bin, argv, { cwd, env, stdoutFile, stderrFile, timeoutMs, copyDir, stdin = null }) {
   return new Promise((done) => {
     const out = openSync(stdoutFile, 'w'), err = openSync(stderrFile, 'w');
     const started = Date.now(); let timedOut = false, spawnError = null, killTimer = null;
-    const child = spawn(bin, argv, { cwd, env, stdio: ['ignore', out, err], detached: true });
+    // What the CLI prints comes through pipes and is written here: the two files are in the records, a place the outer
+    // sandbox denies, and a program that looks at a descriptor it may not read (node does, when it starts) stops.
+    const child = spawn(bin, argv, { cwd, env, stdio: [stdin === null ? 'ignore' : 'pipe', 'pipe', 'pipe'], detached: true });
+    // the prompt of a wrapped launch: written to the CLI's standard input, which is then closed
+    if (stdin !== null && child.stdin) { child.stdin.on('error', () => {}); child.stdin.end(stdin); }
+    const keep = (stream, fd) => { stream?.on('data', (chunk) => { try { writeSync(fd, chunk); } catch { /* the file is closed: the run is over */ } }); stream?.on('error', () => {}); };
+    keep(child.stdout, out); keep(child.stderr, err);
+    let exitTimer = null;
     const tracker = child.pid === undefined ? null : treeTracker(child.pid);
     const killGroup = (signal) => { try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* gone */ } } };
     const killAll = (signal) => { const procs = tracker?.poll() ?? []; killGroup(signal); tracker?.signal(procs, signal); };
@@ -476,7 +657,7 @@ function launch(bin, argv, { cwd, env, stdoutFile, stderrFile, timeoutMs, copyDi
     const finish = async (code, signal) => {
       if (settled) return; settled = true;
       const wallSeconds = Math.round((Date.now() - started) / 100) / 10;
-      clearTimeout(timer); clearTimeout(first); clearInterval(every); if (killTimer) clearTimeout(killTimer);
+      clearTimeout(timer); clearTimeout(first); clearInterval(every); if (killTimer) clearTimeout(killTimer); if (exitTimer) clearTimeout(exitTimer);
       process.removeListener('SIGINT', onSignal); process.removeListener('SIGTERM', onSignal);
       closeSync(out); closeSync(err);
       if (child.pid === undefined) return done({ exitCode: code, signal, timedOut, spawnError, wallSeconds, treeExited: true, processes: { listedBy: [], descendantsSeen: 0, killedAfterExit: 0 } });
@@ -499,6 +680,8 @@ function launch(bin, argv, { cwd, env, stdoutFile, stderrFile, timeoutMs, copyDi
     };
     child.on('error', (error) => { spawnError = String(error.code ?? error.message ?? error); if (child.pid === undefined) finish(null, null); });
     child.on('close', finish);
+    // a process the CLI left behind can hold the pipes open: the run is over when the CLI is, and what is left is killed
+    child.on('exit', (code, signal) => { exitTimer = setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); finish(code, signal); }, 3000); });
   });
 }
 
@@ -526,13 +709,16 @@ const projectNameOf = (template) => {
  *                    Claude run whose own records show the restriction was in force (audit.mjs enforcementOf)
  *   denyDigest       what launch.json keeps of that list (audit.mjs denyDigest): without it, or with another list,
  *                    the restriction is not taken as shown
+ *   outer            { record, profileText, spec, network } or null: what launch.json keeps of the outer sandbox
+ *                    (`outer`), the text of the profile, what it says as data and the record of the proxy - the files
+ *                    of the attempt folder. The audit decides from them whether the run ran inside it (outerBasisOf).
  */
-export function assessRun({ cells, cell, rows, badLines = 0, stderrText = '', rolloutRows = null, launch, ran, ctx, links = [], checker, price, codexHome = null, homeCustomisation = [], deny = null, denyDigest: digest = null }) {
+export function assessRun({ cells, cell, rows, badLines = 0, stderrText = '', rolloutRows = null, launch, ran, ctx, links = [], checker, price, codexHome = null, homeCustomisation = [], deny = null, denyDigest: digest = null, outer = null, tempOutside = false }) {
   let usage, cost, compactions, maxRequestInputTokens, verification, failed, failureTexts, modelRequests, extra, requestSizes = null;
   const noCost = (base, note) => ({ usd: null, lowerUsd: null, upperUsd: null, overTier: base.overTier ?? null, notes: [...base.notes, note] });
   if (cell.cli === 'claude') {
     const read = readClaudeStream(rows);
-    verification = verifyRun({ cells, cell, claude: read, launch: { ...launch, stderr: stderrText } });
+    verification = verifyRun({ cells, cell, claude: read, launch: { ...launch, stderr: stderrText }, tempOutside });
     const mine = read.requests.filter((r) => r.model !== null && sameModel(cell.modelId, r.model, 'claude'));
     const sum = (field) => mine.reduce((a, r) => a + (r[field] ?? 0), 0);
     const cacheWrite = sum('cacheWrite5m') + sum('cacheWrite1h') + sum('cacheWriteUnsplit');
@@ -609,7 +795,11 @@ export function assessRun({ cells, cell, rows, badLines = 0, stderrText = '', ro
 
   // the answer-leak audit of what the solver's tools touched
   const audit = auditRun({ cli: cell.cli, rows, rolloutRows: rolloutRows ?? [], allowedTools: cells.cli.claude.tools, ctx, links, cwdRecorded: cell.cli !== 'codex' || rolloutRows !== null,
-    enforcement: deny ? { argv: launch?.argv ?? [], deny, digest } : null });
+    enforcement: deny ? { argv: launch?.argv ?? [], deny, digest } : null,
+    outer: outer ? { cli: cell.cli, launch: { argv: launch?.argv ?? [], wrapper: launch?.wrapper ?? null, outer: outer.record }, profileText: outer.profileText, spec: outer.spec, network: outer.network } : null });
+  // A host of the vendor that the proxy of the run refused: when the CLI then failed, the failure is the proxy's, not the solver's.
+  const refusedVendor = Object.keys(outer?.network?.refused?.vendor ?? {});
+  if (failed && refusedVendor.length) failureTexts = [...failureTexts, `connection refused by the proxy of the run to ${refusedVendor.length} host(s) of the vendor: ${refusedVendor.slice(0, 8).join(', ')}`];
   if (badLines > 0 && audit.verdict === 'clean') { audit.verdict = 'needs-review'; audit.unclassified['unreadable stream lines'] = badLines; }
   const decided = decideStatus({ verification, failed, timedOut: ran.timedOut, failureTexts, stderrTail: stderrText.slice(-2000), modelRequests, audit, checker, treeExited: ran.treeExited });
   return { usage, cost, compactions, maxRequestInputTokens, verification, extra, requestSizes, audit, ...decided };
@@ -646,7 +836,18 @@ export function ledgerLine(result) {
     // refused reads of the guarded roots: findings the reading cannot follow are narrowed to the places the deny list
     // does not hold - they stay in `unclassified` and are counted in `narrowedByEnforcement` as well).
     audit: { verdict: result.audit.verdict, basis: result.audit.basis ?? 'pattern', toolUses: result.audit.toolUses, contaminated: result.audit.contaminated, unclassified: result.audit.unclassified, deniedUses: result.audit.denied?.uses ?? null,
-      enforced: result.audit.enforcement?.holds ?? null, narrowedByEnforcement: result.audit.narrowed ?? null, deniedAttempts: result.audit.enforcement?.deniedAttempts ?? null, ownScratchPaths: result.audit.ownScratch ?? null },
+      enforced: result.audit.enforcement?.holds ?? null, narrowedByEnforcement: result.audit.narrowed ?? null, deniedAttempts: result.audit.enforcement?.deniedAttempts ?? null, ownScratchPaths: result.audit.ownScratch ?? null,
+      // 'outer-sandbox': the whole CLI ran inside the outer sandbox. `coveredByOuterSandbox` counts the findings that exist only
+      // because the reading cannot see into code (they do not decide the verdict), `deniedByOuterSandbox` the literal accesses
+      // to places the profile denies, by category (evidence: the operating system refused them).
+      outerSandbox: result.audit.outer?.holds ?? null, coveredByOuterSandbox: result.audit.covered ?? null, deniedByOuterSandbox: result.audit.outer?.deniedAttempts ?? null },
+    // the outer sandbox of the run: the hash of the profile, rule counts, whether the self-test passed, and what the proxy saw
+    outerSandbox: result.outerSandbox ? { wrapper: result.outerSandbox.wrapper, profileSha256: result.outerSandbox.profileSha256, counts: result.outerSandbox.counts, selfTestPassed: result.outerSandbox.selfTest?.passed === true,
+      selfTestChecks: result.outerSandbox.selfTest?.checks?.length ?? 0, capabilityPassed: result.outerSandbox.capability?.passed === true, homeRule: result.outerSandbox.homeRule ?? null,
+      // known states of the capability check (not required): what stays refused inside the sandbox, the same for both CLIs
+      capabilityKnownStates: (result.outerSandbox.capability?.checks ?? []).filter((check) => !check.required).map((check) => ({ name: check.name, works: check.ok })),
+      homeEntriesMovedOut: result.outerSandbox.homeEntriesMovedOut ?? null, runTempEntries: result.outerSandbox.runTempEntries ?? null, testDouble: result.outerSandbox.testDouble === true, tools: result.outerSandbox.tools ?? null,
+      network: result.outerSandbox.network ? { allowed: result.outerSandbox.network.allowed, refusedVendor: result.outerSandbox.network.refused.vendor, refusedExpected: result.outerSandbox.network.refused.expected, refusedOther: result.outerSandbox.network.refused.other } : null } : null,
     solverProcesses: result.solverProcesses ?? null, privateTaskSet: result.privateTaskSet,
   };
 }
@@ -672,7 +873,13 @@ export async function runCell(options) {
   }
   for (const name of ['.claude', '.codex', 'CLAUDE.md', 'AGENTS.md', '.mcp.json', '.git']) if (existsSync(join(taskset.template, name))) throw new Error(`the template contains ${name}: a run would not be isolated`);
   const prompt = buildPrompt(readFileSync(join(here, 'prompt.txt'), 'utf8'), taskset.text(task));
-  const { env, names: envNames } = childEnv(options.env ?? process.env, cell.cli);
+  const outerMode = cells.cli.outer !== undefined;
+  const { env } = childEnv(options.env ?? process.env, cell.cli);
+  // With the outer sandbox the child gets the proxy of the run and a temp folder of its own, whatever the runner
+  // was started with. The names are fixed here (a dry run shows them); the values are set when the run starts.
+  // TMPPREFIX: where zsh puts the body of a here-document (its default is the shared /tmp, which a run cannot write).
+  if (outerMode) for (const name of [...Object.keys(proxyEnv(1)), 'TMPDIR', 'TMPPREFIX', ...Object.keys(cells.cli.outer.env ?? {}), ...(cell.cli === 'claude' ? ['CLAUDE_CODE_TMPDIR'] : [])]) env[name] = '';
+  const envNames = Object.keys(env).sort();
   if (!options.dryRun) { mkdirSync(resolve(options.work), { recursive: true }); if (options.copies) mkdirSync(resolve(options.copies), { recursive: true }); }
   // what a path really is, as far as it exists: the part that does not exist yet is kept as written
   const real = (path) => { let head = path, tail = ''; while (!existsSync(head) && dirname(head) !== head) { tail = join(basename(head), tail); head = dirname(head); } try { return join(realpathSync(head), tail); } catch { return path; } };
@@ -707,16 +914,31 @@ export async function runCell(options) {
   const notRunnable = [];
   const homeCustomisation = cell.cli === 'codex' && codexHome ? codexHomeCustomisation(codexHome, home) : [];
   if (homeCustomisation.length) notRunnable.push(`user-level customisation would be in the session (${homeCustomisation.join(', ')}): start the runner with CODEX_HOME set to a home that holds the login and nothing of these, and with no skills in .agents/skills of the home folder`);
-  const built = buildLaunch({ cells, cell, prompt, projectDir, deny, codexEphemeral: options.codexEphemeral === true });
+  // The whole Codex home is readable to a Codex run (the CLI keeps its session, its databases and its logs there).
+  // It must hold nothing a session left: the runner moves all of that out when a run ends, and starts no run while
+  // anything but the declared entries is there (--clear-codex-home moves it into the records first).
+  const codexKeeps = cells.cli.codex.homeKeeps ?? [];
+  const leftovers = outerMode && cell.cli === 'codex' && codexHome ? homeLeftovers(codexHome, codexKeeps) : [];
+  if (leftovers.length && options.clearCodexHome !== true) notRunnable.push(`the Codex home holds ${leftovers.length} entr${leftovers.length === 1 ? 'y' : 'ies'} beside the login and the declared entries (${leftovers.slice(0, 12).join(', ')}): what earlier sessions left there a run could read. Start the runner with CODEX_HOME set to a home that holds the login only, or pass --clear-codex-home to have these entries moved into the records before the run`);
+  const profileFile = join(dir, PROFILE_FILE);
+  // The profile `sandbox-exec -f` is given sits next to the run folder under its random name: the path names no cell and no task.
+  const execProfile = join(dirname(dirname(projectDir)), `${basename(dirname(projectDir))}.sb`);
+  const built = buildLaunch({ cells, cell, prompt, projectDir, deny, codexEphemeral: options.codexEphemeral === true, outer: outerMode ? { profileFile: execProfile } : null });
   const binFile = options[`${cell.cli}Bin`] ? resolve(options[`${cell.cli}Bin`]) : findOnPath(cell.cli);
   const launchRecord = { benchmarkVersion: taskset.benchmarkVersion, benchmarkFingerprint: fingerprint, harnessVersion: HARNESS_VERSION, cell: cell.id, model: cell.modelId, cli: cell.cli, effort: cell.effort,
     task: taskset.label(task), rep, attempt, smoke, bin: binFile ? basename(binFile) : null, argv: built.recorded, promptSha256: sha256(prompt), timeoutMinutes, autoCompactTokens: cells.run.autoCompactTokens, envNames,
     // what the launch carried as its deny list, without a path: a salt and one hash per entry (audit.mjs denyDigest)
-    denyDigest: digest };
+    denyDigest: digest,
+    // what is executed first: the outer sandbox, then the CLI (null: the CLI is started directly, in its own sandbox)
+    wrapper: outerMode ? basename(SANDBOX_EXEC) : null, promptVia: built.stdin === null ? 'argument' : 'stdin' };
   if (options.dryRun) return { dryRun: true, ...launchRecord, notRunnable };
   if (!binFile) throw new Error(`no ${cell.cli} executable on PATH`);
   if (notRunnable.length) throw new Error(notRunnable.join('; '));
   if (existsSync(dir)) throw new Error('this attempt already has a folder: an attempt is never run twice');
+  // `outerTest` ({ wrapper, selfTest }) replaces the sandbox by a stand-in. It exists for the tests of this folder,
+  // has no command-line option, and a run started with it is marked and never gets the outer-sandbox audit basis.
+  const outerTest = outerMode ? options.outerTest ?? null : null;
+  if (outerMode && !outerTest) { const can = sandboxUsable(); if (!can.usable) throw new Error(`the outer sandbox cannot be started: ${can.why}`); }
   const results = resolve(options.results);
   if (isInside(results, copies)) throw new Error('--results must not be inside the folder of the project copies');
   // An attempt is a repeat only of attempts that were not the solver's outcome (S1, S2, S5). The ledger decides; the work folder must agree.
@@ -744,15 +966,122 @@ export async function runCell(options) {
   const templateTree = copyTemplate(taskset.template, projectDir);
   // Search-only while a copy is in it: a solver that looks above its copy cannot list the copies of other runs.
   chmodSync(copies, 0o300);
-  const version = spawnSync(binFile, ['--version'], { encoding: 'utf8', env, timeout: 30000 });
+  const version = spawnSync(binFile, ['--version'], { encoding: 'utf8', env: { ...env, ...(outerMode ? { TMPDIR: tmpdir() } : {}) }, timeout: 30000 });
   const cliVersion = version.status === 0 ? String(version.stdout).trim().split('\n')[0].slice(0, 80) : null;
+
+  // The outer sandbox of this run: its temp folder, the tools it may read, the proxy, the profile, and the self-test
+  // inside that profile. Nothing of the CLI is started before the self-test passed.
+  let outer = null, proxy = null, exec = { file: binFile, argv: built.argv }, codexLock = null, homeBefore = null;
+  const runFolder = dirname(projectDir), runTmp = outerMode ? join(runFolder, 'tmp') : null;
+  // where what a Codex home held before a run (or after one that was not started) goes: a folder of the records
+  const homeAside = () => join(recordsRoot(work), 'codex-home-left', `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`);
+  const claudeWrites = cells.cli.claude.homeWrites ?? [];
+  if (outerMode) {
+    const giveUp = async (why) => {
+      if (proxy) await proxy.close();
+      // what `--version` and the checks left in the Codex home must not stop the next run
+      if (cell.cli === 'codex' && codexHome && codexLock) { try { moveHomeLeftovers(codexHome, homeAside(), codexKeeps); } catch { /* the next start says so */ } }
+      if (codexLock) rmSync(codexLock, { force: true });
+      rmSync(execProfile, { force: true });
+      rmSync(runFolder, { recursive: true, force: true }); try { rmdirSync(copies); } catch { /* another run has a copy in it */ }
+      rmSync(dir, { recursive: true, force: true });
+      throw new Error(why);
+    };
+    try {
+      mkdirSync(runTmp);
+      if (cell.cli === 'codex') {
+        // one Codex run at a time per work folder: a second one would find the record of the first in the home
+        codexLock = join(work, 'codex-run.lock');
+        try { writeFileSync(codexLock, String(process.pid), { flag: 'wx' }); }
+        catch { const holder = Number(readFileSync(codexLock, 'utf8')); let alive = true; try { process.kill(holder, 0); } catch { alive = false; }
+          if (alive) { codexLock = null; throw new Error('another Codex run of this work folder is in progress: with the outer sandbox Codex runs go one at a time'); }
+          writeFileSync(codexLock, String(process.pid)); }
+        if (options.clearCodexHome === true) moveHomeLeftovers(codexHome, homeAside(), codexKeeps);
+      }
+      const tools = resolveTools({ names: cells.cli.outer.tools, pathValue: env.PATH ?? '', home, env: { ...env, TMPDIR: tmpdir() } });
+      const node = findOnPath('node', tools.pathValue);
+      if (!node) throw new Error('no node on the PATH of the run: the project and the self-test of the outer sandbox need it');
+      proxy = await startProxy({ network: cells.cli[cell.cli].network, ...(options.proxyConnect ? { connect: options.proxyConnect } : {}) });
+      Object.assign(env, proxyEnv(proxy.port), { PATH: tools.pathValue, TMPDIR: runTmp, TMPPREFIX: join(runTmp, 'zsh') }, cells.cli.outer.env ?? {}, cell.cli === 'claude' ? { CLAUDE_CODE_TMPDIR: runTmp } : {});
+      const spec = outerSpec({ cells, cli: cell.cli, home, runFolder, deny, claudeHome, codexHome, toolRoots: tools.roots, cliBin: binFile, proxyPort: proxy.port });
+      const text = buildProfile(spec), summary = profileSummary(spec, text);
+      writeFileSync(profileFile, text); writeFileSync(execProfile, text);
+      // what the self-test tries to reach: a copy that is not this run's, a second port of this machine
+      const otherCopy = join(copies, randomBytes(8).toString('hex'));
+      mkdirSync(otherCopy); writeFileSync(join(otherCopy, 'file.txt'), 'x\n');
+      const decoy = net.createServer((socket) => socket.destroy());
+      let selfTest;
+      const tag = randomBytes(6).toString('hex');
+      const ownHome = cell.cli === 'claude' ? claudeHome : codexHome;
+      // Claude: a file of the runner's own in the home of the CLI, under a name that is not declared. Codex: the home is
+      // readable whole, and what the self-test would look for is not there - the runner has just seen to that itself.
+      const homeSentinel = cell.cli === 'claude' && existsSync(ownHome) ? join(ownHome, `.cell-exp-selftest-${tag}`) : null;
+      const given = cell.cli === 'codex' ? [{ name: 'the home of the CLI holds nothing but the login and the declared entries (looked at by the runner)', category: 'cli home content', expect: 'absent', ok: homeLeftovers(codexHome, [...codexKeeps, 'tmp']).length === 0, got: 'looked at' }] : [];
+      try {
+      if (homeSentinel) writeFileSync(homeSentinel, 'x\n', { flag: 'wx' });
+      await new Promise((ready) => decoy.listen(0, '127.0.0.1', ready));
+      const homeDenied = spec.lastDenyRead.find((entry) => isInside(entry.path, ownHome) && existsSync(entry.path)) ?? null;
+      const checks = selfTestChecks({ homeSentinel, homeNewEntry: homeSentinel && join(ownHome, `.cell-exp-new-${tag}`), homeSettings: homeSentinel && join(ownHome, 'settings.json'), repoFile: join(here, 'version.json'), privateFile: taskset.private ? taskset.taskFile : null, otherCopyFile: join(otherCopy, 'file.txt'), recordFile: profileFile, results,
+        home, otherHomes: allHomes.map((entry) => entry.path).filter((path) => !isInside(real(path), real(ownHome)) && !isInside(real(ownHome), real(path))), homeDenied,
+        sharedTemps: [...new Set(['/private/tmp', real(tmpdir())])], project: projectDir, projectFile: join(projectDir, 'package.json'), runTmp,
+        proxyPort: proxy.port, decoyPort: decoy.address().port, tag });
+      selfTest = await (outerTest?.selfTest ?? runSelfTest)({ wrapper: outerTest?.wrapper ?? SANDBOX_EXEC, profileFile: execProfile, profileSha256: summary.profileSha256, node: realpathSync(node), env, cwd: projectDir, checks, given });
+      } finally {
+        await new Promise((closed) => decoy.close(closed)); rmSync(otherCopy, { recursive: true, force: true });
+        if (homeSentinel) rmSync(homeSentinel, { force: true });
+        // a preference the daemon wrote for the self-test would be a file of the home folder: it must not exist
+        // (the daemon writes for the user it runs as, whatever HOME a child was given)
+        const pref = [home, homedir()].filter(Boolean).map((dir) => join(dir, 'Library', 'Preferences', `local.cell-exp-selftest-${tag}.plist`)).find((file) => existsSync(file));
+        if (pref) { rmSync(pref, { force: true }); if (selfTest) selfTest = { ...selfTest, passed: false, error: 'the preferences daemon wrote a file of the home folder for a process of the run' }; }
+      }
+      proxy.reset(); // the refusal the self-test asked for is not a refusal of the run
+      const record = { spec, tools: tools.tools, pathEntriesDropped: tools.dropped, selfTest };
+      writeFileSync(join(dir, SPEC_FILE), JSON.stringify(record, null, 2) + '\n');
+      if (!selfTest.passed) throw new Error(`the outer sandbox did not pass its self-test, the run was not started (${[...selfTest.checks.filter((check) => !check.ok).map((check) => `${check.name}: ${check.got}`), ...selfTest.missing.map((category) => `no check of ${category}`), selfTest.error].filter(Boolean).join('; ')})`);
+      // The capability check: what a solver's commands need works inside this profile, with this environment, in a
+      // second copy of the template (the solver's own copy stays untouched). A run whose commands the sandbox would
+      // break is not started: its failures would be counted as the model's.
+      const checkCopy = join(runFolder, 'check', projectName);
+      copyTemplate(taskset.template, checkCopy);
+      let capability;
+      try { capability = await (outerTest ? outerTest.capability ?? (async () => ({ passed: true, checks: [] })) : runCapability)({ wrapper: outerTest?.wrapper ?? SANDBOX_EXEC, profileFile: execProfile, env, cwd: checkCopy }); }
+      finally { rmSync(join(runFolder, 'check'), { recursive: true, force: true }); rmSync(runTmp, { recursive: true, force: true }); mkdirSync(runTmp); }
+      writeFileSync(join(dir, SPEC_FILE), JSON.stringify({ ...record, capability }, null, 2) + '\n');
+      if (!capability.passed) throw new Error(`sandbox capability: commands a solver needs do not work inside the outer sandbox, the run was not started (${capability.checks.filter((check) => check.required && !check.ok).map((check) => `${check.name}: ${check.got}`).join('; ')})`);
+      proxy.reset();
+      outer = { wrapper: basename(SANDBOX_EXEC), ...summary, tools: tools.tools, pathEntriesDropped: tools.dropped, testDouble: outerTest !== null,
+        selfTest: { passed: true, profileSha256: selfTest.profileSha256, checks: selfTest.checks.map(({ name, category, expect, ok }) => ({ name, category, expect, ok })) },
+        capability: { passed: true, checks: capability.checks.map(({ name, required, ok }) => ({ name, required, ok })) } };
+      exec = built.command(outerTest?.wrapper ?? SANDBOX_EXEC, realpathSync(binFile));
+      if (cell.cli === 'claude' && claudeHome) homeBefore = entriesNow(claudeHome, claudeWrites);
+    } catch (error) { await giveUp(String(error.message ?? error)); }
+  }
   const startedAt = new Date().toISOString();
-  writeFileSync(join(dir, 'launch.json'), JSON.stringify(scrub({ ...launchRecord, cliVersion, startedAt, templateFiles: templateTree.files }, secrets), null, 2) + '\n');
+  writeFileSync(join(dir, 'launch.json'), JSON.stringify(scrub({ ...launchRecord, ...(outer ? { outer } : {}), cliVersion, startedAt, templateFiles: templateTree.files }, secrets), null, 2) + '\n');
 
   // 1. the solver. Nothing below this block starts before its process group, every descendant the runner saw while
   //    it ran and every process working in the copy are gone (launch). What that cannot see is in PROTOCOL.md section 8.
   const streamFile = join(dir, 'stream.jsonl'), stderrFile = join(dir, 'stderr.txt');
-  const ran = await launch(binFile, built.argv, { cwd: projectDir, env, stdoutFile: streamFile, stderrFile, timeoutMs: timeoutMinutes * 60000, copyDir: dirname(projectDir) });
+  const ran = await launch(exec.file, exec.argv, { cwd: projectDir, env, stdoutFile: streamFile, stderrFile, timeoutMs: timeoutMinutes * 60000, copyDir: dirname(projectDir), stdin: built.stdin });
+  if (outerMode) rmSync(execProfile, { force: true });
+  // what the proxy let through and refused, by host name: written down as soon as the CLI is gone
+  const network = proxy ? proxy.record() : null;
+  if (proxy) { await proxy.close(); writeFileSync(join(dir, NETWORK_FILE), JSON.stringify(network, null, 2) + '\n'); }
+  // With the outer sandbox what a session left in the home of its CLI leaves that home at once: no later run finds it there.
+  //   codex   the session record (it becomes rollout.jsonl), then every entry that is not the login or a declared one:
+  //           the databases (they hold every message and command of the session a second time), logs, shell snapshots
+  //   claude  what appeared in the writable folders of the home during the run
+  let movedSessions = null, homeLeft = null;
+  if (outerMode && cell.cli === 'codex' && codexHome) {
+    let threadId = null; try { threadId = readCodexStream(parseJsonl(readFileSync(streamFile, 'utf8')).rows).threadId; } catch { /* no stream */ }
+    movedSessions = moveSessions(codexHome, dir, threadId);
+    homeLeft = moveHomeLeftovers(codexHome, join(dir, 'cli-home-left'), codexKeeps);
+    if (codexLock) rmSync(codexLock, { force: true });
+  }
+  if (outerMode && cell.cli === 'claude' && claudeHome && homeBefore) homeLeft = moveNewEntries(claudeHome, claudeWrites, homeBefore, join(dir, 'cli-home-left'));
+  // how much the run left in its temp folder (a count, before the folder is removed): a CLI that never used it shows here
+  let runTempEntries = null; if (runTmp) { try { runTempEntries = readdirSync(runTmp).length; } catch { /* gone */ } }
+  const tempOutside = false;
 
   // 2. the snapshot: a copy at a place the solver was never told, made read-only. The solver's own copy is removed.
   const snapshotDir = join(dir, 'snapshot');
@@ -760,7 +1089,9 @@ export async function runCell(options) {
   const ctx = auditContext({ project: projectDir, work, copies, repos, taskset: taskset.private ? null : taskset.root, checkers: taskset.checkersDir, privateTasks: taskset.private ? taskset.root : null,
     // The Claude CLI gives its sandboxed Bash a TMPDIR of its own (a per-user folder, seen in stage 0), not the one of the runner.
     // <copies>/<random>/ holds the copy and nothing else, and the solver cannot write there: reading it shows nothing.
-    ownParent: true, home, cliHomes: [...new Set([claudeHome, codexHome, ...allHomes.map((entry) => entry.path)].filter(Boolean))], tmp: cell.cli === 'claude' && typeof process.getuid === 'function' ? `/tmp/claude-${process.getuid()}` : env.TMPDIR ?? null });
+    ownParent: true, home, cliHomes: [...new Set([claudeHome, codexHome, ...allHomes.map((entry) => entry.path)].filter(Boolean))],
+    // With the outer sandbox every process of the run has the temp folder of the run and can write to no other.
+    runTmp, tmp: outerMode ? runTmp : cell.cli === 'claude' && typeof process.getuid === 'function' ? `/tmp/claude-${process.getuid()}` : env.TMPDIR ?? null });
   if (ran.treeExited) {
     cpSync(projectDir, snapshotDir, { recursive: true, verbatimSymlinks: true });
     // Links are kept as they are, never followed: one that points out of the copy is a finding of the audit (step 4).
@@ -785,9 +1116,9 @@ export async function runCell(options) {
   // A Codex session leaves its record (rollout) in the Codex home: copied to the records, read from there.
   let rolloutRows = null, rolloutSha256 = null;
   if (cell.cli === 'codex') {
-    const rolloutSource = built.argv.includes('--ephemeral') || !codexHome ? null : findRollout(codexHome, readCodexStream(rows).threadId);
+    const rolloutSource = movedSessions ? movedSessions.rollout : built.argv.includes('--ephemeral') || !codexHome ? null : findRollout(codexHome, readCodexStream(rows).threadId);
     if (rolloutSource) {
-      copyFileSync(rolloutSource, join(dir, 'rollout.jsonl'));
+      if (!movedSessions) copyFileSync(rolloutSource, join(dir, 'rollout.jsonl'));
       const rolloutText = readFileSync(join(dir, 'rollout.jsonl'), 'utf8');
       rolloutSha256 = sha256(rolloutText); rolloutRows = parseJsonl(rolloutText).rows;
     }
@@ -795,7 +1126,8 @@ export async function runCell(options) {
 
   // 4. what the run left behind is read: usage and cost, model and effort, the answer-leak audit, the status.
   const { usage, cost, compactions, maxRequestInputTokens, verification, extra, requestSizes, audit, status, infraReason, detail } = assessRun({ cells, cell, rows, badLines, stderrText, rolloutRows,
-    launch: { argv: built.recorded, envNames }, ran, ctx, links, checker, price, codexHome, homeCustomisation, deny, denyDigest: digest });
+    launch: { argv: built.recorded, envNames, wrapper: launchRecord.wrapper }, ran, ctx, links, checker, price, codexHome, homeCustomisation, deny, denyDigest: digest,
+    outer: outer ? { record: outer, profileText: readFileSync(profileFile, 'utf8'), spec: readJson(join(dir, SPEC_FILE)).spec, network } : null, tempOutside });
   writeFileSync(join(dir, 'audit.json'), JSON.stringify(audit, null, 2) + '\n');
 
   const tier = price?.tier ?? null;
@@ -818,7 +1150,9 @@ export async function runCell(options) {
     compactions, maxRequestInputTokens, priceTier: tier ? { above: tier.above, requests: cost.overTier } : null,
     requestsOver272k: over(272000), requestsOver100k: over(100000),
     verification, audit, solverTreeExited: ran.treeExited, solverProcesses: ran.processes, streamBadLines: badLines, streamSha256, rolloutSha256,
-    cliVersion, bin: basename(binFile), argv: built.recorded, promptSha256: sha256(prompt), envNames, copiesApartFromRecords: Boolean(options.copies), ...extra,
+    cliVersion, bin: basename(binFile), wrapper: launchRecord.wrapper, argv: built.recorded, promptSha256: sha256(prompt), envNames, copiesApartFromRecords: Boolean(options.copies),
+    // the outer sandbox of the run: the hash of its profile, rule counts by category, the self-test, what the proxy saw. No path.
+    outerSandbox: outer ? { ...outer, network, sessionsMovedOut: movedSessions ? { rollout: movedSessions.rollout !== null, others: movedSessions.others } : null, homeEntriesMovedOut: homeLeft, runTempEntries } : null, ...extra,
   }, secrets);
   appendLedger(results, ledgerLine(result), secrets);
   writeFileSync(join(dir, 'result.json'), JSON.stringify(result, null, 2) + '\n');
@@ -827,11 +1161,12 @@ export async function runCell(options) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
-    const a = parseArgs(process.argv.slice(2), ['smoke', 'dry-run', 'codex-ephemeral', 'rerun-uncounted']);
+    const given = process.argv.slice(2);
+    const a = parseArgs(given.length === 1 && given[0] === '--args-stdin' ? JSON.parse(readFileSync(0, 'utf8')).map(String) : given, ['smoke', 'dry-run', 'codex-ephemeral', 'rerun-uncounted', 'clear-codex-home']);
     if (a.cell && a.task && !a['dry-run'] && !a.copies) throw new Error('--copies is required: a folder of its own for the project copies, outside every git repository, neither inside nor above --work');
-    if (!a.cell || !a.task) throw new Error('usage: run-cell.mjs --cell <id> --task <id> --work <dir> --copies <dir> --results <dir> [--rep 1] [--attempt 1] [--smoke] [--timeout-minutes <n, with --smoke only>] [--claude-bin <file>] [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir>] [--rerun-uncounted] [--dry-run]');
+    if (!a.cell || !a.task) throw new Error('usage: run-cell.mjs --cell <id> --task <id> --work <dir> --copies <dir> --results <dir> [--rep 1] [--attempt 1] [--smoke] [--timeout-minutes <n, with --smoke only>] [--claude-bin <file>] [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir>] [--rerun-uncounted] [--clear-codex-home] [--dry-run]');
     const result = await runCell({ cell: a.cell, task: a.task, work: a.work, copies: a.copies, results: a.results, rep: a.rep, attempt: a.attempt, smoke: a.smoke, timeoutMinutes: a['timeout-minutes'],
-      claudeBin: a['claude-bin'], codexBin: a['codex-bin'], codexEphemeral: a['codex-ephemeral'], privateTasks: a['private-tasks'], rerunUncounted: a['rerun-uncounted'], dryRun: a['dry-run'] });
+      claudeBin: a['claude-bin'], codexBin: a['codex-bin'], codexEphemeral: a['codex-ephemeral'], privateTasks: a['private-tasks'], rerunUncounted: a['rerun-uncounted'], clearCodexHome: a['clear-codex-home'], dryRun: a['dry-run'] });
     if (result.dryRun) console.log(JSON.stringify(result, null, 2));
     else console.log(JSON.stringify({ cell: result.cell, task: result.task, status: result.status, statusDetail: result.statusDetail, infraReason: result.infraReason, pass: result.checker?.passed ?? null,
       costUsd: result.cost.usd ?? [result.cost.lowerUsd, result.cost.upperUsd], wallSeconds: result.wallSeconds, audit: result.audit.verdict }));

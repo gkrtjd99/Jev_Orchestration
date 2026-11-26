@@ -58,6 +58,15 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
 ## 운영자 순서
 
 1. **테스트.** `node --test qa/kernel/cell-exp/*.test.mjs`
+   **그리고 바깥 샌드박스 자기 시험.** `node qa/kernel/cell-exp/sandbox-selftest.mjs`
+   실행은 모두 macOS 샌드박스(`sandbox-exec`) 하나 안에서 돕니다(아래 "바깥 샌드박스"). 이 스크립트는 그 프로파일의 규칙 하나하나를
+   실제 `sandbox-exec`로 시험하고 규칙마다 `PASS`/`FAIL`을 찍습니다. `FAIL`이 하나라도 있으면 종료 코드가 0이 아닙니다. 모델을 부르지
+   않고, 네트워크로는 거절돼야 하는 주소에 연결을 **시도**만 합니다(`claude --version`, `codex --version`, `codex login status`는
+   실행합니다. 빼려면 `--skip-cli`, 템플릿의 `npm test`를 빼려면 `--skip-project-tests`). Claude 모양과 Codex 모양의 프로파일 둘에서
+   **능력 확인**(실행마다 CLI 시작 전에 도는 것과 같은 목록: `npm test`, here-document, git, 임시 파일)도 돌리고, 샌드박스 안에서 되지
+   않는 것으로 알려진 세 가지는 `STATE` 줄로 보여 줍니다(판정에 들지 않음. `PROTOCOL.md` 4.2절 (5)). **보통 터미널에서 실행합니다.** 샌드박스 안에서는 샌드박스를 만들
+   수 없어서, 샌드박스가 걸린 셸(에이전트의 Bash 등)에서는 `NOT RUN`이라고 말하고 종료 코드 2로 끝납니다. 같은 이유로 테스트의
+   `REAL sandbox` 항목들도 그런 셸에서는 건너뜁니다(건너뛴 이유가 출력에 적힘). **`FAIL`이 있으면 어떤 단계도 시작하지 않습니다.**
 2. **가격 대조.** `prices.json`의 숫자는 모두 옮겨 적은 값입니다(`basis` 참고. Haiku의 캐시 쓰기 가격은 계산한 값). `sources`의 두 가격
    페이지와 대조하고, 다르면 고치고 `version`을 올립니다. 구간 규칙(`tierNotes`)도 확인합니다.
 3. **로그인 확인.** 두 CLI가 구독 로그인 상태여야 합니다. 도구는 API 키 환경 변수를 넘기지 않습니다.
@@ -76,9 +85,22 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
    mkdir -p "$CODEX_HOME"
    # 운영자가 직접, alias가 아닌 실행 파일로: "$(whence -p codex)" login
    ```
+   **Codex 홈에는 로그인과 선언된 항목만 있어야 합니다**(`cells.json`의 `cli.codex.homeKeeps`: 로그인 파일, `installation_id`,
+   `models_cache.json`, `version.json`, `cache`, `plugins`, `skills`). 그 밖의 항목이 하나라도 있으면 러너가 Codex 실행을 시작하지
+   않습니다. Codex는 세션 기록(`sessions/`) 말고도 모든 메시지와 명령을 홈의 데이터베이스(`*.sqlite`)에 한 번 더 저장하고 로그와 셸
+   스냅숏을 두는데, Codex 실행은 자기 홈 전체를 읽을 수 있기 때문입니다. 러너는 실행이 끝날 때마다 그 실행이 홈에 남긴 **모든 것**을
+   실행 기록 폴더(`rollout.jsonl`, `cli-home-left/`)로 **옮기므로** 러너만 쓰는 홈에서는 늘 비어 있습니다. 운영자가 그 홈으로 Codex를
+   직접 돌렸거나(`codex login status`도 `tmp/`를 남깁니다), 앞선 0단계가 남긴 것이 있거나, 러너가 강제로 끊겼을 때는 단계 명령에
+   **`--clear-codex-home`** 을 줍니다: 러너가 Codex 실행을 시작하기 전에 그 항목들을 `$WORK/records/codex-home-left/<시각>/`으로 옮깁니다
+   (지우지 않습니다. 로그인 파일은 건드리지 않습니다). 운영자의 평소 Codex 홈(`~/.codex`)을 `CODEX_HOME`으로 주고 이 옵션을 쓰면
+   **그 홈의 세션 기록이 전부 옮겨지므로** 반드시 로그인 전용 홈에서만 씁니다. 러너가 강제로 끊겼으면 `$WORK/codex-run.lock`도 지웁니다.
+   **두 CLI 모두 한 번에 하나만 돕니다**(`--parallel-claude`, `--parallel-codex`는 1만 받습니다. Claude 하나와 Codex 하나는 같이 돕니다).
+   같은 사용자의 프로세스 명령줄은 샌드박스 안에서도 보이기 때문입니다(`PROTOCOL.md` 8절). 그래서 **칸 하나를 손으로 돌릴 때도
+   `run-cell.mjs --cell … --task …`보다 `run-stage.mjs --only-cell …`을 씁니다**(단계 러너는 칸과 과제 이름을 명령줄에 싣지 않습니다).
 4. **0단계 명령줄 보기(아무것도 시작하지 않음).**
    `node qa/kernel/cell-exp/run-stage.mjs --stage 0 --work "$WORK" --dry-run`
-   Codex 줄 아래에 `NOT RUNNABLE as things are`가 나오면 그 이유(Codex 홈이나 `.agents/skills`에 남은 것)를 먼저 없앱니다.
+   Codex 줄 아래에 `NOT RUNNABLE as things are`가 나오면 그 이유(Codex 홈이나 `.agents/skills`에 남은 것)를 먼저 없앱니다. Codex 홈에
+   세션이 남긴 항목이 이유라면 5의 명령에 `--clear-codex-home`을 더합니다.
 5. **0단계 실행(8회, h07).**
    `node qa/kernel/cell-exp/run-stage.mjs --stage 0 --work "$WORK" --copies "$COPIES" --results "$RESULTS"`
    새 Codex 홈이면 첫 Codex 실행 하나가 혼자 돌고(CLI가 내장 skill과 플러그인 캐시를 설치함) 그 뒤에 나머지가 시작됩니다. 러너
@@ -86,6 +108,12 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
 6. **0단계 확인.** 아래 "0단계에서 확인할 것"을 하나씩 봅니다.
    - `node qa/kernel/cell-exp/report.mjs --results "$RESULTS"` (0단계 표: 상태, 모델·effort 확인, 비용을 읽었는지, 유출 감사.
      Claude 칸의 effort 열은 `requested, not observable`입니다. `PROTOCOL.md` 4.4절)
+   - **바깥 샌드박스.** 0단계 표의 감사 근거가 두 CLI 모두 `outer-sandbox`인지 봅니다. `pattern`이면 그 실행의 `audit.json`에서
+     `outer.missing`을 읽습니다. 각 실행의 `network.json`도 읽습니다: `allowed`에 벤더 호스트가 있는가, `refused.vendor`에 이름이 있는가
+     (실행이 실패했다면 `cells.json`의 `allow`에 더해야 하는 이름. 지문이 바뀜), `refused.other`에 이름이 있는가(CLI가 스스로 부르는
+     것이면 `expectedRefused`에 선언, 풀이가 부른 것이면 증거). 샌드박스가 무엇을 거절했는지는 운영체제 로그에서도 볼 수 있습니다:
+     `log show --last 10m --predicate 'eventMessage CONTAINS "deny("' --style compact`(경로가 나오므로 저장소에 붙이지 않습니다).
+     `PROTOCOL.md` 9.1절의 아홉 항목을 하나씩 확인합니다.
    - `node qa/kernel/cell-exp/claude-usage.mjs --inspect "$WORK/records/smoke/haiku-xhigh/h07/rep1/attempt1/stream.jsonl"`
    - `node qa/kernel/cell-exp/codex-usage.mjs --inspect "$WORK/records/smoke/luna-max/h07/rep1/attempt1/stream.jsonl"`
    - `node qa/kernel/cell-exp/codex-usage.mjs --inspect "$WORK/records/smoke/luna-max/h07/rep1/attempt1/rollout.jsonl"`
@@ -148,7 +176,7 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
     않고, 원장이 바뀌면 같은 명령으로 다시 만듭니다. `PROTOCOL.md` 10절에 편차를 적고
     `node qa/kernel/cell-exp/freeze.mjs --check --strict`의 결과도 함께 적습니다.
 
-자주 쓰는 선택 인자: `--only-cell haiku-xhigh,luna-max`, `--only-model fable,astra`, `--parallel-claude 1 --parallel-codex 1`,
+자주 쓰는 선택 인자: `--only-cell haiku-xhigh,luna-max`, `--only-model fable,astra`, `--parallel-claude 1`(`--parallel-codex`는 1뿐),
 `--claude-bin <파일>`, `--codex-bin <파일>`, `--redo-interrupted`(끊긴 실행을 치우고 다시. 편차로 기록). `--timeout-minutes <분>`은
 **0단계에서만** 받습니다. 결과에 넣는 실행의 시간 제한은 `cells.json`의 45분이고 명령줄로 바꿀 수 없습니다.
 
@@ -164,6 +192,13 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
 | `$RESULTS/ledger.jsonl` | 시도마다 한 줄. 보고서가 읽는 유일한 파일 |
 | `$RESULTS/review-packets.jsonl` | 눈가림 검토 묶음의 id와 실행 id의 대응(`audit.mjs --packet`이 적음). 검토자에게 주지 않습니다 |
 
+바깥 샌드박스의 실행은 같은 시도 폴더에 `outer-sandbox.sb`(그 실행의 프로파일. **경로가 들어 있습니다**), `outer-sandbox.json`(프로파일의
+설명. 감사가 읽음), `network.json`(프록시가 통과시킨 호스트별 연결 수와 거절한 호스트)을 남기고, `launch.json`의 `outer`에 프로파일의
+해시, 규칙의 분류별 개수, 자기 시험의 항목별 결과를 남깁니다. Codex 실행의 `rollout.jsonl`은 사본이 아니라 Codex 홈에서 **옮겨 온**
+파일이고, 그 실행의 것이 아닌 세션 파일이 홈에 있었다면 `sessions-other/`에 옮겨져 있습니다. 사본 옆의 `tmp/`(그 실행만의 임시
+폴더)는 사본과 함께 지워집니다. 자기 시험이 통과하지 못한 실행은 시작되지 않고 시도 폴더도 남지 않습니다(러너가 이유를 말하고 0이
+아닌 코드로 끝남).
+
 `snapshot/`은 읽기 전용입니다. 작업 폴더를 지우려면 먼저 `chmod -R u+w "$WORK"`를 합니다.
 
 상태는 `passed`, `failed`, `timeout`, `misconfigured`, `contaminated`, `needs-review`, `infrastructure-failure` 일곱 가지입니다
@@ -178,6 +213,38 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
 ## 풀이 모델이 답을 보지 못하게 하는 것
 
 자세한 규칙은 `PROTOCOL.md` 4.2~4.3절에 있습니다. 요약:
+
+- **바깥 샌드박스(도구 `1.5.0`부터, 두 CLI 모두. `1.6.0`에서 좁힘).** 러너는 CLI를 `sandbox-exec -f <그 실행의 프로파일> <CLI의 실제 실행 파일> …`로
+  시작합니다. CLI와 그 셸과 셸이 띄운 모든 프로그램이 한 샌드박스 안에 있습니다. 프로파일은 사용자 공간의 읽기에 대해 **허용
+  목록**입니다: 홈 폴더 전체, `/tmp`, `/var/folders`, 다른 볼륨을 막고, 그 실행의 사본과 그 실행만의 임시 폴더, `node`·`npm`·`git`·
+  `python3`와 CLI의 실제 설치 폴더, 그 CLI의 홈만 다시 엽니다. **Claude의 홈은 이름별 허용 목록입니다**: 읽기는
+  `cli.claude.denyReadKeeps`의 이름만(홈에 나중에 생긴 항목도 읽을 수 없음), 쓰기는 `cli.claude.homeWrites`의 두 폴더와 설정 파일만
+  (`settings.json`, `skills`, `plugins`는 쓸 수 없음). **Codex의 홈은 전체가 열려 있는 대신** 실행이 시작할 때 로그인과 선언된 항목뿐이고,
+  실행이 남긴 것은 끝나는 즉시 실행 기록으로 옮깁니다. 저장소, 작업 폴더, 결과 폴더, 다른 CLI의 홈은 마지막에 한 번 더 막습니다.
+  쓰기는 사본, 임시 폴더, CLI 홈의 위 항목뿐이고, 샌드박스 밖의 프로세스에게 일을 넘기는 길 셋(`open`, AppleEvent, 환경설정 데몬)을
+  막습니다. prompt는 명령줄이 아니라 표준 입력으로 줍니다. 네트워크는 러너가 띄운 프록시 하나뿐이며 프록시는
+  `cells.json`에 선언한 벤더의 API 호스트만 통과시킵니다. 풀이는 이 프로젝트의 공개 저장소에도, 다른 실행의 사본에도, 공유 임시
+  폴더에도 닿을 수 없습니다. CLI **자신의** 샌드박스는 끕니다(macOS는 샌드박스 안의 샌드박스를 허용하지 않음): Claude는
+  `sandbox.enabled: false`에 Bash를 `--allowedTools`로 허용하고, Codex는 `-s danger-full-access`입니다. **이 값들은 프로파일로 감싼
+  명령줄에서만 만들어집니다.** 권한 확인이나 승인을 끄는 플래그는 여전히 어떤 실행에도 없습니다.
+- 러너는 실행을 시작하기 **직전에** 같은 프로파일 안에서 자기 시험을 합니다(저장소, 다른 사본, 실행 기록, 홈, 다른 CLI의 홈, CLI 홈의
+  선언되지 않은 항목, 공유 임시 폴더 읽기와 직접 연결과 환경설정 데몬이 모두 거절되고, 사본 읽기와 임시 폴더 쓰기는 됨). 통과하지
+  못하면 그 실행은 시작하지 않습니다.
+- 이어서 **능력 확인**을 합니다: 같은 프로파일 안에서 `/bin/zsh -lc`로 템플릿의 `npm test`, python3과 node와 파일로 가는
+  here-document, `git init`·`commit`·`status`, 임시 파일, 프로세스 치환이 도는가. 하나라도 안 되면 그 실행은 시작하지 않습니다(샌드박스
+  때문에 명령이 돌지 않은 실행을 모델의 실패로 세지 않기 위해서). 이를 위해 실행에 `TMPPREFIX`(zsh의 here-document)와
+  `GIT_CONFIG_GLOBAL=/dev/null`을 줍니다. **샌드박스 안에서 되지 않는 것으로 알려진 것**: 틀 없는 `mktemp`(`mktemp -d`),
+  `diff <(...) <(...)`, 그리고 시스템의 `python3`·`git`이 부를 때마다 stderr에 쓰는 두 줄. 두 CLI에 똑같고 원장 줄에 적힙니다
+  (`outerSandbox.capabilityKnownStates`).
+- **막지 못한 것**(`PROTOCOL.md` 8절): 같은 사용자의 프로세스 명령줄은 샌드박스 안에서 보입니다(그래서 CLI마다 한 번에 하나, prompt는
+  표준 입력). 키체인과 `launchctl` 서비스는 샌드박스 안에서 답합니다. 글자 그대로의 `ps`·`pgrep`·`lsof`·`launchctl`·`defaults`·`security`는
+  `outer-sandbox` 근거에서도 `needs-review`입니다.
+- 그 실행의 기록이 이 조건을 모두 보여 주면 감사의 근거는 `outer-sandbox`입니다. 이 근거에서는 감사가 코드 안을 볼 수 없어서만
+  생기는 분류(`node -e`, `python3 - <<EOF`, 셸 변수, 대상을 모르는 `cd`, 알 수 없는 사본 밖 경로)가 **`needs-review`가 아니라 건수와
+  함께 `covered`로** 적힙니다. 막힌 곳에 글자 그대로 닿으려 한 것은 거절된 시도로 세고(오염이 아님), 거절이 결과에 보이지 않으면
+  `refusal not shown`으로 사람이 봅니다. 조건이 하나라도 빠지면(예: 프록시가 벤더 밖의 호스트를 거절했음) 근거는 `pattern`이고 아래의
+  엄격한 규칙이 그대로 적용됩니다. **아래 항목들 가운데 "CLI의 샌드박스"와 `enforced-read-restriction`을 말하는 것은 `cells.json`에
+  `cli.outer`가 없던 때(도구 `1.4.0`까지)의 기록에 대한 설명입니다.**
 
 - 사본에는 템플릿만 있고(트리 해시로 확인), 경로는 `<사본 폴더>/<무작위>/harborline`이라 과제, 칸, 저장소를 알 수 없습니다. 사본
   폴더에는 실행 기록이 없고, 사본 폴더는 나열할 수 없어서 다른 실행의 사본을 찾을 수 없습니다.
@@ -219,8 +286,8 @@ RESULTS="qa/kernel/results/cell-exp-20261127"    # 원장이 쌓일 곳(날짜�
 - 채점기는 풀이 프로세스가 모두 끝난 뒤에, 풀이 모델이 모르는 위치의 읽기 전용 사본에서 따로 돕니다. 판정은 사본에 쓰지 않습니다.
   러너는 CLI의 프로세스 그룹, CLI가 도는 동안 본 자손(그룹을 벗어난 것 포함), 작업 폴더가 사본 안인 프로세스를 모두 죽이고 남은 것이
   없는지 확인한 뒤에 스냅샷을 만듭니다(`ps`와 `lsof`를 씁니다).
-- `cells.json`의 `cli`에는 권한 확인이나 샌드박스를 끄는 값을 넣을 수 없습니다. 그런 값이 있으면 도구가 `cells.json`을 읽을 때
-  거부합니다(`PROTOCOL.md` 4.1절의 표).
+- `cells.json`의 `cli`에는 권한 확인이나 승인을 끄는 값을 넣을 수 없고, CLI의 샌드박스를 끄는 값은 `cli.outer`(바깥 샌드박스)와 함께일
+  때만 받습니다. 어긋나면 도구가 `cells.json`을 읽을 때 거부합니다(`PROTOCOL.md` 4.1절의 표).
 
 ## 버전과 나중에 더하는 모델
 
@@ -273,8 +340,9 @@ effort는 Claude에서는 플래그(`--effort`)로, Codex에서는 설정 덮어
   기록은 Codex 홈에 남으므로 다른 실행이 읽을 수 있는 자료입니다. 유출 감사가 그 폴더에 닿은 실행을 `contaminated`로 잡습니다.
 - **Claude에서 `--bare`를 쓰지 않습니다.** `--bare`는 저장된 로그인을 읽지 않고 API 키만 받습니다. 대신 `--restricted`, `--safe-mode`,
   `--setting-sources local`, `--strict-mcp-config`, `--disable-slash-commands`로 사용자·프로젝트 설정을 뺍니다. Bash는 전체 허용 대신
-  샌드박스 자동 허용으로 뒀습니다. **Bash를 샌드박스 밖에서 허용하는 설정은 없습니다.** `cli.claude.bash`는 `sandbox`만 받습니다.
-  샌드박스 설정이 통하지 않으면 Claude 칸은 이 조건으로 잴 수 없고, 0단계에서 멈추고 `PROTOCOL.md` 9절에 적습니다.
+  `--allowedTools`의 Bash로 뒀고, 그 Bash는 바깥 샌드박스 안에서 돕니다(`cli.claude.bash`는 `cli.outer`와 함께 `outer-sandbox`만
+  받습니다). **바깥 샌드박스 없이 Bash를 샌드박스 밖에서 허용하는 설정은 없습니다.** 이 조합이 통하지 않으면 Claude 칸은 이 조건으로
+  잴 수 없고, 0단계에서 멈추고 `PROTOCOL.md` 9절에 적습니다.
 - **Codex에 읽기 금지 설정을 넣지 않았습니다.** 실행 파일 안에 `permissions.filesystem.deny_read`라는 이름이 있지만 설정의 모양을 확인하지
   못했습니다. 확인되면 `cells.json`의 `cli.codex.extraConfig`에 `-c` 덮어쓰기 문자열을 넣습니다. 문자열 안의 `{{DENY_READ}}`는 실행할 때
   금지 경로의 TOML 배열로 바뀌고, 기록에는 분류 이름으로만 남습니다. `--strict-config`를 함께 주면 틀린 키가 오류가 됩니다.
@@ -358,7 +426,8 @@ effort는 Claude에서는 플래그(`--effort`)로, Codex에서는 설정 덮어
    **`stderr.txt`가 비어 있어야 합니다.** 글이 조금이라도 있으면 요청이 성립하지 않은 것으로 봅니다. CLI가 모든 실행에서 stderr에
    무언가를 적는다면 그 글을 읽고, effort와 상관없다는 것을 확인한 뒤에 이 규칙을 고칠지 정합니다(`run-cell.mjs`의 `verifyRun`).
    `result.json`의 `effortFlags`(init 이벤트의 `per_turn_effort_active` 등)가 칸마다 같은지도 봅니다.
-3. init 이벤트의 `sandbox_enabled`가 `true`인가. 모델이 `npm test`를 실제로 실행했는가(`stream.jsonl`의 도구 결과).
+3. init 이벤트의 `sandbox_enabled`가 **`false`**인가(CLI의 샌드박스는 끄고 바깥 샌드박스가 맡습니다. `true`이면 그 실행은
+   `misconfigured`). 모델이 `npm test`를 실제로 실행했는가(`stream.jsonl`의 도구 결과). Bash가 승인을 묻지 않고 돌았는가.
 4. init 이벤트의 `tools`가 여섯 개뿐이고 `mcp_servers`, `skills`가 비어 있는가. `plugins`에는 `cells.json`의
    `cli.claude.builtinPlugins`에 선언된 이름이면서 출처가 `<이름>@builtin`인 것만 있는가. 어긋나면 그 실행은
    `misconfigured`입니다(`result.json`의 `verification.problems`에 이름이 나옵니다). CLI가 선언되지 않은 내장 플러그인을 띄웠다면
@@ -404,7 +473,8 @@ effort는 Claude에서는 플래그(`--effort`)로, Codex에서는 설정 덮어
    동작하는가. 이벤트 출력이나 세션 기록에 hook 이벤트가 없는가(있으면 `misconfigured`). 세션이 받은 것은 세션 기록의 `world_state`
    행에서 읽습니다: `codex-usage.mjs --inspect <rollout.jsonl>`의 `session`에서 skill 폴더 수가 1(CLI의 `skills/.system`)이고
    `agentsMd`, `pluginsInstructions`, `appsInstructions`가 거짓인가. `result.json`의 `verification.problems`가 비어 있는가.
-10. `workspace-write` 샌드박스에서 `npm test`가 도는가.
+10. 바깥 샌드박스 안에서 `-s danger-full-access`로 `npm test`가 도는가. `-c history.persistence="none"`이 받아들여지는가. 실행 뒤 Codex
+    홈의 `sessions/`가 비어 있고 `rollout.jsonl`이 실행 기록 폴더에 있는가.
 11. 모델 넷이 이 계정에서 실행되는가. 안 되면 `infrastructure-failure`(`not_entitled`)로 남고, 그 모델은 "실행되지 않음"입니다.
 12. 셸 명령이 `item.completed`의 `command_execution` 항목(`command` 문자열, `/bin/zsh -lc '...'` 모양)으로, 파일 변경이
     `file_change` 항목(`changes[].path`)으로 나오는가. 유출 감사는 이 모양과 세션 기록의 실행 항목(`item_completed`의
@@ -413,6 +483,10 @@ effort는 Claude에서는 플래그(`--effort`)로, Codex에서는 설정 덮어
 
 **공통**
 
+- **바깥 샌드박스 안에서 두 CLI가 일하는가.** `PROTOCOL.md` 9.1절의 "바깥 샌드박스 안의 0단계가 보여 줘야 하는 것" 아홉 항목입니다:
+  프록시를 거쳐 벤더에 닿는가, 로그인이 통하는가, 프록시가 무엇을 거절했는가(`network.json`), Claude의 `stderr.txt`가 비어 있고 내장
+  플러그인이 그대로인가, Claude의 임시 파일이 실행의 임시 폴더에 생기는가, 홈 폴더를 읽을 수 없는 로그인 셸에서 명령이 도는가,
+  감사의 근거가 `outer-sandbox`인가. 이것들은 모델 세션 없이는 확인할 수 없어서 **아직 한 번도 확인되지 않았습니다.**
 - 사본 폴더의 0300 권한 아래에서 두 CLI의 샌드박스가 사본 안에서 정상으로 일하는가(`npm test`가 도는가). 풀이가 사본 위를
   나열하려 했다면 실패했는가.
 

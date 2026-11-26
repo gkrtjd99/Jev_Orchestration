@@ -9,8 +9,11 @@ import test from 'node:test';
 import { NARROWED_BY_ENFORCEMENT, PACKETS_FILE, REQUIRED_DENY, auditContext, auditRun, buildPackets, classifyPath, denyDigest, enforcementOf, neutralText, packetOfRun, readWasRefused, runIdOfPacket, scanCommand, withoutCellNames } from './audit.mjs';
 import { LEDGER_FILE, appendLedger, attemptDir, cellInfo, cliProblem, here, loadCells, readLedger, repositoryRoots } from './lib.mjs';
 import { buildLaunch, denyList, experimentHomes, runCell } from './run-cell.mjs';
+import { ownSandboxCells } from './test-doubles.mjs';
 
-const cells = loadCells();
+// The read restriction of the CLI's OWN sandbox exists only in the shape of cells.json without the outer sandbox
+// (each CLI in its own sandbox): these tests are about that shape. The outer sandbox has outer-sandbox.test.mjs.
+const cells = ownSandboxCells(loadCells());
 const COPY = '/w/ws/abc/harborline', TEMP = '/tmp/claude-501';
 // the places of a run as the runner lays them out: the copies apart from the records, the folder above the copy its own
 const ctxOf = (extra = {}) => auditContext({ project: COPY, work: '/k', copies: '/w/ws', records: '/k/records', repos: ['/h/repo'], taskset: '/h/repo/qa/ts', checkers: '/h/repo/qa/ts/checkers', home: '/h', tmp: TEMP,
@@ -531,7 +534,7 @@ test('runner: the homes of the runner\'s own environment reach the deny list of 
   try {
     const home = join(root, 'home'), cx = join(root, 'cx-alt'), work = join(root, 'wk'), copies = join(root, 'pj'), results = join(root, 'out');
     for (const dir of [join(home, '.claude', 'file-history'), join(cx, 'sessions')]) mkdirSync(dir, { recursive: true });
-    const tagsOf = (plan) => JSON.parse(plan.argv[plan.argv.indexOf('--settings') + 1]).sandbox.filesystem.denyRead;
+    const tagsOf = (plan) => JSON.parse(plan.argv[plan.argv.indexOf('--settings') + 1]).permissions.deny.map((rule) => /^Read\(\/(<[^>]+>)/.exec(rule)[1]);
     const count = (tags, tag) => tags.filter((t) => t === tag).length;
     // The operator exports CODEX_HOME for the Codex runs. The Claude child does not get the variable (childEnv), and
     // the folder it names - the sessions of the other vendor's runs on the same tasks - is denied all the same.
