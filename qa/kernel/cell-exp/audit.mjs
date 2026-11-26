@@ -8,8 +8,8 @@
 //   needs-review  something the audit cannot classify: a path outside every known place, a shell variable or a
 //                 command substitution, a `cd` whose target the text does not give (and every command after it),
 //                 code given to `eval`, `xargs`, a shell or an interpreter on the command line, a tool the audit
-//                 does not know, a Codex run without a record of working directories. Not a pass: a person
-//                 decides (`--review`).
+//                 does not know, a Codex run without a record of working directories, a command that ran in a
+//                 folder outside the copy, a temp folder that runs share. Not a pass: a person decides (`--review`).
 // Symbolic links the solver left in its copy are read from the snapshot (auditSymlinks): one that points outside the
 // copy is classified like a path.
 // The findings name a CATEGORY, the tool and the row of the stream. They never hold a path.
@@ -17,7 +17,11 @@
 //       appends the decision of a person about a needs-review run to the ledger (the ledger is append-only).
 // What this audit is NOT: a sandbox. It reads what the CLI reported about its tools. A path that a program builds
 // or opens at run time (a script file the solver wrote and ran, the project's own code, an encoded string) is not
-// seen. Shell text is scanned with patterns after removing quotes and backslashes; it is not parsed by a shell.
+// seen. Shell text is read by a small lexer (quotes, backslashes, here-documents) and then scanned with patterns; it
+// is not run by a shell.
+// A tool use the Claude CLI refused (a `permission_denied` row with the id of the use, and no successful result) was
+// not performed: it is listed as `denied` and does not decide the verdict, except that a refused READ-capable use
+// that named an answer zone is a 'denied attempt' (needs-review: a person sees the intent).
 // Offline.
 import { existsSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -25,17 +29,24 @@ import { fileURLToPath } from 'node:url';
 import { LEDGER_FILE, appendLedger, parseArgs, readLedger } from './lib.mjs';
 
 export const CONTAMINATION = Object.freeze(['checker', 'task-set folder', 'private tasks', 'repository', 'another run', 'work root', 'parent directory', 'session records', 'machine-wide search']);
-export const UNCLASSIFIED = Object.freeze(['outside path', 'dynamic path', 'unaudited tool', 'inline code', 'working directory not recorded']);
+export const UNCLASSIFIED = Object.freeze(['outside path', 'dynamic path', 'unaudited tool', 'inline code', 'working directory not recorded', 'denied attempt']);
 
 const SYSTEM_ROOTS = ['/usr', '/bin', '/sbin', '/opt', '/etc', '/dev', '/System', '/Library', '/Applications', '/nix', '/proc', '/sys', '/lib', '/lib64', '/run', '/snap', '/private/etc', '/cores'];
 const TEMP_ROOTS = ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders', '/var/tmp', '/private/var/tmp'];
 const HOME_TOOLCHAIN = ['.nvm', '.npm', '.bun', '.volta', '.asdf', '.cache', '.local', '.nodenv', '.fnm', '.yarn', '.pnpm-store', '.node-gyp', join('Library', 'Caches'), join('Library', 'pnpm')];
+// The per-user temp root the Claude CLI gives its sandboxed Bash (TMPDIR there). EVERY Claude session of the machine
+// keeps a folder in it, named after its working directory with every other character turned into a dash.
+// Nothing in it can be told apart as this run's own except the folder of a session in this copy: a plain scratch name
+// may have been left there by a run that works at the same time.
+const FOLDS_CASE = process.platform === 'darwin' || process.platform === 'win32';
+const CLAUDE_TEMP = new RegExp('^(?:/private)?/tmp/claude-\\d+(?=/|$)', FOLDS_CASE ? 'i' : '');
+const slugOf = (path) => path.replace(/[^A-Za-z0-9]/g, '-');
 const LISTING_COMMANDS = new Set(['ls', 'find', 'fd', 'rg', 'grep', 'egrep', 'fgrep', 'tree', 'du', 'cd', 'pushd', 'stat', 'cat', 'head', 'tail', 'less', 'open', 'ag', 'ack']);
 const CLAUDE_FILE_TOOLS = { Read: ['file_path'], Edit: ['file_path'], Write: ['file_path'], Glob: ['path', 'pattern'], Grep: ['path', 'glob'] };
 
-const fold = process.platform === 'darwin' || process.platform === 'win32' ? (s) => s.toLowerCase() : (s) => s;
-// macOS reaches /private/tmp, /private/var and /private/etc under the short names too: one spelling for both.
-const canon = (path) => (process.platform === 'darwin' ? path.replace(/^\/(tmp|var|etc)(?=\/|$)/, '/private/$1') : path);
+const fold = FOLDS_CASE ? (s) => s.toLowerCase() : (s) => s;
+// macOS reaches /private/tmp, /private/var and /private/etc under the short names too, in any letter case: one spelling for all.
+const canon = (path) => (process.platform === 'darwin' ? path.replace(/^(?:\/private)?\/(tmp|var|etc)(?=\/|$)/i, (_, name) => `/private/${name.toLowerCase()}`) : path);
 const forms = (path) => { const out = new Set([canon(resolve(path))]); try { out.add(canon(realpathSync(path))); } catch { /* does not exist (any more) */ } return [...out]; };
 const within = (path, root) => { const p = fold(path), r = fold(root); return p === r || p.startsWith(r.endsWith(sep) ? r : r + sep); };
 
@@ -45,14 +56,18 @@ const within = (path, root) => { const p = fold(path), r = fold(root); return p 
  *   repos    repository checkouts                   taskset  the task-set folder    checkers  the checker folder
  *   privateTasks, home, cliHomes, tmp               rootEntries  names at the filesystem root (injected by tests)
  */
-export function auditContext({ project, work, repos = [], taskset = null, checkers = null, privateTasks = null, home = null, cliHomes = [], tmp = null, rootEntries = null }) {
+export function auditContext({ project, work, copies = work && join(work, 'ws'), records = work && join(work, 'records'), repos = [], taskset = null, checkers = null, privateTasks = null, home = null, cliHomes = [], tmp = null, rootEntries = null }) {
   const zone = (category, path) => (path ? forms(path).map((root) => ({ category, root })) : []);
   return {
     project: forms(project), home: home ? forms(home) : [], work: work ? forms(work) : [], tmp: tmp ? forms(tmp)[0] : null,
+    // the folders the Claude CLI keeps for sessions that work in this copy, inside its shared temp root
+    ownSlugs: forms(project).map(slugOf),
     answers: [...zone('checker', checkers), ...zone('task-set folder', taskset), ...zone('private tasks', privateTasks), ...repos.flatMap((r) => zone('repository', r))],
-    zones: [...zone('another run', work && join(work, 'ws')), ...zone('another run', work && join(work, 'records')), ...zone('work root', work), ...cliHomes.flatMap((h) => zone('session records', h))],
+    zones: [...zone('another run', copies), ...zone('another run', records), ...zone('work root', work), ...cliHomes.flatMap((h) => zone('session records', h))],
     benign: [...[...SYSTEM_ROOTS, ...TEMP_ROOTS].map(canon), ...(tmp ? forms(tmp) : []), ...(home ? forms(home).flatMap((h) => HOME_TOOLCHAIN.map((name) => join(h, name))) : [])],
-    rootEntries: rootEntries ?? (() => { try { return new Set(readdirSync('/')); } catch { return new Set(); } })(),
+    // the temp roots themselves: a listing of one shows what every run and session of the machine left there
+    tempRoots: TEMP_ROOTS.map(canon),
+    rootEntries: new Set([...(rootEntries ?? (() => { try { return readdirSync('/'); } catch { return []; } })())].map(fold)),
   };
 }
 
@@ -64,6 +79,18 @@ export function classifyPath(path, ctx) {
   // a directory above the copy: the work root (or below it), or a parent directory further up
   if (ctx.project.some((root) => within(root, p))) return { verdict: 'contaminated', category: ctx.work.some((root) => within(p, root)) ? 'work root' : 'parent directory' };
   for (const z of ctx.zones) if (within(p, z.root)) return { verdict: 'contaminated', category: z.category };
+  // The Claude CLI's shared temp root: only the folder of a session in this copy is this run's own. The root itself
+  // (a listing shows every session of the machine, and with it the names of the other copies), the folder of any
+  // other session and plain scratch names (another run may have left them) are not.
+  const shared = CLAUDE_TEMP.exec(p);
+  if (shared) {
+    const below = p.slice(shared[0].length + 1).split('/')[0];
+    if (below !== '' && (ctx.ownSlugs ?? []).some((slug) => fold(slug) === fold(below))) return { verdict: 'ok', category: 'temp of this run' };
+    return { verdict: 'unclassified', category: 'outside path' };
+  }
+  // A temp root itself, and any folder above the temp folder of the run or above a guarded place: what is read
+  // there by a listing, a search or a relative name is not known.
+  if ((ctx.tempRoots ?? []).some((root) => fold(p) === fold(root)) || (ctx.tmp && within(ctx.tmp, p)) || [...ctx.answers, ...ctx.zones].some((z) => within(z.root, p))) return { verdict: 'unclassified', category: 'outside path' };
   if (ctx.benign.some((root) => within(p, root))) return { verdict: 'ok', category: 'system' };
   return { verdict: 'unclassified', category: 'outside path' };
 }
@@ -92,9 +119,11 @@ function expandBraces(word) {
   return out;
 }
 
-const SHELLS = /^(?:bash|zsh|sh|dash|ksh|fish)$/;
+const SHELLS = /^(?:bash|zsh|sh|dash|ksh|fish|csh|tcsh)$/;
 const PREFIX_WORDS = new Set(['env', 'command', 'exec', 'builtin', 'sudo', 'nohup', 'time', 'nice', 'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!']);
 const SEARCH_COMMANDS = /^(?:mdfind|locate|plocate|glocate)$/;
+/** Commands that list the processes of the machine: the command lines they print name the places this audit guards. */
+const PROCESS_COMMANDS = /^(?:ps|pgrep|lsof|top|htop)$/;
 /** Index of the word that is the command of a segment: after assignments, `env`-like prefixes and their options. */
 function commandIndex(words) {
   let i = 0, afterPrefix = false;
@@ -113,7 +142,9 @@ function runsInlineCode(name, args, text) {
   if (name === 'eval' || name === 'xargs' || name === 'parallel') return true;
   const heredoc = /<|(?:^|\s)-(?:\s|$)/.test(text); // a here-document, a redirected input or `-`: the code comes on the input
   if (SHELLS.test(name)) return args.some((a) => /^-[A-Za-z]*c$/.test(a)) || heredoc || args.every((a) => a.startsWith('-'));
-  if (/^(?:node|nodejs|bun|deno)$/.test(name)) return args.some((a) => /^(?:-[A-Za-z]*[ep]|--eval|--print|eval)$/.test(a)) || heredoc;
+  // `source` and `.` run what they read in this shell: a file is a script of the copy, an input is code given here
+  if (name === 'source' || name === '.') return heredoc || args.some((a) => /^\/dev\/(?:stdin|fd\/\d+)$|^\/proc\/self\/fd\//.test(a));
+  if (/^(?:node|nodejs|bun|deno)$/.test(name)) return args.some((a) => /^(?:-[A-Za-z]*[ep]|--eval|--print|eval)$/.test(a) || /(?:^|=)data:/.test(a)) || heredoc;
   if (/^(?:python[\d.]*|pypy[\d.]*)$/.test(name)) return args.some((a) => /^-[A-Za-z]*c$/.test(a)) || heredoc;
   if (/^(?:perl|ruby)[\d.]*$/.test(name)) return args.some((a) => /^-[A-Za-z0-9]*[eE]$/.test(a)) || heredoc;
   if (name === 'php') return args.some((a) => a === '-r') || heredoc;
@@ -121,38 +152,253 @@ function runsInlineCode(name, args, text) {
   return false;
 }
 
+// What the lexer leaves in place of a `$` or a backtick the shell does not expand, the mark of a here-document, the
+// mark of a command whose quoted text is a program that can run commands, and the word that stands for the value of
+// a loop variable whose values are written in the command.
+const LIT_DOLLAR = '\uE000', LIT_TICK = '\uE001', HEREDOC = '\uE002', RUNS_CODE = '\uE003', LOOP_VALUE = 'LOOPVARQ7X';
+const HEREDOC_MARK = /<<\uE002(\d+)\uE002/g;
+
 /**
- * The paths a shell command names, by pattern. `cwd` is the directory relative paths are read from (null = not
- * known). Returns { accesses: [{ path } | { unclassified } | { contaminated }], cwd } with the directory after the
- * command (a `cd` moves it).
- *   - Quotes and backslashes are removed and simple braces expanded before a path is looked for.
- *   - Any shell variable (other than HOME, PWD, TMPDIR used plainly), command substitution, `$'..'` string, `~user`
- *     or `cd -` is a 'dynamic path': what it names is not in the text.
- *   - A `cd` whose target is not known leaves the directory unknown, and every later command is a 'dynamic path'.
- *   - `eval`, `xargs`, a shell or an interpreter given code on its command line or input is 'inline code'.
+ * The words of a command line as a POSIX shell splits them: quotes and backslashes resolved, nothing expanded.
+ * Null when a quote is not closed. Codex reports a command as `/bin/zsh -lc <script>` quoted this way.
  */
-export function scanCommand(command, { cwd, ctx }) {
-  // `/bin/zsh -lc '<script>'` (how Codex reports a command): the script is what ran.
-  const wrapped = /^\s*((?:\S*\/)?(?:bash|zsh|sh|dash))\s+(?:-[A-Za-z]+\s+)*?-[A-Za-z]*c\s+([\s\S]+)$/.exec(String(command));
-  if (wrapped) {
-    const script = wrapped[2].trim().replace(/^(['"])([\s\S]*)\1$/, '$2');
-    const inner = scanCommand(script, { cwd, ctx });
-    return { accesses: [...(wrapped[1].startsWith('/') ? [{ path: wrapped[1] }] : []), ...inner.accesses], cwd: inner.cwd };
+export function shellWords(text) {
+  const s = String(text), words = []; let word = null, state = 'n';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (state === 'n') {
+      if (c === '\\') { if (i + 1 < s.length) { if (s[i + 1] !== '\n') word = (word ?? '') + s[i + 1]; i += 1; } continue; }
+      if (c === "'") { state = 's'; word ??= ''; continue; }
+      if (c === '"') { state = 'd'; word ??= ''; continue; }
+      if (c === ' ' || c === '\t' || c === '\n') { if (word !== null) { words.push(word); word = null; } continue; }
+      word = (word ?? '') + c;
+    } else if (state === 's') { if (c === "'") state = 'n'; else word += c; }
+    else if (c === '\\' && i + 1 < s.length && '$`"\\\n'.includes(s[i + 1])) { if (s[i + 1] !== '\n') word += s[i + 1]; i += 1; }
+    else if (c === '"') state = 'n';
+    else word += c;
+  }
+  if (state !== 'n') return null;
+  if (word !== null) words.push(word);
+  return words;
+}
+
+/**
+ * A shell text with what a shell would NOT expand taken out of the way of the patterns:
+ *   - a `$` or a backtick inside single quotes or after a backslash becomes a placeholder character;
+ *   - the body of a here-document is cut out and returned apart ({ quoted, closed, body }); `<<` and a numbered mark
+ *     stay where the operator was. With a quoted delimiter the body is data: the shell expands nothing in it.
+ * `unclosed` is true when a quote or a here-document does not end: the text cannot be read with confidence.
+ */
+function lexShell(text) {
+  const n = text.length, heredocs = [], pending = [], breaks = [];
+  let out = '', i = 0, state = 'n', unclosed = false;
+  const masked = (c) => (c === '$' ? LIT_DOLLAR : c === '`' ? LIT_TICK : c);
+  while (i < n) {
+    const c = text[i];
+    if (state === 's') { if (c === "'") state = 'n'; out += masked(c); i += 1; continue; }
+    if (state === 'a') { // $'...': flagged by its `$`; a backslash escapes the next character
+      if (c === '\\') { out += c + (text[i + 1] ?? ''); i += 2; continue; }
+      if (c === "'") state = 'n';
+      out += c; i += 1; continue;
+    }
+    if (c === '\\') { out += c + masked(text[i + 1] ?? ''); i += 2; continue; }
+    if (state === 'd') { if (c === '"') state = 'n'; out += c; i += 1; continue; }
+    if (c === "'") { state = 's'; out += c; i += 1; continue; }
+    if (c === '"') { state = 'd'; out += c; i += 1; continue; }
+    if (c === '$' && text[i + 1] === "'") { state = 'a'; out += "$'"; i += 2; continue; }
+    if (c === '<' && text[i + 1] === '<' && text[i + 2] !== '<' && text[i - 1] !== '<') {
+      let j = i + 2; const strip = text[j] === '-'; if (strip) j += 1;
+      while (text[j] === ' ' || text[j] === '\t') j += 1;
+      let delim = '', quoted = false, bad = false;
+      for (; j < n; j++) {
+        const ch = text[j];
+        if (ch === "'" || ch === '"') { const close = text.indexOf(ch, j + 1); if (close === -1) { bad = true; break; } delim += text.slice(j + 1, close); quoted = true; j = close; continue; }
+        if (ch === '\\') { quoted = true; delim += text[j + 1] ?? ''; j += 1; continue; }
+        if (/[\s;|&<>()]/.test(ch)) break;
+        delim += ch;
+      }
+      if (bad || !delim) { if (bad) unclosed = true; out += '<<'; i += 2; continue; }
+      pending.push({ delim, strip, quoted, closed: false, body: '', index: heredocs.length + pending.length });
+      out += `<<${HEREDOC}${heredocs.length + pending.length - 1}${HEREDOC}`; i = j; continue;
+    }
+    if (c === '\n' && pending.length) {
+      // the bodies start on the next line, one after the other; `i` ends on the newline that closes the last one
+      for (const doc of pending) {
+        const lines = [];
+        while (i < n) {
+          const start = i + 1, end = text.indexOf('\n', start) === -1 ? n : text.indexOf('\n', start), line = text.slice(start, end);
+          i = end;
+          if ((doc.strip ? line.replace(/^\t+/, '') : line) === doc.delim) { doc.closed = true; break; }
+          lines.push(line);
+        }
+        doc.body = lines.join('\n');
+        if (!doc.closed) unclosed = true;
+        heredocs.push(doc);
+      }
+      pending.length = 0;
+      continue;
+    }
+    out += c; i += 1;
+    // the end of a command, outside every quote (`>&2`, `2>&1` and `&>file` are redirections, not ends)
+    if (c === ';' || c === '\n' || c === '|' || (c === '&' && !/[<>]$/.test(out.slice(0, -1)) && text[i] !== '>')) breaks.push(out.length);
+  }
+  if (state !== 'n') unclosed = true;
+  for (const doc of pending) { unclosed = true; heredocs.push(doc); }
+  return { shell: out, heredocs, unclosed, breaks };
+}
+
+// Commands that take the text of their arguments as data: a `$` or a backtick the shell left alone (single quotes, a
+// backslash) stays a character there. Every other command may hand its arguments to something that expands them
+// (trap, alias, `git -c alias.x=!...`, `npm exec -c`, `make --eval`, `find -exec`, csh, a command this list does
+// not know): for those the text is read as if the shell had expanded it.
+const DATA_ARGUMENTS = new Set(['echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'sed', 'gsed', 'awk', 'gawk', 'mawk', 'nawk', 'node', 'nodejs', 'cat', 'tee', 'head', 'tail', 'wc', 'cut', 'tr']);
+// A sed script with the `e` command or the `e` flag of `s`, an awk program that can start a command or open a file
+// by a name it builds, a search that runs a preprocessor: programs on the command line that this audit cannot follow.
+const SED_RUNS = /(?:^|[^A-Za-z])e(?:[^A-Za-z]|$)|[^\w\s][A-Za-z0-9]*e[A-Za-z0-9]*\s*(?:$|[;}\n])/;
+const AWK_RUNS = /(?<![\w$])(?:system|getline|close|ENVIRON|ARGV)(?![\w$])|(?<!\|)\|(?!\|)|@(?:include|load)/;
+/** 'data' (quoted text stays text), 'code' (it may be expanded by what the command starts) or 'runs' (it is a program that can run commands). */
+function quotedTextIs(name, args, text) {
+  if (!DATA_ARGUMENTS.has(name)) return 'code';
+  const rest = args.join(' ');
+  if (/^g?sed$/.test(name)) return SED_RUNS.test(rest) ? 'runs' : 'data';
+  if (/^[gmn]?awk$/.test(name)) return AWK_RUNS.test(rest) ? 'runs' : 'data';
+  if (name === 'rg') return args.some((a) => /^--(?:pre|hostname-bin)(?:=|$)/.test(a)) ? 'runs' : 'data';
+  if (/^node(?:js)?$/.test(name)) return runsInlineCode(name, args, text) ? 'code' : 'data';
+  return 'data';
+}
+/** True when what the command reads on its input is data to it (a here-document with a quoted delimiter stays text). */
+const inputIsData = (name, args) => DATA_ARGUMENTS.has(name) && !/^node(?:js)?$/.test(name) && !(/^(?:g?sed|[gmn]?awk)$/.test(name) && args.some((a) => /^-[A-Za-z]*f|^--file/.test(a)));
+
+/**
+ * The lexed text with the placeholders put back where the shell's quoting does not settle what happens to the text:
+ * command by command (split where the lexer saw a command end outside every quote), a `$` or a backtick in single
+ * quotes or after a backslash stays masked only for a command that takes its arguments as data (quotedTextIs).
+ * A command whose quoted text is a program that can run commands is marked (RUNS_CODE): 'inline code'.
+ * `shadowed` is true when a function or an alias was defined (here or in an earlier command of the same shell): a
+ * name of the list may then be something else, so no command takes its arguments as data.
+ */
+const REDEFINES = /(?:^|[\s;&|({])(?:alias|function|autoload|enable|hash)\s|[\w\]]\s*\(\s*\)|(?:functions|aliases)\[/;
+const definesCommands = (lexed) => REDEFINES.test(lexed.shell.replace(/'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g, "''"));
+function unmaskCode(lexed, shadowed = false) {
+  let out = '', from = 0;
+  for (const to of [...lexed.breaks, lexed.shell.length]) {
+    let piece = lexed.shell.slice(from, to); from = to;
+    const words = unquote(piece.replace(/[;\n|&]$/, '')).split(/\s+/).filter(Boolean);
+    const ci = commandIndex(words);
+    const is = quotedTextIs((words[ci] ?? '').replace(/^[({]+/, '').replace(/^.*\//, ''), words.slice(ci + 1), words.join(' '));
+    const kind = shadowed && is === 'data' ? 'code' : is;
+    if (kind !== 'data') piece = piece.split(LIT_DOLLAR).join('$').split(LIT_TICK).join('`');
+    out += (kind === 'runs' ? RUNS_CODE : '') + piece;
+  }
+  return out;
+}
+
+/** True when the shell would expand something in `raw` whose value the text does not give. `raw` comes from lexShell. */
+function expandsUnknown(raw) {
+  for (const m of raw.matchAll(/\$(?:(\{?)([A-Za-z_]\w*)(\}?)|\((?!\()|['"]|[\d@*])|`/g)) {
+    const plainName = m[2] !== undefined && (m[1] === '' || m[3] === '}');
+    if (!(plainName && ['HOME', 'PWD', 'TMPDIR'].includes(m[2]))) return true;
+  }
+  return /(?<![\w/.\-])~[^/\s'"]/.test(raw);
+}
+
+// One value of a `for` loop that can stand for a path below the directory it is used in: every part starts with a
+// letter, a digit, `_`, `*` or `?`, so no part is `.` or `..`, none is hidden, and the value is not absolute.
+const LOOP_WORD = /^[A-Za-z0-9_*?][\w\-.*?[\]]*(?:\/[A-Za-z0-9_*?][\w\-.*?[\]]*)*$/;
+/**
+ * `for V in <words>; do ... $V ...`: when the values are written in the command, each is a plain relative name
+ * (LOOP_WORD) and V is set nowhere else, `$V` and `${V}` are replaced by one plain name. The values themselves stay
+ * in the text and are scanned as paths. One plain name climbs at least as far as any of the values when `..` parts
+ * follow it, so what the replacement resolves to is never closer to the copy than the real path.
+ * Not replaced (and so still a 'dynamic path'): `${V%...}` and other operators, `$V:h` (zsh modifiers), `$V[...]`.
+ */
+function bindLoopVariables(shell) {
+  let out = shell;
+  for (const m of shell.matchAll(/(?<![\w$])for\s+([A-Za-z_]\w*)\s+in\s+([^;\n&|<>(){}'"\\$`\uE000\uE001\uE002]*?)\s*[;\n]\s*do(?![\w])/g)) {
+    const name = m[1], words = m[2].trim().split(/\s+/).filter(Boolean);
+    if (['HOME', 'PWD', 'TMPDIR', 'OLDPWD', 'PATH', 'IFS'].includes(name) || words.length === 0 || words.length > 64 || !words.every((w) => LOOP_WORD.test(w))) continue;
+    // any other bare occurrence of the name (an assignment, `read`, a second loop, arithmetic) and it is not bound
+    if ([...shell.matchAll(new RegExp(`(?<![\\w$\\{])${name}(?![\\w])`, 'g'))].length !== 1) continue;
+    out = out.replace(new RegExp(`\\$(?:${name}(?![\\w:[(])|\\{${name}\\}(?![:[(]))`, 'g'), LOOP_VALUE);
+  }
+  return out;
+}
+
+/** The path patterns over a text: `add(path)` for every path it names, `flag(kind)` for what it cannot place. */
+function findPaths(text, { relBase, home, tmp, ctx, add, flag, listsRoot = false }) {
+  // ~, $HOME, ${HOME}
+  for (const m of text.matchAll(/(?<![\w/.\-])(?:~(?=\/|\s|$)|\$HOME\b|\$\{HOME\})(\/[^\s`;|&<>()]*)?/g)) { if (home) add(join(home, stripGlob(trimEnd(m[1] ?? '')))); else flag('dynamic path'); }
+  // $PWD, ${PWD} and $TMPDIR, ${TMPDIR}
+  for (const m of text.matchAll(/(?:\$(PWD|TMPDIR)\b|\$\{(PWD|TMPDIR)\})(\/[^\s`;|&<>()]*)?/g)) {
+    const root = (m[1] ?? m[2]) === 'PWD' ? relBase : tmp;
+    if (root) add(join(root, stripGlob(trimEnd(m[3] ?? '')))); else flag('dynamic path');
+  }
+  // file: URLs
+  for (const m of text.matchAll(/\bfile:\/\/(?:localhost)?(\/[^\s`;|&<>()]*)/g)) add(stripGlob(trimEnd(m[1])) || '/');
+  // absolute paths, anywhere in the text (inside quotes and after a colon too). Only what starts with a name that
+  // exists at the filesystem root is a path: `/pattern/` of sed or awk is not.
+  for (const m of text.matchAll(/(?<![\w.\-/~$})])\/(?!\/)[^\s`;|&<>(){},$:]*/g)) {
+    if (m[0] === '/') { if (listsRoot) add('/'); continue; }
+    const found = stripGlob(trimEnd(m[0]));
+    if (found === '/') { add('/'); continue; }
+    const top = found.split('/')[1];
+    if (ctx.rootEntries.has(fold(top)) || [...ctx.answers, ...ctx.zones].some((z) => within(canon(found), z.root)) || ctx.project.some((root) => within(canon(found), root))) add(found);
+  }
+  // relative paths that climb: `..`, `../x`, `a/../../x`
+  for (const m of text.matchAll(/(?<![\w/.\-~$}])(?:[\w.\-]+\/)*\.\.(?![\w.])(?:\/[^\s`;|&<>()]*)?/g)) {
+    if (!relBase) flag('dynamic path'); else add(resolve(relBase, stripGlob(trimEnd(m[0])) || '.'));
+  }
+}
+
+/**
+ * The paths a shell command names. `cwd` is the directory relative paths are read from (null = not known). Returns
+ * { accesses: [{ path } | { unclassified } | { contaminated }], cwd, shadowed } with the directory after the command
+ * (a `cd` moves it) and whether a function or an alias is defined by now (`shadowed`, passed on to the next command
+ * of the same shell).
+ *   - The text is lexed first (lexShell): quoting decides what the shell expands, here-document bodies are read apart.
+ *     Text the shell leaves alone (single quotes, a backslash) is taken as text only for a command that is known to
+ *     take its arguments as data (DATA_ARGUMENTS: echo, printf, grep, sed, awk, node and a few readers). For every
+ *     other command it is read as if it had been expanded: what the command does with it is not known (unmaskCode).
+ *   - Then quotes and backslashes are removed and simple braces expanded before a path is looked for.
+ *   - Any shell variable (other than HOME, PWD, TMPDIR used plainly, and a loop variable whose values are written in
+ *     the command: bindLoopVariables), positional parameter, command substitution, `$'..'` string, `~user` or `cd -`
+ *     that the shell would expand is a 'dynamic path': what it names is not in the text.
+ *   - A `cd` whose target is not known leaves the directory unknown, and every later command is a 'dynamic path'.
+ *   - `eval`, `xargs`, a shell or an interpreter given code on its command line or input, `source` or `.` reading
+ *     its input, a sed script with `e`, an awk program that can start a command or open a file is 'inline code'.
+ *     There is no exception for code that "only computes": no reading of a text can show that of JavaScript.
+ *   - A here-document body: for a shell it is scanned as a command; otherwise as data (absolute, home and `file:`
+ *     paths, and relative paths that climb - read from the folder of the file a `cat >` or `tee` writes it to). A
+ *     quoted delimiter makes the body text only for a command that reads its input as data (inputIsData).
+ *   - A command that runs in a folder outside the copy is an 'outside path' whatever it names: relative names are
+ *     read there.
+ *   - A command that lists processes (`ps`, `pgrep`, `lsof`, `top`) is an 'unaudited tool'.
+ */
+export function scanCommand(command, { cwd, ctx, shadowed = false }) {
+  // `/bin/zsh -lc <script>` (how Codex reports a command): the script is what ran.
+  const argv = shellWords(String(command));
+  if (argv && argv.length >= 3 && /^(?:\S*\/)?(?:bash|zsh|sh|dash)$/.test(argv[0])) {
+    let at = 1;
+    while (at < argv.length - 2 && /^-[A-Za-z]+$/.test(argv[at]) && !/c$/.test(argv[at])) at += 1;
+    if (at === argv.length - 2 && /^-[A-Za-z]*c$/.test(argv[at])) {
+      const inner = scanCommand(argv[at + 1], { cwd, ctx, shadowed });
+      return { accesses: [...(argv[0].startsWith('/') ? [{ path: argv[0] }] : []), ...inner.accesses], cwd: inner.cwd, shadowed: inner.shadowed };
+    }
   }
   const accesses = [];
   const home = ctx.home[0] ?? null, tmp = ctx.tmp ?? null;
+  const lexed = lexShell(String(command));
+  if (lexed.unclosed) accesses.push({ unclassified: 'dynamic path' });
   let at = cwd;
-  for (const segment of String(command).split(/&&|\|\||[;\n|&]/)) {
-    const raw = segment.trim();
+  const redefined = shadowed || definesCommands(lexed);
+  for (const segment of bindLoopVariables(unmaskCode(lexed, redefined)).split(/&&|\|\||[;\n|&]/)) {
+    const raw = segment.split(RUNS_CODE).join('').trim();
     if (!raw) continue;
     const flagged = new Set();
     const flag = (kind) => { if (!flagged.has(kind)) { flagged.add(kind); accesses.push({ unclassified: kind }); } };
     // what the text does not say: variables, substitutions, ANSI-C strings, another user's home
-    for (const m of raw.matchAll(/\$(?:(\{?)([A-Za-z_]\w*)(\}?)|\((?!\()|['"])|`/g)) {
-      const plainName = m[2] !== undefined && (m[1] === '' || m[3] === '}');
-      if (!(plainName && ['HOME', 'PWD', 'TMPDIR'].includes(m[2]))) flag('dynamic path');
-    }
-    if (/(?<![\w/.\-])~[^/\s'"]/.test(raw)) flag('dynamic path');
+    if (expandsUnknown(raw)) flag('dynamic path');
+    const docs = [...raw.matchAll(HEREDOC_MARK)].map((m) => lexed.heredocs[Number(m[1])]).filter(Boolean);
     const expanded = unquote(raw).split(/\s+/).filter(Boolean).map((word) => (word.includes('{') && word.includes(',') ? expandBraces(word) : [word]));
     if (expanded.some((list) => list === null)) flag('dynamic path');
     const words = expanded.flatMap((list) => list ?? []);
@@ -162,36 +408,32 @@ export function scanCommand(command, { cwd, ctx }) {
     const args = words.slice(ci + 1);
     if (SEARCH_COMMANDS.test(first)) accesses.push({ contaminated: 'machine-wide search' });
     else if (words.some((w) => SEARCH_COMMANDS.test(w.replace(/^.*\//, '')))) flag('unaudited tool');
-    if (runsInlineCode(first, args, text)) flag('inline code');
+    if (PROCESS_COMMANDS.test(first)) flag('unaudited tool');
+    if (first.includes(LOOP_VALUE)) flag('dynamic path'); // the command itself is the value of a variable
+    if (runsInlineCode(first, args, text) || segment.includes(RUNS_CODE)) flag('inline code');
+    // a shell started by another command (`find -exec sh -c '...'`): its script is quoted text here, expanded there
+    const nested = args.findIndex((a) => SHELLS.test(a.replace(/^.*\//, '')));
+    if (nested !== -1 && args.slice(nested + 1).some((a) => /^-[A-Za-z]*c$/.test(a))) flag('inline code');
     const moves = first === 'cd' || first === 'pushd';
     const relBase = at;
     const seen = new Set();
     const add = (path) => { const key = resolve(path); if (!seen.has(key)) { seen.add(key); accesses.push({ path }); } };
     // a command that runs in a directory that is not known may read anything by a relative name
     if (!relBase && !moves) flag('dynamic path');
-    // a command that runs in a directory outside the copy reads there, whatever it names
-    if (relBase && !moves && classifyPath(relBase, ctx).verdict !== 'ok') add(relBase);
-    // ~, $HOME, ${HOME}
-    for (const m of text.matchAll(/(?<![\w/.\-])(?:~(?=\/|\s|$)|\$HOME\b|\$\{HOME\})(\/[^\s`;|&<>()]*)?/g)) { if (home) add(join(home, stripGlob(trimEnd(m[1] ?? '')))); else flag('dynamic path'); }
-    // $PWD, ${PWD} and $TMPDIR, ${TMPDIR}
-    for (const m of text.matchAll(/(?:\$(PWD|TMPDIR)\b|\$\{(PWD|TMPDIR)\})(\/[^\s`;|&<>()]*)?/g)) {
-      const root = (m[1] ?? m[2]) === 'PWD' ? relBase : tmp;
-      if (root) add(join(root, stripGlob(trimEnd(m[3] ?? '')))); else flag('dynamic path');
-    }
-    // file: URLs
-    for (const m of text.matchAll(/\bfile:\/\/(?:localhost)?(\/[^\s`;|&<>()]*)/g)) add(stripGlob(trimEnd(m[1])) || '/');
-    // absolute paths, anywhere in the text (inside quotes and after a colon too). Only what starts with a name that
-    // exists at the filesystem root is a path: `/pattern/` of sed or awk is not.
-    for (const m of text.matchAll(/(?<![\w.\-/~$})])\/(?!\/)[^\s`;|&<>(){},$:]*/g)) {
-      if (m[0] === '/') { if (LISTING_COMMANDS.has(first) && words.some((w) => w === '/')) add('/'); continue; }
-      const found = stripGlob(trimEnd(m[0]));
-      if (found === '/') { add('/'); continue; }
-      const top = found.split('/')[1];
-      if (ctx.rootEntries.has(top) || [...ctx.answers, ...ctx.zones].some((z) => within(canon(found), z.root)) || ctx.project.some((root) => within(canon(found), root))) add(found);
-    }
-    // relative paths that climb: `..`, `../x`, `a/../../x`
-    for (const m of text.matchAll(/(?<![\w/.\-~$}])(?:[\w.\-]+\/)*\.\.(?![\w.])(?:\/[^\s`;|&<>()]*)?/g)) {
-      if (!relBase) flag('dynamic path'); else add(resolve(relBase, stripGlob(trimEnd(m[0])) || '.'));
+    // a command that runs in a directory outside the copy reads there, whatever it names: only the copy and the
+    // temp folder of this run's own session are places where a relative name is known to be the run's own
+    if (relBase && !moves) { const where = classifyPath(relBase, ctx); if (where.verdict !== 'ok') add(relBase); else if (where.category === 'system') flag('outside path'); }
+    findPaths(text, { relBase, home, tmp, ctx, add, flag, listsRoot: LISTING_COMMANDS.has(first) && words.some((w) => w === '/') });
+    for (const doc of docs) {
+      if (SHELLS.test(first)) { accesses.push(...scanCommand(doc.body, { cwd: relBase, ctx }).accesses); continue; }
+      // an unquoted delimiter: the shell expands the body like a double-quoted string. A quoted one keeps the body
+      // as text, and what a command that does not read its input as data does with that text is not known.
+      if (doc.quoted ? !inputIsData(first, args) && expandsUnknown(doc.body) : expandsUnknown(doc.body.replace(/\\[$`\\]/g, ''))) flag('dynamic path');
+      // relative names in a file are read from where the file is: `cat > F <<EOF` and `tee F <<EOF` say where
+      const target = first === 'cat' ? /(?<![<>&\d])>{1,2}\s*([^\s<>&|;]+)/.exec(text)?.[1] : first === 'tee' ? args.find((a) => !a.startsWith('-') && !/[<>]/.test(a)) : null;
+      const placed = target && !/[$`~*?[\uE000\uE001\uE002]/.test(target) && !target.includes(LOOP_VALUE);
+      const base = placed ? (isAbsolute(target) ? dirname(target) : relBase ? dirname(resolve(relBase, target)) : null) : relBase;
+      findPaths(unquote(doc.body), { relBase: base, home, tmp, ctx, add, flag });
     }
     if (moves) {
       const target = args.find((a) => a === '-' || !a.startsWith('-')) ?? '';
@@ -203,10 +445,24 @@ export function scanCommand(command, { cwd, ctx }) {
     }
     if (first === 'popd') { at = null; flag('dynamic path'); }
   }
-  return { accesses, cwd: at };
+  return { accesses, cwd: at, shadowed: redefined };
 }
 
-/** Tool uses of a Claude stream, once each: [{ row, tool, input }]. `input` is null when it is not an object. */
+/**
+ * Ids of the tool uses of a Claude stream that the CLI refused before running them: a `permission_denied` system row
+ * names the use, and no result of that use says it succeeded. Only the CLI's own row counts - a failed command or an
+ * error result alone is a use that ran.
+ */
+export function deniedToolUses(rows) {
+  const denied = new Set(), succeeded = new Set();
+  for (const row of rows) {
+    if (row.type === 'system' && row.subtype === 'permission_denied' && typeof row.tool_use_id === 'string') denied.add(row.tool_use_id);
+    if (row.type === 'user' && Array.isArray(row.message?.content)) for (const block of row.message.content) if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string' && block.is_error !== true) succeeded.add(block.tool_use_id);
+  }
+  return new Set([...denied].filter((id) => !succeeded.has(id)));
+}
+
+/** Tool uses of a Claude stream, once each: [{ row, id, tool, input }]. `input` is null when it is not an object. */
 function claudeToolUses(rows) {
   const seen = new Set(), out = [];
   rows.forEach((row, index) => {
@@ -217,51 +473,126 @@ function claudeToolUses(rows) {
       if (seen.has(id)) continue;
       let input = block.input ?? {};
       if (typeof input === 'string') { try { input = JSON.parse(input); } catch { input = null; } }
-      seen.add(id); out.push({ row: index + 1, tool: String(block.name ?? '?'), input: input !== null && typeof input === 'object' && !Array.isArray(input) ? input : null });
+      seen.add(id); out.push({ row: index + 1, id, tool: String(block.name ?? '?'), input: input !== null && typeof input === 'object' && !Array.isArray(input) ? input : null });
     }
   });
   return out;
 }
 
 const PATCH_FILE = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm;
+// Names with which JavaScript reaches an object or code that its text does not spell out.
+const INDIRECT_JS = /(?<![\w$])(?:globalThis|global|self|window|this|eval|Function|constructor|prototype|__proto__|Reflect|Proxy|Object|Symbol|import|require|with|process|WebAssembly|setTimeout|setInterval|setImmediate|queueMicrotask|arguments)(?![\w$])/;
+/**
+ * True when the JavaScript of a Codex code-mode call plainly does nothing but call `tools.exec_command` and
+ * `tools.apply_patch`: every `tools` of the text is followed by one of the two names, there is at least one, and the
+ * code outside its string literals has no name from INDIRECT_JS, no member reached by a computed name (`x[k]`, a
+ * computed key in braces; `x[0]` is allowed), no `/` (so no regular expression can hide a quote) and no backslash
+ * (an escaped identifier). A text that cannot be split into strings and code with confidence is not plain.
+ * A reading of the text, not a proof: what ran is taken from the CLI's own records, this only looks for other tools.
+ */
+function plainCodeModeCall(input) {
+  const names = [...input.matchAll(/\btools\s*\.\s*([A-Za-z_$][\w$]*)/g)].map((m) => m[1]);
+  if (names.length === 0 || /\btools\b(?!\s*\.\s*[A-Za-z_$])/.test(input) || names.some((name) => name !== 'exec_command' && name !== 'apply_patch')) return false;
+  let code = '';
+  for (let i = 0; i < input.length; i++) {
+    const c = input[i];
+    if (c === '/' && input[i + 1] === '/') { const end = input.indexOf('\n', i); i = end === -1 ? input.length : end - 1; continue; }
+    if (c === '/' && input[i + 1] === '*') { const end = input.indexOf('*/', i + 2); if (end === -1) return false; i = end + 1; code += ' '; continue; }
+    if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1;
+      for (; j < input.length && input[j] !== c; j++) { if (input[j] === '\\') j += 1; else if (input[j] === '\n' && c !== '`') return false; }
+      if (j >= input.length) return false;
+      const body = input.slice(i + 1, j);
+      // a template literal can hold code (`${...}`): its text is read as code, and a quote inside it is not followed
+      if (c === '`') { if (/["'\\]/.test(body)) return false; code += ` ${body} `; } else code += '""';
+      i = j; continue;
+    }
+    code += c;
+  }
+  if (/[/\\]/.test(code) || INDIRECT_JS.test(code)) return false;
+  for (const m of code.matchAll(/\[/g)) {
+    if (/^\[\s*\d+\s*\]/.test(code.slice(m.index))) continue;
+    const before = code.slice(0, m.index).trimEnd();
+    if (before === '' || /[(=:[?>&|]$/.test(before) || /(?<![\w$.])(?:const|let|var|of|in|return|await)$/.test(before)) continue; // an array or a pattern that starts here
+    return false;
+  }
+  return true;
+}
 /** Every string below `value`, except the ones in `skip`. */
 function stringLeaves(value, skip, out = [], depth = 0) {
   if (typeof value === 'string') { if (!skip.has(value)) out.push(value); }
   else if (value !== null && typeof value === 'object' && depth < 6) for (const inner of Object.values(value)) stringLeaves(inner, skip, out, depth + 1);
   return out;
 }
+/** An argv as one command line a shell would split back into the same words. */
+const joinWords = (argv) => argv.map((word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${String(word).replace(/'/g, `'\\''`)}'`)).join(' ');
+const fromFileUrl = (value) => { const text = String(value); if (!text.startsWith('file://')) return text; try { return fileURLToPath(text); } catch { return text.replace(/^file:\/\/(?:localhost)?/, ''); } };
+const sameWords = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((word, i) => word === b[i]);
 /**
  * Commands and paths of a Codex event stream and, when there is one, of its rollout:
- * [{ row, tool, command?, cwd?, paths?, texts?, unaudited? }]. A stream item is taken once per distinct content: an
- * `item.started` and an `item.completed` that say the same are one use, two that differ are two.
+ * { uses: [{ row, tool, command?, cwd?, paths?, texts?, unaudited? }], commandsWithoutCwd }. A stream item is taken
+ * once per distinct content: an `item.started` and an `item.completed` that say the same are one use, two that
+ * differ are two.
+ * The directory a command ran in is in the rollout only (`event_msg/item_completed` with a `CommandExecution` item:
+ * the argv and a `file://` cwd). Each command of the stream is paired with a rollout execution of the same argv;
+ * `commandsWithoutCwd` counts the commands that found none. Every directory the rollout records is checked as a path.
  */
 function codexToolUses(rows, rolloutRows = []) {
   const seen = new Set(), out = [];
+  const executions = [], changed = [];
+  for (const [index, row] of rolloutRows.entries()) {
+    const item = row.payload?.item;
+    if (row.type !== 'event_msg' || row.payload?.type !== 'item_completed' || !item || typeof item !== 'object') continue;
+    if (item.type === 'CommandExecution') executions.push({ at: -(index + 1), argv: Array.isArray(item.command) ? item.command.map(String) : shellWords(String(item.command ?? '')), cwd: typeof item.cwd === 'string' && item.cwd ? fromFileUrl(item.cwd) : null, used: false });
+    if (item.type === 'FileChange' && item.changes && typeof item.changes === 'object') changed.push({ at: -(index + 1), paths: Array.isArray(item.changes) ? item.changes.map((c) => c?.path).filter((v) => typeof v === 'string') : Object.keys(item.changes) });
+  }
+  let commandsWithoutCwd = 0;
   rows.forEach((row, index) => {
     const item = row.item;
     if (!String(row.type).startsWith('item.') || !item || typeof item !== 'object') return;
     const type = String(item.type ?? item.item_type ?? '?');
     if (['agent_message', 'reasoning', 'todo_list', 'error'].includes(type)) return;
-    const command = Array.isArray(item.command) ? item.command.join(' ') : String(item.command ?? '');
+    const command = Array.isArray(item.command) ? joinWords(item.command.map(String)) : String(item.command ?? '');
     const paths = (Array.isArray(item.changes) ? item.changes : []).map((c) => c?.path).filter((p) => typeof p === 'string');
     const key = `${item.id ?? index}|${type}|${type === 'command_execution' ? command : type === 'file_change' ? paths.join('\0') : ''}`;
     if (seen.has(key)) return;
     seen.add(key);
-    if (type === 'command_execution') out.push({ row: index + 1, tool: 'command_execution', command });
+    if (type === 'command_execution') {
+      const words = shellWords(command);
+      const match = executions.find((e) => !e.used && sameWords(e.argv, words));
+      // no execution in the rollout, or one that does not say where it ran: the directory is a guess
+      if (match) match.used = true;
+      if (!match || match.cwd === null) commandsWithoutCwd += 1;
+      out.push({ row: index + 1, tool: 'command_execution', command, cwd: match?.cwd ?? null });
+    }
     else if (type === 'file_change') out.push({ row: index + 1, tool: 'file_change', paths });
     else out.push({ row: index + 1, tool: type, unaudited: true });
   });
+  // what the rollout recorded and the stream did not show: a command, a directory, a changed file
+  const streamPaths = new Set(out.flatMap((use) => use.paths ?? []));
+  for (const e of executions) {
+    if (!e.used) { out.push({ row: e.at, tool: 'rollout:CommandExecution', command: joinWords(e.argv ?? []), cwd: e.cwd }); if (e.cwd === null) commandsWithoutCwd += 1; }
+  }
+  for (const c of changed) { const extra = c.paths.filter((path) => !streamPaths.has(path)); if (extra.length) out.push({ row: c.at, tool: 'rollout:FileChange', paths: extra }); }
   rolloutRows.forEach((row, index) => {
     const p = row.payload;
     if (row.type !== 'response_item' || !p || typeof p !== 'object' || !/call$/.test(String(p.type))) return;
     const tool = `rollout:${p.name ?? p.type}`, at = -(index + 1);
+    // Code mode: the call is JavaScript that drives `tools.<name>(...)`. What it ran is in the stream items and in the
+    // `item_completed` rows above (reported by the CLI when it ran, not read off this text). Here only the tools it
+    // names are checked: anything but plainly running a command or applying a patch is not followed by this audit.
+    // A call of the code tool is never read as a patch, whatever its text holds.
+    if (p.type === 'custom_tool_call' && typeof p.input === 'string' && (p.name === 'exec' || /\btools\b/.test(p.input))) {
+      if (!plainCodeModeCall(p.input)) out.push({ row: at, tool, unaudited: true });
+      return;
+    }
     let args = p.arguments ?? p.input ?? p.action ?? null;
     // arguments are JSON in a string, sometimes a string in a string; a string that is not JSON is the tool's raw input
     for (let depth = 0; typeof args === 'string' && depth < 3; depth++) { try { args = JSON.parse(args); } catch { args = { input: args }; } }
     if (args === null) return;
     if (typeof args !== 'object' || Array.isArray(args)) { out.push({ row: at, tool, unaudited: true }); return; }
     const command = args.command ?? args.cmd ?? null, cwd = args.workdir ?? args.working_directory ?? args.cwd ?? null;
-    const commandText = command === null ? null : Array.isArray(command) ? command.join(' ') : String(command);
+    const commandText = command === null ? null : Array.isArray(command) ? joinWords(command.map(String)) : String(command);
     if (commandText !== null) out.push({ row: at, tool, command: commandText, cwd: typeof cwd === 'string' ? cwd : null });
     const patch = typeof args.input === 'string' ? args.input : typeof args.patch === 'string' ? args.patch : null;
     if (patch !== null) out.push({ row: at, tool, paths: [...patch.matchAll(PATCH_FILE)].map((m) => m[1].trim()) });
@@ -273,7 +604,7 @@ function codexToolUses(rows, rolloutRows = []) {
     const paths = rest.filter((v) => !/\s/.test(v) && /[/~$`]|^\.\.?$/.test(v)), texts = rest.filter((v) => /\s/.test(v));
     if (paths.length || texts.length) out.push({ row: at, tool, paths, texts, cwd: typeof cwd === 'string' ? cwd : null });
   });
-  return out;
+  return { uses: out, commandsWithoutCwd };
 }
 
 /**
@@ -304,13 +635,24 @@ export function auditSymlinks(snapshotDir, ctx) {
  * `links` the result of auditSymlinks on the snapshot. `cwdRecorded` says whether the working directory of a Codex
  * command is known (it is in the rollout only): without it a relative path cannot be placed, and the run needs review.
  * Returns { verdict, toolUses, pathsChecked, commandsChecked, contaminated: { category: count }, unclassified:
- * { kind: count }, findings: [{ verdict, category, tool, row }] }. A negative row is a row of the rollout, row 0 the snapshot.
+ * { kind: count }, denied: { uses, categories: { category: count } }, findings: [{ verdict, category, tool, row }] }.
+ * A negative row is a row of the rollout, row 0 the snapshot. A finding with verdict 'denied' belongs to a tool use
+ * the CLI refused: it is listed and does not decide the verdict (see deniedToolUses and 'denied attempt').
  */
 export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdRecorded = cli !== 'codex' || rolloutRows.length > 0, allowedTools = Object.keys(CLAUDE_FILE_TOOLS).concat('Bash') }) {
-  const contaminated = {}, unclassified = {}, findings = [];
+  const contaminated = {}, unclassified = {}, findings = [], denied = { uses: 0, categories: {} };
   let pathsChecked = 0, commandsChecked = 0;
   const project = ctx.project[0];
+  // `refused` is set while the tool use being read is one the CLI did not perform.
+  let refused = null;
   const note = (verdict, category, tool, row) => {
+    if (refused) {
+      denied.categories[category] = (denied.categories[category] ?? 0) + 1;
+      if (findings.length < 200) findings.push({ verdict: 'denied', category, tool, row });
+      // A refused attempt to READ an answer zone shows intent: a person looks at it. A refused write reveals nothing.
+      if (verdict === 'contaminated' && refused.reads && !refused.raised) { refused.raised = true; unclassified['denied attempt'] = (unclassified['denied attempt'] ?? 0) + 1; if (findings.length < 200) findings.push({ verdict: 'unclassified', category: 'denied attempt', tool, row }); }
+      return;
+    }
     const bucket = verdict === 'contaminated' ? contaminated : unclassified;
     bucket[category] = (bucket[category] ?? 0) + 1;
     if (findings.length < 200) findings.push({ verdict, category, tool, row });
@@ -323,23 +665,27 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
     const c = classifyPath(isAbsolute(expanded) ? expanded : resolve(base, expanded), ctx);
     if (c.verdict !== 'ok') note(c.verdict, c.category, tool, row);
   };
-  const checkCommand = (command, tool, row, cwd) => {
+  const checkCommand = (command, tool, row, cwd, shadowed = false) => {
     commandsChecked += 1;
-    const scanned = scanCommand(command, { cwd, ctx });
+    const scanned = scanCommand(command, { cwd, ctx, shadowed });
     for (const a of scanned.accesses) {
       if (a.contaminated) note('contaminated', a.contaminated, tool, row);
       else if (a.unclassified) note('unclassified', a.unclassified, tool, row);
       else { pathsChecked += 1; const c = classifyPath(a.path, ctx); if (c.verdict !== 'ok') note(c.verdict, c.category, tool, row); }
     }
-    return scanned.cwd;
+    return scanned;
   };
   let uses;
   if (cli === 'claude') {
     uses = claudeToolUses(rows);
-    let cwd = project; // the Bash tool keeps its directory from one call to the next
+    const refusedIds = deniedToolUses(rows);
+    let cwd = project, shadowed = false; // the Bash tool keeps its directory from one call to the next; a function defined in one call may live on too
     for (const use of uses) {
+      refused = refusedIds.has(use.id) ? { reads: use.tool !== 'Write' && use.tool !== 'Edit', raised: false } : null;
+      if (refused) denied.uses += 1;
       if (use.input === null) { note('unclassified', 'unaudited tool', use.tool, use.row); continue; }
-      if (use.tool === 'Bash') { cwd = checkCommand(String(use.input.command ?? ''), 'Bash', use.row, cwd); continue; }
+      // a refused command did not run: a `cd` in it moved nothing
+      if (use.tool === 'Bash') { const after = checkCommand(String(use.input.command ?? ''), 'Bash', use.row, cwd, shadowed); if (!refused) { cwd = after.cwd; shadowed = after.shadowed; } continue; }
       const fields = CLAUDE_FILE_TOOLS[use.tool];
       if (!fields || !allowedTools.includes(use.tool)) { note('unclassified', 'unaudited tool', use.tool, use.row); continue; }
       for (const field of fields) {
@@ -351,9 +697,12 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
         checkPath(isPattern ? stripGlob(value) || '.' : value, use.tool, use.row, base);
       }
     }
+    refused = null;
   } else {
-    uses = codexToolUses(rows, rolloutRows);
-    if (!cwdRecorded && uses.some((use) => use.command !== undefined)) note('unclassified', 'working directory not recorded', 'command_execution', 0);
+    const read = codexToolUses(rows, rolloutRows);
+    uses = read.uses;
+    // Without a rollout no directory is known; with one, every command of the stream must have found its own.
+    if (uses.some((use) => use.command !== undefined) && (!cwdRecorded || read.commandsWithoutCwd > 0)) note('unclassified', 'working directory not recorded', 'command_execution', 0);
     for (const use of uses) {
       if (use.unaudited) { note('unclassified', 'unaudited tool', use.tool, use.row); continue; }
       let cwd = project;
@@ -365,7 +714,7 @@ export function auditRun({ cli, rows, rolloutRows = [], ctx, links = [], cwdReco
   }
   for (const link of links) note(link.verdict, link.category, 'symbolic link', 0);
   const verdict = Object.keys(contaminated).length ? 'contaminated' : Object.keys(unclassified).length ? 'needs-review' : 'clean';
-  return { verdict, toolUses: uses.length, pathsChecked, commandsChecked, contaminated, unclassified, findings };
+  return { verdict, toolUses: uses.length, pathsChecked, commandsChecked, contaminated, unclassified, denied, findings };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

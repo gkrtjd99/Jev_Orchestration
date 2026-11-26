@@ -5,6 +5,18 @@
 // Token totals per model come from ../cost-exp/usage.mjs (same grouping rule: one API response is repeated on several
 // rows, the last row of a message id counts). This file adds what that reader does not keep: the requests one by one,
 // because the Haiku 5.5 price depends on the size of each request.
+// What a real stream holds (CLI 2.1.332, stage 0), and what this reader therefore does:
+//   - An assistant row carries the usage of the START of its response: the input side (input, cache read, cache
+//     write with its lifetime) is final and sums exactly to the totals of the result event, the output count is a
+//     placeholder. The output tokens of a run are in the result event only (modelUsage, cumulative over the turns).
+//     So the prompt size and the input-side cost are per request, and the output is one number per run.
+//   - The init event names no effort. `effort` is null then; the runner labels it "requested, not observable".
+//     What it does carry about the effort are three flags (per_turn_effort_active, ultrathink_available,
+//     ultrathink_typed_raises): recorded as they are, and part of what every init event of a stream must agree on.
+//   - A print session can have several turns (a background task that ends wakes it): each turn has its own init and
+//     result event. modelUsage and total_cost_usd of the LAST result are cumulative; num_turns, duration_ms,
+//     is_error and permission_denials are per turn and are summed or joined here.
+//   - Plugins of the init event carry a `source`; a plugin of the CLI itself has the source `<name>@builtin`.
 // Offline. Missing fields are null, never a guessed number.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -12,14 +24,16 @@ import { fileURLToPath } from 'node:url';
 import { usageOfRows } from '../cost-exp/usage.mjs';
 import { parseJsonl, round6 } from './lib.mjs';
 
-const KNOWN_TYPES = new Set(['system', 'assistant', 'user', 'result', 'stream_event', 'rate_limit_event']);
+const KNOWN_TYPES = new Set(['system', 'assistant', 'user', 'result', 'stream_event', 'rate_limit_event', 'tool_progress']);
 const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+const flag = (value) => (typeof value === 'boolean' ? value : null);
 /** The effort of an init event: a plain string, or an object that names the level. Anything else is null. */
 export const effortOf = (value) => (typeof value === 'string' ? value : typeof value?.level === 'string' ? value.level : typeof value?.value === 'string' ? value.value : null);
 
 export function readClaudeStream(rows) {
   const byId = new Map(); const eventTypes = {}; const unknownTypes = {}; const usageFields = new Set(); const errors = [];
-  let init = null, result = null, compactions = 0, anon = 0, subagentRows = 0, initCount = 0, resultCount = 0;
+  let init = null, result = null, compactions = 0, anon = 0, subagentRows = 0, initCount = 0, resultCount = 0, deniedRows = 0;
+  const inits = [], results = [];
   const noUsage = new Set(); // message ids (or row numbers) of assistant rows that carry no usage
   const compactPreTokens = [];
   for (const row of rows) {
@@ -28,24 +42,38 @@ export function readClaudeStream(rows) {
     if (!KNOWN_TYPES.has(row.type)) unknownTypes[key] = (unknownTypes[key] ?? 0) + 1;
     if (row.type === 'system' && row.subtype === 'init') {
       initCount += 1;
-      init ??= {
+      const pluginName = (p) => String(typeof p === 'string' ? p : p?.name ?? '?').slice(0, 60);
+      inits.push({
         model: typeof row.model === 'string' ? row.model : null, effort: effortOf(row.effort), permissionMode: row.permissionMode ?? null,
         sandboxEnabled: typeof row.sandbox_enabled === 'boolean' ? row.sandbox_enabled : null, version: row.claude_code_version ?? null,
         apiKeySource: row.apiKeySource ?? null, tools: Array.isArray(row.tools) ? row.tools : null,
         mcpServers: Array.isArray(row.mcp_servers) ? row.mcp_servers.length : null, plugins: Array.isArray(row.plugins) ? row.plugins.length : null,
-        pluginNames: Array.isArray(row.plugins) ? row.plugins.map((p) => String(typeof p === 'string' ? p : p?.name ?? '?').slice(0, 60)) : null,
+        pluginNames: Array.isArray(row.plugins) ? row.plugins.map(pluginName) : null,
+        // A plugin the CLI ships says so itself: its source is `<name>@builtin`. Any other source is not the CLI's own.
+        pluginsNotBuiltin: Array.isArray(row.plugins) ? row.plugins.filter((p) => !(typeof p?.source === 'string' && p.source === `${p.name}@builtin`)).map(pluginName) : null,
+        pluginSources: Array.isArray(row.plugins) ? row.plugins.some((p) => typeof p?.source === 'string') : null,
         agents: Array.isArray(row.agents) ? row.agents.length : null, skills: Array.isArray(row.skills) ? row.skills.length : null,
         fastMode: row.fast_mode_state ?? null,
-      };
+        // flags of the init event that concern the effort: no level, only whether the CLI applies one per turn
+        effortFlags: { perTurnEffortActive: flag(row.per_turn_effort_active), ultrathinkAvailable: flag(row.ultrathink_available), ultrathinkTypedRaises: flag(row.ultrathink_typed_raises) },
+      });
+      init ??= inits[0];
     }
+    if (row.type === 'system' && row.subtype === 'permission_denied') deniedRows += 1;
     if (row.type === 'system' && row.subtype === 'compact_boundary') {
       compactions += 1;
       compactPreTokens.push(num(row.compact_metadata?.pre_tokens ?? row.compactMetadata?.preTokens));
     }
     if (row.type === 'result') {
       resultCount += 1;
-      result = { subtype: row.subtype ?? null, isError: row.is_error === true, numTurns: num(row.num_turns), durationMs: num(row.duration_ms),
-        totalCostUsd: num(row.total_cost_usd), modelUsage: row.modelUsage && typeof row.modelUsage === 'object' ? row.modelUsage : null };
+      const denials = Array.isArray(row.permission_denials) ? row.permission_denials : [];
+      results.push({ subtype: row.subtype ?? null, isError: row.is_error === true, numTurns: num(row.num_turns), durationMs: num(row.duration_ms),
+        totalCostUsd: num(row.total_cost_usd), modelUsage: row.modelUsage && typeof row.modelUsage === 'object' ? row.modelUsage : null,
+        origin: typeof row.origin?.kind === 'string' ? row.origin.kind.slice(0, 40) : null, terminalReason: typeof row.terminal_reason === 'string' ? row.terminal_reason.slice(0, 40) : null,
+        fastMode: row.fast_mode_state ?? null, serviceTier: typeof row.usage?.service_tier === 'string' ? row.usage.service_tier : null,
+        denials: denials.map((d) => String(d?.tool_name ?? '?').slice(0, 40)),
+        // the one request the result event itself details: the last of the turn, with its real output count
+        lastRequest: Array.isArray(row.usage?.iterations) && row.usage.iterations.length === 1 ? { output: num(row.usage.iterations[0]?.output_tokens) } : null });
       if (row.is_error === true && typeof row.result === 'string') errors.push(row.result.slice(0, 500));
     }
     if (row.type === 'assistant' && row.message) {
@@ -64,13 +92,26 @@ export function readClaudeStream(rows) {
     const split = c && (c.ephemeral_5m_input_tokens !== undefined || c.ephemeral_1h_input_tokens !== undefined);
     const r = { id, model: m.model ?? null, input: num(u.input_tokens), output: num(u.output_tokens), cacheRead: num(u.cache_read_input_tokens) ?? 0,
       cacheWrite5m: split ? c.ephemeral_5m_input_tokens ?? 0 : 0, cacheWrite1h: split ? c.ephemeral_1h_input_tokens ?? 0 : 0,
-      cacheWriteUnsplit: split ? 0 : num(u.cache_creation_input_tokens) ?? 0 };
+      cacheWriteUnsplit: split ? 0 : num(u.cache_creation_input_tokens) ?? 0,
+      // true when the row kept for this request is the one of a finished response (its output count is final)
+      final: m.stop_reason !== null && m.stop_reason !== undefined };
     r.promptTokens = r.input === null ? null : r.input + r.cacheRead + r.cacheWrite5m + r.cacheWrite1h + r.cacheWriteUnsplit;
     requests.push(r);
   }
+  // One record for the run. Cumulative fields come from the last result; per-turn fields are summed or joined.
+  if (results.length) {
+    const last = results.at(-1), sumOf = (field) => (results.some((r) => r[field] === null) ? null : results.reduce((a, r) => a + r[field], 0));
+    const byTool = {}; for (const r of results) for (const tool of r.denials) byTool[tool] = (byTool[tool] ?? 0) + 1;
+    result = { subtype: last.subtype, isError: results.some((r) => r.isError), numTurns: sumOf('numTurns'), durationMs: sumOf('durationMs'), totalCostUsd: last.totalCostUsd, modelUsage: last.modelUsage,
+      turns: results.length, origins: results.map((r) => r.origin ?? 'prompt'), terminalReason: last.terminalReason, fastMode: last.fastMode, serviceTier: last.serviceTier,
+      permissionDenials: { total: results.reduce((a, r) => a + r.denials.length, 0), byTool } };
+  }
+  // Every init event of one stream must describe the same session.
+  const shape = (i) => JSON.stringify([i.model, i.effort, i.permissionMode, i.sandboxEnabled, i.tools, i.mcpServers, i.pluginNames, i.skills, i.agents, i.effortFlags]);
+  const initsDiffer = inits.some((i) => shape(i) !== shape(inits[0]));
   const totals = usageOfRows(rows);
   const maxRequestInputTokens = requests.reduce((max, r) => (r.promptTokens === null ? max : Math.max(max ?? 0, r.promptTokens)), null);
-  return { init, initCount, result, resultCount, requests, messagesWithoutUsage, requestsWithoutModel: requests.filter((r) => r.model === null).length, models: totals.models, toolCalls: totals.toolCalls, compactions, compactPreTokens, maxRequestInputTokens,
+  return { init, initCount, initsDiffer, result, resultCount, deniedRows, requests, messagesWithoutUsage, requestsWithoutModel: requests.filter((r) => r.model === null).length, models: totals.models, toolCalls: totals.toolCalls, compactions, compactPreTokens, maxRequestInputTokens,
     subagentRows, errors, eventTypes, unknownTypes, usageFields: [...usageFields].sort() };
 }
 
@@ -81,16 +122,22 @@ export function readClaudeStream(rows) {
  * 1-hour writes for the upper bound. A tier multiplier of null is 1 in the lower and the largest stated multiplier in
  * the upper bound. No cost at all (null, never 0 and never a guess) when: there is no request, a request has no token
  * count, or tokens were used in a class whose price is null in prices.json.
+ * `outputTotal` (a number) is for a stream whose requests carry no final output count: the output tokens of the whole
+ * run, from the result event. The per-request output is then ignored. The input side stays per request (exact, tier
+ * included). The output is priced once: exactly when the model has no tier or every request is on the same side of
+ * it; otherwise as bounds - all of it at the base price, all of it at the tier price - because which requests wrote
+ * how much of it is not in the stream.
  */
-export function priceClaudeRequests(requests, price) {
+export function priceClaudeRequests(requests, price, { outputTotal = null } = {}) {
   if (!price) return { usd: null, lowerUsd: null, upperUsd: null, overTier: null, notes: ['no price for this model'] };
   if (requests.length === 0) return { usd: null, lowerUsd: null, upperUsd: null, overTier: null, notes: ['no request with usage was reported: no cost'] };
   let lower = 0, upper = 0, overTier = 0, unsplit = 0, missing = 0;
   const unpriced = new Set(), unstated = new Set();
   const base = { input: 1, output: 1, cacheRead: 1, cacheWrite5m: 1, cacheWrite1h: 1 };
   const t = price.tier, top = t ? Math.max(1, ...Object.values(t.multiplier).filter((v) => typeof v === 'number')) : 1;
+  const perRun = typeof outputTotal === 'number';
   for (const r of requests) {
-    if (r.input === null || r.output === null) { missing += 1; continue; }
+    if (r.input === null || (!perRun && r.output === null)) { missing += 1; continue; }
     const over = t ? r.promptTokens > t.above : false;
     if (over) overTier += 1;
     // tokens x price x multiplier of one class. A class with tokens and no price is recorded, never priced as 0.
@@ -102,12 +149,24 @@ export function priceClaudeRequests(requests, price) {
       if (typeof stated !== 'number') unstated.add(field);
       return tokens * price[field] * (typeof stated === 'number' ? stated : bound === 'lower' ? 1 : top);
     };
-    const fixed = (bound) => part(r.input, 'input', bound) + part(r.output, 'output', bound) + part(r.cacheRead, 'cacheRead', bound) + part(r.cacheWrite5m, 'cacheWrite5m', bound) + part(r.cacheWrite1h, 'cacheWrite1h', bound);
+    const fixed = (bound) => part(r.input, 'input', bound) + (perRun ? 0 : part(r.output, 'output', bound)) + part(r.cacheRead, 'cacheRead', bound) + part(r.cacheWrite5m, 'cacheWrite5m', bound) + part(r.cacheWrite1h, 'cacheWrite1h', bound);
     lower += fixed('lower') + part(r.cacheWriteUnsplit, 'cacheWrite5m', 'lower');
     upper += fixed('upper') + part(r.cacheWriteUnsplit, 'cacheWrite1h', 'upper');
     unsplit += r.cacheWriteUnsplit;
   }
   const notes = [];
+  if (perRun && !missing && outputTotal > 0) {
+    notes.push('output tokens are the total of the result event (the requests of this stream carry no final output count)');
+    if (typeof price.output !== 'number') unpriced.add('output');
+    else {
+      const counted = requests.length, tierOutput = t ? t.multiplier.output : 1;
+      const low = overTier === counted && counted > 0 ? tierOutput : 1, high = overTier > 0 ? tierOutput : 1;
+      if (overTier > 0 && typeof tierOutput !== 'number') unstated.add('output');
+      const factor = (m, bound) => (typeof m === 'number' ? m : bound === 'lower' ? 1 : top);
+      lower += outputTotal * price.output * factor(low, 'lower'); upper += outputTotal * price.output * factor(high, 'upper');
+      if (factor(low, 'lower') !== factor(high, 'upper')) notes.push(`${overTier} of ${counted} request(s) are above the price tier and the output of each request is not known: bounds`);
+    }
+  }
   if (missing) notes.push(`${missing} request(s) without a token count: no cost`);
   if (unpriced.size) notes.push(`no price in prices.json for tokens that were used (${[...unpriced].sort().join(', ')}): no cost`);
   if (unsplit) notes.push(`${unsplit} cache-write tokens without a stated lifetime: bounds`);
@@ -117,11 +176,16 @@ export function priceClaudeRequests(requests, price) {
   return { usd: lowerUsd === upperUsd ? lowerUsd : null, lowerUsd, upperUsd, overTier: price.tier ? overTier : null, notes };
 }
 
-/** Output tokens the final `result` event reports for a model, or null. Used to cross-check the per-request sum. */
-export function resultOutputTokens(result, modelId) {
+/** What the final `result` event reports for a model (cumulative over the turns of the run), or null. */
+export function resultModelUsage(result, modelId) {
   const entry = result?.modelUsage ? Object.entries(result.modelUsage).find(([id]) => id === modelId || id.startsWith(`${modelId}-`) || id.startsWith(`${modelId}[`)) : null;
-  return num(entry?.[1]?.outputTokens);
+  const u = entry?.[1];
+  if (!u || typeof u !== 'object') return null;
+  return { input: num(u.inputTokens), output: num(u.outputTokens), cacheRead: num(u.cacheReadInputTokens), cacheWrite: num(u.cacheCreationInputTokens), thinking: num(u.thinkingTokens),
+    costUsd: num(u.costUSD), costBasis: typeof u.costBasis === 'string' ? u.costBasis.slice(0, 40) : null };
 }
+/** Output tokens the final `result` event reports for a model, or null. */
+export const resultOutputTokens = (result, modelId) => resultModelUsage(result, modelId)?.output ?? null;
 
 /** What --inspect prints: shapes only, never message content, paths or ids. */
 export function inspectClaudeStream(text) {
@@ -131,7 +195,12 @@ export function inspectClaudeStream(text) {
   for (const row of rows) { const key = row.type === 'system' ? `system/${row.subtype ?? '?'}` : String(row.type); (keysByType[key] ??= new Set()); for (const name of Object.keys(row)) keysByType[key].add(name); }
   return { rows: rows.length, badLines, eventTypes: read.eventTypes, unknownTypes: read.unknownTypes, usageFields: read.usageFields,
     topLevelKeys: Object.fromEntries(Object.entries(keysByType).map(([key, set]) => [key, [...set].sort()])),
-    init: read.init && { ...read.init, tools: read.init.tools?.length ?? null }, requests: read.requests.length, compactions: read.compactions,
+    init: read.init && { ...read.init, tools: read.init.tools?.length ?? null }, initCount: read.initCount, initsDiffer: read.initsDiffer, requests: read.requests.length, compactions: read.compactions,
+    // What a CLI upgrade would change: where the final output count is, and how a run with several turns looks.
+    resultEvents: read.resultCount, resultOrigins: read.result?.origins ?? null, permissionDenials: read.result?.permissionDenials ?? null,
+    assistantRowsWithStopReason: rows.filter((row) => row.type === 'assistant' && row.message?.stop_reason).length,
+    perRequestOutputSum: read.requests.reduce((a, r) => a + (r.output ?? 0), 0),
+    resultUsageKeys: [...new Set(rows.filter((row) => row.type === 'result').flatMap((row) => Object.keys(row.usage ?? {})))].sort(),
     resultModelUsageKeys: read.result?.modelUsage ? Object.values(read.result.modelUsage).flatMap((u) => Object.keys(u ?? {})).filter((v, i, a) => a.indexOf(v) === i).sort() : null };
 }
 

@@ -25,7 +25,7 @@
       "settingSources": "local",
       "restricted": true,
       "denyRead": true,
-      "builtinPlugins": ["cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy", "cc-plugin-plugin-authoring", "cc-plugin-easel"]
+      "builtinPlugins": ["cc-plugin-sec-default", "cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy", "cc-plugin-plugin-authoring", "cc-plugin-easel"]
     },
     "codex": {
       "sandbox": "workspace-write",

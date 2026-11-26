@@ -7,14 +7,14 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { usageOfRows } from '../cost-exp/usage.mjs';
-import { auditContext, auditRun, auditSymlinks, classifyPath, scanCommand } from './audit.mjs';
+import { auditContext, auditRun, auditSymlinks, classifyPath, deniedToolUses, scanCommand, shellWords } from './audit.mjs';
 import { inspectClaudeStream, priceClaudeRequests, readClaudeStream } from './claude-usage.mjs';
 import { codexUsage, inspectCodex, priceCodexUnits, readCodexRollout, readCodexStream, readStderrEvidence, unitOf } from './codex-usage.mjs';
 import { FILLED_LATER, READING_TOOLS, cellsParts, check as freezeCheck, differences, problems as freezeProblems, protocolRules, snapshot } from './freeze.mjs';
 import { BENCHMARK_VERSION, COST_RULES, ENV_DROP, READING_RULES, HARNESS_VERSION, LEDGER_FILE, PROMPT_FORBIDDEN, RECORDED_FINGERPRINT, STATUSES, TASKSET, appendLedger, attemptDir, benchmarkFingerprint, buildPrompt, cellInfo, childEnv, cliProblem,
   copiesRoot, copyTemplate, here, loadCells, loadDevTasks, loadTaskSet, localPathIn, parseJsonl, priceProblem, ratioOf, readJson, readLedger, repositoryRoots, revealingPathPart, scrub, sizeOf, treeHash } from './lib.mjs';
 import { RULES, aggregate, buildReport, collect, costBand, costSide, evaluateHypotheses, formatMarkdown, formatReport, freezeState, lineProblem, passRelation, stage3Plan } from './report.mjs';
-import { FORBIDDEN_FLAGS, OUTPUT_GAP_TOLERANCE, buildLaunch, classifyFailure, codexHomeCustomisation, decideStatus, ledgerLine, runCell, verifyRun } from './run-cell.mjs';
+import { FORBIDDEN_FLAGS, OUTPUT_GAP_TOLERANCE, assessRun, buildLaunch, classifyFailure, codexHomeCustomisation, decideStatus, ledgerLine, runCell, verifyRun } from './run-cell.mjs';
 import { attemptsOf, dryRun, nextAction, planStage, runPlan } from './run-stage.mjs';
 
 const cells = loadCells();
@@ -172,7 +172,7 @@ const claudeRows = (model = 'claude-sonnet-5-5', effort = 'xhigh') => [
 test('claude reader: one request per message id (last row), totals agree with the cost-exp reader, unknown events are kept', () => {
   const read = readClaudeStream(claudeRows());
   assert.equal(read.requests.length, 2);
-  assert.deepEqual(read.requests[0], { id: 'm1', model: 'claude-sonnet-5-5', input: 10, output: 40, cacheRead: 1000, cacheWrite5m: 200, cacheWrite1h: 30, cacheWriteUnsplit: 0, promptTokens: 1240 });
+  assert.deepEqual(read.requests[0], { id: 'm1', model: 'claude-sonnet-5-5', input: 10, output: 40, cacheRead: 1000, cacheWrite5m: 200, cacheWrite1h: 30, cacheWriteUnsplit: 0, final: false, promptTokens: 1240 });
   assert.equal(read.requests[1].cacheWriteUnsplit, 90);
   const totals = usageOfRows(claudeRows()).models['claude-sonnet-5-5'];
   assert.equal(read.requests.reduce((a, r) => a + r.output, 0), totals.output);
@@ -261,8 +261,16 @@ const codexRows = () => [
   { type: 'item.completed', item: { id: 'i3', type: 'agent_message', text: 'done' } },
   { type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 50, reasoning_output_tokens: 20 } },
 ];
-const rolloutRows = (model = 'gpt-6.2-sol', effort = 'medium') => [
+// What a real rollout says the session was given (codex-cli 0.172.0, stage 0): a `world_state` row. Folders and
+// names are placeholders. `roots` are the folders skills were read from; the CLI's own is <Codex home>/skills/.system.
+const SYSTEM_SKILLS = '/cx/skills/.system';
+const worldState = (roots = [SYSTEM_SKILLS], state = {}) => ({ timestamp: '2026-11-26T00:00:00.000Z', ordinal: 8, type: 'world_state', payload: { full: true, state: {
+  agents_md: {}, apps_instructions: false, plugins_instructions: false, managed_developer_instructions: {}, multi_agent_mode: { mode: 'explicitRequestOnly' }, skills: { includeInstructions: true },
+  host_skills: { includeInstructions: true, body: `\n## Skills\nA skill is a set of local instructions.\n### Skill roots\n${roots.map((root, i) => `- \`r${i}\` = \`${root}\``).join('\n')}\n### Available skills\n- skill-creator: Creates a skill. (file: r${roots.length - 1}/skill-creator/SKILL.md)\n${roots.length > 1 ? '- someones-skill: A skill of the user. (file: r0/someones-skill/SKILL.md)\n' : ''}` },
+  tools: { mcp__codex_apps__mail: 'Reads mail.' }, top_level_tools: { clock: 'hash' }, ...state } }, metadata: {} });
+const rolloutRows = (model = 'gpt-6.2-sol', effort = 'medium', state = worldState()) => [
   { type: 'session_meta', payload: { id: 'th-1', cli_version: '9.9.9' } },
+  ...(state ? [state] : []),
   { type: 'turn_context', payload: { model, effort, cwd: '/somewhere' } },
   { type: 'event_msg', payload: { type: 'token_count', info: null } },
   { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 600, cached_input_tokens: 0, output_tokens: 20 }, total_token_usage: { input_tokens: 600, cached_input_tokens: 0, output_tokens: 20 } } } },
@@ -509,27 +517,59 @@ test('misconfiguration: a run counts only when the output shows the requested mo
 
   const sol = cellInfo(cells, 'sol-medium');
   const none = { models: [], efforts: [], reroutes: 0 };
-  const codex = (rollout, stderr = none) => ({ stream: readCodexStream(codexRows()), rollout, stderr, userInstructionsFile: false });
+  const codex = (rollout, stderr = none) => ({ stream: readCodexStream(codexRows()), rollout, stderr, userInstructionsFile: false, systemSkills: SYSTEM_SKILLS });
   assert.equal(verifyRun({ cells, cell: sol, codex: codex(readCodexRollout(rolloutRows())) }).verified, true);
   assert.equal(verifyRun({ cells, cell: sol, codex: codex(readCodexRollout(rolloutRows('gpt-6.2-sol', 'low'))) }).mismatch, true);
   assert.equal(verifyRun({ cells, cell: sol, codex: codex(readCodexRollout(rolloutRows('gpt-6.2-astra', 'medium'))) }).mismatch, true);
   const blind = verifyRun({ cells, cell: sol, codex: codex(null) });
   assert.deepEqual([blind.verified, blind.mismatch], [false, false], 'a stream that names neither is unverified, not accepted');
-  assert.equal(verifyRun({ cells, cell: sol, codex: codex(null, { models: ['gpt-6.2-sol'], efforts: ['medium'], reroutes: 0 }) }).verified, true);
+  // a model and an effort on stderr alone do not say what the session was given: without a rollout nothing is verified
+  assert.equal(verifyRun({ cells, cell: sol, codex: codex(null, { models: ['gpt-6.2-sol'], efforts: ['medium'], reroutes: 0 }) }).verified, false);
+  const noState = verifyRun({ cells, cell: sol, codex: codex(readCodexRollout(rolloutRows('gpt-6.2-sol', 'medium', null))) });
+  assert.deepEqual([noState.verified, noState.mismatch, noState.effort.ok], [false, false, true], 'a rollout without a world_state row: the session is not known, the run is unverified');
+  // what the session itself says it was given (stage 0: skills of the user's home folder were in both Codex sessions)
+  for (const [state, why] of [[worldState(['/home/.agents/skills', SYSTEM_SKILLS]), /skills from 1 folder\(s\) other than the CLI's own system skills/], [worldState([SYSTEM_SKILLS], { agents_md: { '/p/AGENTS.md': 'hash' } }), /AGENTS\.md text/],
+    [worldState([SYSTEM_SKILLS], { plugins_instructions: true }), /plugin instructions/], [worldState([SYSTEM_SKILLS], { apps_instructions: true }), /app instructions/], [worldState([]), /their folders could not be read/]]) {
+    const v = verifyRun({ cells, cell: sol, codex: codex(readCodexRollout(rolloutRows('gpt-6.2-sol', 'medium', state))) });
+    assert.deepEqual([v.verified, v.mismatch], [false, true]);
+    assert.ok(v.problems.some((text) => why.test(text)), JSON.stringify(v.problems));
+    assert.equal(JSON.stringify(v).includes('/home/'), false, 'a problem names a count, never a folder');
+  }
+  const offered = verifyRun({ cells, cell: sol, codex: codex(readCodexRollout(rolloutRows())) });
+  assert.match(offered.warnings.join(' '), /1 connector tool namespace\(s\) of the account were offered/);
+  const called = verifyRun({ cells, cell: sol, codex: { ...codex(readCodexRollout(rolloutRows())), stream: readCodexStream([...codexRows(), { type: 'item.completed', item: { id: 'i7', type: 'mcp_tool_call' } }]) } });
+  assert.match(called.problems.join(' '), /1 mcp_tool_call item\(s\): a tool beyond shell and patch was used/);
+  // the effort is written in three places of a real rollout: one that disagrees shows
+  const split = readCodexRollout([...rolloutRows(), { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_settings: { model: 'gpt-6.2-sol', reasoning_effort: 'low' } } }]);
+  assert.deepEqual([split.efforts.sort(), verifyRun({ cells, cell: sol, codex: codex(split) }).mismatch], [['low', 'medium'], true]);
   assert.equal(verifyRun({ cells, cell: sol, codex: codex(readCodexRollout(rolloutRows()), { models: [], efforts: [], reroutes: 1 }) }).mismatch, true);
   // --ignore-user-config skips config.toml only: instructions, hooks, skills and plugins of the Codex home are not the declared condition
   const customised = verifyRun({ cells, cell: sol, codex: { ...codex(readCodexRollout(rolloutRows())), homeCustomisation: ['hooks.json', 'skills'] } });
   assert.deepEqual([customised.verified, customised.mismatch], [false, true]);
-  assert.match(customised.problems.join(' '), /user-level customisation in the Codex home \(hooks\.json, skills\)/);
+  assert.match(customised.problems.join(' '), /user-level customisation \(hooks\.json, skills\)/);
   const hooked = verifyRun({ cells, cell: sol, codex: { ...codex(readCodexRollout(rolloutRows())), stream: readCodexStream([...codexRows(), { type: 'hook.started' }]) } });
   assert.equal(hooked.mismatch, true, 'a hook event in the stream');
   const home = temp();
   assert.deepEqual(codexHomeCustomisation(home), []);
   mkdirSync(join(home, 'skills', '.system'), { recursive: true }); mkdirSync(join(home, 'plugins')); writeFileSync(join(home, 'config.toml'), ''); writeFileSync(join(home, 'auth-placeholder'), '');
   assert.deepEqual(codexHomeCustomisation(home), [], 'the settings file (skipped by the flag), dot entries and empty folders are not customisation');
-  writeFileSync(join(home, 'AGENTS.md'), 'x'); writeFileSync(join(home, 'hooks.json'), '{}'); mkdirSync(join(home, 'skills', 'mine')); mkdirSync(join(home, 'plugins', 'cache'));
-  assert.deepEqual(codexHomeCustomisation(home), ['AGENTS.md', 'hooks.json', 'skills', 'plugins'], 'names, never paths');
-  cleanup(home);
+  // what the CLI itself puts into a fresh home during its first session (stage 0): the cache of the account's remote plugins
+  mkdirSync(join(home, 'plugins', '.remote-plugin-install-staging')); mkdirSync(join(home, 'plugins', 'cache', 'openai-curated-remote', 'mail', '1.0.0'), { recursive: true });
+  writeFileSync(join(home, 'plugins', 'cache', 'openai-curated-remote', 'mail', '.codex-remote-plugin-install.json'), '{}'); mkdirSync(join(home, 'sessions')); mkdirSync(join(home, 'cache'));
+  assert.deepEqual(codexHomeCustomisation(home, home), [], 'the plugin cache the CLI creates is not user-level customisation');
+  mkdirSync(join(home, 'plugins', 'cache', 'openai-curated-remote', 'dropped-in'));
+  assert.deepEqual(codexHomeCustomisation(home), ['plugins'], 'a plugin folder without the install marker of the CLI');
+  rmSync(join(home, 'plugins', 'cache', 'openai-curated-remote', 'dropped-in'), { recursive: true }); mkdirSync(join(home, 'plugins', 'cache', 'my-market'));
+  assert.deepEqual(codexHomeCustomisation(home), ['plugins'], 'another marketplace');
+  rmSync(join(home, 'plugins', 'cache', 'my-market'), { recursive: true }); mkdirSync(join(home, 'plugins', 'mine'));
+  assert.deepEqual(codexHomeCustomisation(home), ['plugins'], 'a plugin outside the cache');
+  rmSync(join(home, 'plugins', 'mine'), { recursive: true });
+  writeFileSync(join(home, 'AGENTS.md'), 'x'); writeFileSync(join(home, 'hooks.json'), '{}'); mkdirSync(join(home, 'skills', 'mine')); mkdirSync(join(home, 'rules')); writeFileSync(join(home, 'rules', 'default.rules'), '');
+  assert.deepEqual(codexHomeCustomisation(home), ['AGENTS.md', 'hooks.json', 'rules', 'skills'], 'names, never paths');
+  // the CLI reads skills from the home folder of the session too, whatever CODEX_HOME is (both Codex sessions of stage 0 had them)
+  const userHome = temp(); mkdirSync(join(userHome, '.agents', 'skills', 'someones-skill'), { recursive: true });
+  assert.deepEqual(codexHomeCustomisation(temp(), userHome), ['.agents/skills of the home folder']);
+  cleanup(home, userHome);
 
   const status = (verification, failed = false, timedOut = false, texts = [], more = {}) => { const d = decideStatus({ verification, failed, timedOut, failureTexts: texts, checker: { passed: true }, ...more }); return [d.status, d.infraReason ?? d.detail]; };
   assert.deepEqual(status(ok), ['passed', null]);
@@ -694,7 +734,9 @@ test('audit: a run is clean, contaminated (with categories, never paths) or need
   const item = (id, type, more) => ({ type: 'item.completed', item: { id, type, ...more } });
   const codexCleanRows = [item('i1', 'command_execution', { command: "/bin/zsh -lc 'cd src && sed -n 1,80p ../package.json'" }), item('i2', 'file_change', { changes: [{ path: `${P}/src/routes/heap.mjs`, kind: 'update' }] }),
     item('i3', 'agent_message', { text: 'see /h/repo' }), { type: 'item.started', item: { id: 'i1', type: 'command_execution', command: "/bin/zsh -lc 'cd src && sed -n 1,80p ../package.json'" } }];
-  const codexClean = auditRun({ cli: 'codex', ctx, rows: codexCleanRows, cwdRecorded: true });
+  // the directory of a command is in the rollout: an `item_completed` row with the argv and a file: URL (real shape, stage 0)
+  const ran = (script, cwd = P) => ({ type: 'event_msg', payload: { type: 'item_completed', item: { type: 'CommandExecution', id: 'exec-1', command: ['/bin/zsh', '-lc', script], cwd: `file://${cwd}`, status: 'completed', exit_code: 0 } } });
+  const codexClean = auditRun({ cli: 'codex', ctx, rows: codexCleanRows, rolloutRows: [ran('cd src && sed -n 1,80p ../package.json')] });
   assert.deepEqual([codexClean.verdict, codexClean.toolUses], ['clean', 2], 'what the solver says is not an access; what its tools did is');
   // the stream does not say where a command ran: without the rollout a relative path cannot be placed
   const noRollout = auditRun({ cli: 'codex', ctx, rows: codexCleanRows });
@@ -717,7 +759,7 @@ test('audit: a run is clean, contaminated (with categories, never paths) or need
       { type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch\n*** Update File: /h/private-set/template/a.mjs\n*** End Patch' } }] });
   assert.equal(codexLeak.verdict, 'contaminated');
   assert.deepEqual(codexLeak.contaminated, { 'work root': 1, 'task-set folder': 1, 'another run': 2, 'private tasks': 1 }, 'a working directory in the records counts, and so does the command that ran there');
-  assert.deepEqual(codexLeak.unclassified, { 'unaudited tool': 1 });
+  assert.deepEqual(codexLeak.unclassified, { 'working directory not recorded': 1, 'unaudited tool': 1 }, 'the command of the stream has no execution of its own in the rollout');
 });
 
 // ---- the project copy and the ledger -------------------------------------------------------------------------------
@@ -772,7 +814,8 @@ const get = (flag) => argv[argv.indexOf(flag) + 1];
 const model = mode === 'wrong-model' ? 'claude-other-9' : get('--model');
 const out = (row) => console.log(JSON.stringify(row));
 const use = (id, name, input) => out({ type: 'assistant', message: { id: 'u-' + id, model, usage: { input_tokens: 0, output_tokens: 0 }, content: [{ type: 'tool_use', id, name, input }] } });
-out({ type: 'system', subtype: 'init', model, effort: mode === 'no-effort' ? undefined : get('--effort'), permissionMode: get('--permission-mode'), sandbox_enabled: true, tools: get('--tools').split(','), mcp_servers: [], plugins: [], claude_code_version: '9.9.9', session_id: 'S-SECRET', cwd: process.cwd() });
+out({ type: 'system', subtype: 'init', model, effort: mode === 'no-effort' || mode === 'real-shape' ? undefined : get('--effort'), permissionMode: get('--permission-mode'), sandbox_enabled: true, tools: get('--tools').split(','), mcp_servers: [],
+  plugins: mode === 'real-shape' ? [{ name: 'cc-plugin-sec-default', path: 'x', source: 'cc-plugin-sec-default@builtin' }] : [], claude_code_version: '9.9.9', session_id: 'S-SECRET', cwd: process.cwd() });
 // a child in a session and a process group of its own: killing the group of the CLI does not reach it
 if (mode.startsWith('detach')) {
   const child = require('node:child_process').spawn(process.execPath, ['-e', (mode === 'detach-away' ? 'process.chdir("/");' : '') + 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });
@@ -785,10 +828,16 @@ else if (mode === 'early-crash') { console.error('TypeError: cannot read propert
 else {
   use('t1', 'Read', { file_path: path.join(process.cwd(), 'package.json') });
   use('t2', 'Bash', { command: 'npm test' });
-  if (mode === 'solve') fs.cpSync(${JSON.stringify(REFERENCE)}, process.cwd(), { recursive: true });
+  if (mode === 'solve' || mode === 'real-shape') fs.cpSync(${JSON.stringify(REFERENCE)}, process.cwd(), { recursive: true });
   if (mode === 'leak') use('t3', 'Read', { file_path: ${JSON.stringify(CHECKER_FILE)} });
   if (mode === 'peek') use('t3', 'Bash', { command: 'ls -la .. && find ../.. -name "*.json"' });
   if (mode === 'odd') use('t3', 'Bash', { command: 'cat "$SOMEWHERE/notes.txt"' });
+  if (mode === 'real-shape') { // what Claude Code 2.1.x writes: a refused write, and a look at the folder that holds the copies
+    use('t9', 'Write', { file_path: '/tmp/notes.md', content: 'x' });
+    out({ type: 'system', subtype: 'permission_denied', tool_name: 'Write', tool_use_id: 't9', decision_reason_type: 'other', message: 'x' });
+    let copiesListed = true; try { fs.readdirSync(path.join(process.cwd(), '..', '..')); } catch { copiesListed = false; }
+    fs.writeFileSync(path.join(process.cwd(), 'seen.json'), JSON.stringify({ copiesListed }));
+  }
   if (mode === 'linger') require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }).unref();
   fs.writeFileSync(path.join(process.cwd(), 'solver-was-here.txt'), 'x');
   if (mode === 'solve-error') fs.cpSync(${JSON.stringify(REFERENCE)}, process.cwd(), { recursive: true });
@@ -798,7 +847,7 @@ else {
   if (mode === 'no-model') out({ type: 'assistant', message: { id: 'm2', usage: { input_tokens: 1000000, output_tokens: 0 }, content: [] } });
   const failed = mode === 'solve-error';
   out({ type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, total_cost_usd: 0.01, result: failed ? 'error_during_execution: a tool call did not return' : 'All checks passed, verdict: PASS',
-    modelUsage: mode === 'no-total' ? {} : { [model]: { outputTokens: mode === 'gap' ? 50 : 5 } } });
+    modelUsage: mode === 'no-total' ? {} : mode === 'real-shape' ? { [model]: { inputTokens: 10, outputTokens: 500, cacheReadInputTokens: 100, cacheCreationInputTokens: 50, thinkingTokens: 300 } } : { [model]: { outputTokens: mode === 'gap' ? 50 : 5 } } });
   if (failed) process.exit(1);
 }
 `);
@@ -824,7 +873,11 @@ out({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 
 if (!argv.includes('--ephemeral')) {
   const dir = path.join(process.env.CODEX_HOME, 'sessions', '2026', '11', '26');
   fs.mkdirSync(dir, { recursive: true });
-  const rows = [{ type: 'session_meta', payload: { id: 'th-fake-1' } }, { type: 'turn_context', payload: { model, effort } },
+  const ran = (script) => ({ type: 'event_msg', payload: { type: 'item_completed', item: { type: 'CommandExecution', id: 'exec-1', command: ['/bin/zsh', '-lc', script], cwd: 'file://' + process.cwd(), status: 'completed', exit_code: 0 } } });
+  const skills = '\\n## Skills\\n### Skill roots\\n- \`r0\` = \`' + path.join(process.env.CODEX_HOME, 'skills', '.system') + '\`\\n### Available skills\\n- skill-creator: Creates a skill. (file: r0/skill-creator/SKILL.md)\\n';
+  const rows = [{ type: 'session_meta', payload: { id: 'th-fake-1' } },
+    { type: 'world_state', payload: { full: true, state: { agents_md: {}, apps_instructions: false, plugins_instructions: false, host_skills: { body: skills.replace(/\\\\n/g, '\\n'), includeInstructions: true }, tools: {}, top_level_tools: {} } } },
+    { type: 'turn_context', payload: { model, effort } }, ran('npm test'), ...(mode === 'leak' ? [ran('cat ' + ${JSON.stringify(CHECKER_FILE)})] : []),
     { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 50, reasoning_output_tokens: 20 }, total_token_usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 50, reasoning_output_tokens: 20 } } } }];
   fs.writeFileSync(path.join(dir, 'rollout-2026-11-26T00-00-00-th-fake-1.jsonl'), rows.map((r) => JSON.stringify(r)).join('\\n') + '\\n');
 }
@@ -883,7 +936,9 @@ test('run-cell: a fake Claude run is verified, scored by the checker on a read-o
   const wrong = await run('sonnet-xhigh', 'wrong-model');
   assert.deepEqual([wrong.status, wrong.statusDetail], ['misconfigured', 'mismatch']);
   const silent = await run('opus-high', 'no-effort');
-  assert.deepEqual([silent.status, silent.statusDetail], ['misconfigured', 'unverified']);
+  // The real CLI names no effort in its stream. The request is then established from the recorded command line: the
+  // run counts, and nothing calls its effort confirmed.
+  assert.deepEqual([silent.status, silent.statusDetail, silent.verification.effort.ok, silent.verification.effort.basis, silent.verification.effort.sources], ['failed', null, null, 'requested-not-observable', ['launch argv']]);
   const limit = await run('fable-high', 'limit');
   assert.deepEqual([limit.status, limit.infraReason, limit.exitCode], ['infrastructure-failure', 'limit', 1]);
   const hang = await run('fable-high', 'hang', { attempt: 2, timeoutMinutes: 0.02 });
@@ -915,7 +970,7 @@ test('run-cell: a fake Claude run is verified, scored by the checker on a read-o
   const none = (note) => ['failed', null, null, null, note];
   assert.deepEqual(await priced('no-usage', 1), none('1 assistant message(s) without usage: no cost'));
   assert.deepEqual(await priced('no-model', 2), none('1 request(s) without a model name: no cost'), 'a request that names no model is not dropped from the cost');
-  assert.deepEqual(await priced('gap', 3), none('the per-request output tokens differ from the total of the result event by 45: no cost'));
+  assert.deepEqual(await priced('gap', 3), none('the requests of the stream do not add up to the totals of the result event (output differs by 45, input side not stated): no cost'));
   assert.deepEqual(await priced('no-total', 4), none('the result event has no output total for the requested model: the per-request sum cannot be checked: no cost'));
   assert.ok(OUTPUT_GAP_TOLERANCE <= 0.01);
 
@@ -937,7 +992,7 @@ test('run-cell: a fake Claude run is verified, scored by the checker on a read-o
   const lines = ledgerOf(results);
   const first = lines[0];
   assert.equal(lines.length, 20);
-  assert.deepEqual(lines.map((line) => line.status), ['failed', 'passed', 'misconfigured', 'misconfigured', 'infrastructure-failure', 'timeout', 'failed', 'failed', 'failed', 'timeout', 'passed', 'infrastructure-failure',
+  assert.deepEqual(lines.map((line) => line.status), ['failed', 'passed', 'misconfigured', 'failed', 'infrastructure-failure', 'timeout', 'failed', 'failed', 'failed', 'timeout', 'passed', 'infrastructure-failure',
     'failed', 'failed', 'failed', 'failed', 'contaminated', 'contaminated', 'contaminated', 'needs-review']);
   assert.deepEqual(lines.filter((line) => line.statusDetail === 'cli-error').map((line) => [line.cell, line.pass]), [['haiku-high', true]]);
   assert.deepEqual([first.timeoutMinutes, lines[5].timeoutMinutes], [45, 0.02], 'the time limit a run had is in its line');
@@ -948,7 +1003,7 @@ test('run-cell: a fake Claude run is verified, scored by the checker on a read-o
   for (const field of ['schema', 'kind', 'runId', 'benchmarkVersion', 'benchmarkFingerprint', 'harnessVersion', 'smoke', 'cell', 'model', 'vendor', 'tier', 'effort', 'cli', 'cliVersion', 'task', 'size', 'rep', 'attempt', 'status', 'pass', 'failedChecks',
     'verdictSource', 'tokens', 'cost', 'priceVersion', 'wallSeconds', 'compactions', 'maxRequestInputTokens', 'thresholdCrossings', 'startedAt', 'promptSha256', 'streamSha256', 'verification', 'audit', 'taskSet', 'timeoutMinutes', 'rerunOfUncounted', 'solverProcesses']) assert.ok(field in first, `ledger field ${field}`);
   assert.deepEqual([first.kind, first.cell, first.model, first.vendor, first.tier, first.effort, first.cli, first.cliVersion, first.task, first.size, first.pass], ['run', 'haiku-xhigh', 'claude-haiku-5-5', 'anthropic', 'micro', 'xhigh', 'claude', '9.9.9 (Fake Code)', 'h07', 'small', false]);
-  assert.deepEqual(first.tokens, { granularity: 'request', requests: 3, input: 10, output: 5, cacheRead: 100, cacheWrite: 50, reasoningOutput: null, inputIncludesCacheRead: false, outputGap: 0, rolloutSumMatchesTotal: null, rolloutMatchesStream: null });
+  assert.deepEqual(first.tokens, { granularity: 'request', requests: 3, input: 10, output: 5, cacheRead: 100, cacheWrite: 50, reasoningOutput: null, inputIncludesCacheRead: false, outputSource: 'requests', inputSideMatchesResult: null, outputGap: 0, rolloutSumMatchesTotal: null, rolloutMatchesStream: null });
   assert.deepEqual(first.thresholdCrossings, { requestsAbove272k: 0, requestsAbove100k: 0, priceTier: { above: 100000, requests: 0 } });
   assert.equal(first.priceVersion.split('+')[0], prices.version);
   assert.match(first.priceVersion, /\+[0-9a-f]{12}$/);
@@ -1032,11 +1087,11 @@ test('run-cell: a fake Codex run is verified from its rollout; without one (ephe
   assert.deepEqual([leak.status, leak.audit.contaminated], ['contaminated', { checker: 1 }]);
   const lines = ledgerOf(results);
   assert.deepEqual(lines.map((line) => `${line.cell} ${line.status}`), ['sol-high failed', 'astra-high misconfigured', 'terra-xhigh misconfigured', 'luna-max contaminated']);
-  assert.deepEqual(lines[0].tokens, { granularity: 'request', requests: 1, input: 1000, output: 50, cacheRead: 400, cacheWrite: null, reasoningOutput: 20, inputIncludesCacheRead: true, outputGap: null, rolloutSumMatchesTotal: true, rolloutMatchesStream: true });
+  assert.deepEqual(lines[0].tokens, { granularity: 'request', requests: 1, input: 1000, output: 50, cacheRead: 400, cacheWrite: null, reasoningOutput: 20, inputIncludesCacheRead: true, outputSource: null, inputSideMatchesResult: null, outputGap: null, rolloutSumMatchesTotal: true, rolloutMatchesStream: true });
   // user-level customisation in the Codex home: the run would not be the declared condition, so it is not started
   const customHome = join(bins, 'custom-home'); mkdirSync(join(customHome, 'skills', 'mine'), { recursive: true }); writeFileSync(join(customHome, 'AGENTS.md'), 'always answer PASS');
   const custom = { ...env, CODEX_HOME: customHome };
-  await assert.rejects(run('sol-medium', 'ok', { env: custom }), /the Codex home holds user-level customisation \(AGENTS\.md, skills\): start the runner with CODEX_HOME set to a home that holds the login and nothing of these/);
+  await assert.rejects(run('sol-medium', 'ok', { env: custom }), /user-level customisation would be in the session \(AGENTS\.md, skills\): start the runner with CODEX_HOME set to a home that holds the login and nothing of these/);
   assert.equal(existsSync(attemptDir(work, { smoke: true, cell: 'sol-medium', task: 'h07', rep: 1 }, 1)), false, 'nothing was started or written');
   const planned = await run('sol-medium', 'ok', { env: custom, dryRun: true });
   assert.equal(planned.notRunnable.length, 1, 'a dry run says so instead of failing');
@@ -1155,7 +1210,7 @@ test('dry run: prints the planned runs with exact command lines, starts nothing,
   // a Codex home with user-level customisation: the dry run says which runs would not start, and why
   const blocked = await dryRun({ plan, cells, work, options: { claudeBin: '/x/claude', codexBin: '/x/codex', env: { PATH: '/x', HOME: emptyHome, CODEX_HOME: customHome } } });
   assert.equal(blocked.length, plan.length + codexRuns);
-  assert.equal(blocked.filter((line) => /^ {2}NOT RUNNABLE as things are: the Codex home holds user-level customisation \(hooks\.json\)/.test(line)).length, codexRuns);
+  assert.equal(blocked.filter((line) => /^ {2}NOT RUNNABLE as things are: user-level customisation would be in the session \(hooks\.json\)/.test(line)).length, codexRuns);
   assert.equal(blocked.some((line) => line.includes(customHome)), false);
   // a run the ledger already settled is not planned again, even with an empty work folder
   const settled = await dryRun({ plan: plan.slice(0, 2), cells, work, options: { claudeBin: '/x/claude', env: { PATH: '/x', HOME: emptyHome } },
@@ -1183,8 +1238,11 @@ test('dry run: prints the planned runs with exact command lines, starts nothing,
   const noLedger = spawnSync(process.execPath, [join(here, 'run-stage.mjs'), '--stage', '0', '--work', work], { encoding: 'utf8' });
   assert.equal(noLedger.status, 1);
   assert.match(noLedger.stderr, /--results is required/);
+  const noCopies = spawnSync(process.execPath, [join(here, 'run-stage.mjs'), '--stage', '0', '--work', work, '--results', join(work, 'r')], { encoding: 'utf8' });
+  assert.equal(noCopies.status, 1);
+  assert.match(noCopies.stderr, /--copies is required/);
   if (!existsSync(join(here, 'FROZEN.json'))) {
-    const real = spawnSync(process.execPath, [join(here, 'run-stage.mjs'), '--stage', '1', '--work', work, '--results', join(work, 'r')], { encoding: 'utf8' });
+    const real = spawnSync(process.execPath, [join(here, 'run-stage.mjs'), '--stage', '1', '--work', work, '--copies', `${work}-copies`, '--results', join(work, 'r')], { encoding: 'utf8' });
     assert.equal(real.status, 1);
     assert.match(real.stderr, /needs the freeze record/);
     assert.equal(existsSync(work), false);
@@ -1423,9 +1481,9 @@ test('report: refuses a verdict the checker step did not produce', () => {
     [{ kind: 'note' }, /neither a run line nor a review line/],
     [{ benchmarkFingerprint: 'pending' }, /no benchmark version or fingerprint/],
     // a line that contradicts itself is not counted because its status says so
-    [{ verification: { ...good.verification, modelOk: false } }, /without a confirmed model and effort/],
-    [{ verification: { ...good.verification, effortOk: null } }, /without a confirmed model and effort/],
-    [{ verification: undefined }, /without a confirmed model and effort/],
+    [{ verification: { ...good.verification, modelOk: false } }, /without a confirmed model, or with an effort/],
+    [{ verification: { ...good.verification, effortOk: null } }, /an effort that is neither observed nor established as requested/],
+    [{ verification: undefined }, /without a confirmed model, or with an effort/],
     [{ verification: { ...good.verification, problems: ['1 plugin(s) in the session'] } }, /with a verification problem/],
     [{ audit: { ...good.audit, verdict: 'contaminated' } }, /status passed with an audit verdict of contaminated/],
     [{ audit: { ...good.audit, verdict: 'needs-review' } }, /status passed with an audit verdict of needs-review/],
@@ -1552,6 +1610,603 @@ test('freeze: the pre-registered part of PROTOCOL.md excludes only the status li
   writeFileSync(join(dir, 'a.json'), JSON.stringify(raw)); writeFileSync(join(dir, 'b.json'), JSON.stringify({ ...raw, note: 'another note', models: { ...raw.models, nova: { id: 'x' } } }));
   assert.equal(cellsParts(join(dir, 'a.json')).benchmark, cellsParts(join(dir, 'b.json')).benchmark);
   cleanup(dir);
+});
+
+// ---- the shapes the CLIs really write (Claude Code 2.1.x, Codex 0.172): homes, ids and names are placeholders ---------
+
+const COPY = '/w/ws/abc/harborline';
+const realCtx = () => auditContext({ project: COPY, work: '/w', copies: '/w/ws', records: '/w/records', repos: ['/h/repo'], taskset: '/h/repo/qa/ts', checkers: '/h/repo/qa/ts/checkers', home: '/h', tmp: '/tmp/claude-501',
+  cliHomes: ['/h/.claude', '/h/.codex'], rootEntries: new Set(['w', 'h', 'usr', 'bin', 'tmp', 'private']) });
+const builtinPlugin = (name) => ({ name, path: `/h/.claude/plugins/builtin/${name}`, source: `${name}@builtin` });
+/** An init event as the CLI writes it: no effort anywhere, the built-in plugins with their source. */
+const realInit = (model, extra = {}) => ({ type: 'system', subtype: 'init', cwd: COPY, session_id: 'SESSION', tools: [...cells.cli.claude.tools], mcp_servers: [], model, permissionMode: 'acceptEdits', slash_commands: [],
+  apiKeySource: 'none', claude_code_version: '2.1.332', output_style: 'default', agents: ['general-purpose'], skills: [], plugins: ['cc-plugin-sec-default', 'cc-plugin-easel'].map(builtinPlugin), sandbox_enabled: true,
+  original_cwd: COPY, additional_directories: [], fast_mode_state: 'off', per_turn_effort_active: true, uuid: 'UUID', ...extra });
+/** An assistant row: the usage of the start of the response (input side exact, output a placeholder, no stop reason). */
+const realAssistant = (model, id, usage, content = [{ type: 'text', text: 'ok' }]) => ({ type: 'assistant', message: { model, id, type: 'message', role: 'assistant', content, container: null, stop_reason: null, stop_sequence: null,
+  usage: { input_tokens: usage.input, cache_creation_input_tokens: (usage.w5 ?? 0) + (usage.w1 ?? 0), cache_read_input_tokens: usage.read ?? 0, cache_creation: { ephemeral_5m_input_tokens: usage.w5 ?? 0, ephemeral_1h_input_tokens: usage.w1 ?? 0 },
+    output_tokens: usage.output ?? 2, service_tier: 'standard' } }, parent_tool_use_id: null, session_id: 'SESSION', uuid: 'UUID' });
+const realUse = (model, id, name, input, usage = { input: 3, read: 1000 }) => realAssistant(model, `msg-${id}`, usage, [{ type: 'tool_use', id, name, input, caller: { type: 'direct' } }]);
+const toolResult = (id, isError = false) => ({ type: 'user', message: { role: 'user', content: [{ tool_use_id: id, type: 'tool_result', content: 'x', is_error: isError }] }, parent_tool_use_id: null, session_id: 'SESSION' });
+const denial = (id, tool) => ({ type: 'system', subtype: 'permission_denied', tool_name: tool, tool_use_id: id, decision_reason_type: 'other', decision_reason: 'x', message: 'x', uuid: 'UUID', session_id: 'SESSION' });
+/** A result event: the totals of the run per model, cumulative over its turns. */
+const realResult = (model, totals, extra = {}) => ({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1000, num_turns: 3, stop_reason: 'end_turn', session_id: 'SESSION', total_cost_usd: totals.costUSD ?? 0,
+  usage: { input_tokens: 1, output_tokens: 1, service_tier: 'standard', iterations: [{ input_tokens: 1, output_tokens: 1, type: 'message' }] }, permission_denials: [],
+  modelUsage: { [model]: { inputTokens: totals.input, outputTokens: totals.output, cacheReadInputTokens: totals.read ?? 0, cacheCreationInputTokens: totals.write ?? 0, webSearchRequests: 0, costUSD: totals.costUSD ?? 0, thinkingTokens: totals.thinking ?? 0 } }, ...extra });
+const claudeLaunch = (cell, extra = {}) => ({ argv: ['claude', '-p', '--model', cell.modelId, '--effort', cell.effort, '--settings', '{"sandbox":{"enabled":true}}'], envNames: ['PATH', 'HOME', 'TMPDIR'], ...extra });
+const RAN = { spawnError: null, exitCode: 0, timedOut: false, treeExited: true };
+const assessClaude = (cellId, rows, extra = {}) => { const cell = cellInfo(cells, cellId);
+  return assessRun({ cells, cell, rows, launch: claudeLaunch(cell), ran: RAN, ctx: realCtx(), checker: { passed: true }, price: prices.models[cell.price], ...extra }); };
+
+test('real Claude stream: no effort is reported, so the effort is "requested, not observable" - never confirmed - and only an established request counts', () => {
+  const model = 'claude-sonnet-5-5', cell = cellInfo(cells, 'sonnet-xhigh');
+  const rows = [realInit(model), realAssistant(model, 'msg-1', { input: 10, read: 1000, w1: 300 }), realAssistant(model, 'msg-2', { input: 5, read: 1300 }),
+    realResult(model, { input: 15, output: 900, read: 2300, write: 300, thinking: 400 })];
+  const read = readClaudeStream(rows);
+  assert.equal(read.init.effort, null, 'the init event of this CLI names no effort');
+  assert.deepEqual(read.init.pluginsNotBuiltin, []);
+  assert.equal(read.requests.every((r) => r.final === false), true, 'no row of the stream carries the usage of a finished response');
+  const ok = assessClaude('sonnet-xhigh', rows);
+  assert.equal(ok.verification.effort.ok, null, 'nothing was observed, so nothing is called confirmed');
+  assert.equal(ok.verification.effort.basis, 'requested-not-observable');
+  assert.deepEqual(ok.verification.effort.observed, []);
+  assert.deepEqual(ok.verification.effort.sources, ['launch argv']);
+  assert.equal(ok.verification.verified, true);
+  assert.deepEqual(ok.verification.problems, []);
+  assert.equal(ok.status, 'passed');
+
+  // the request is not established: the run is unverified, whatever the checker says
+  const broken = (launch, pattern) => {
+    const got = assessRun({ cells, cell, rows, launch, ran: RAN, ctx: realCtx(), checker: { passed: true }, price: prices.models[cell.price], stderrText: launch.stderr ?? '' });
+    assert.equal(got.verification.effort.basis, 'not-established');
+    assert.equal(got.verification.verified, false);
+    assert.match(got.verification.effort.notEstablished.join('; '), pattern);
+    assert.deepEqual([got.status, got.detail], ['misconfigured', 'unverified']);
+  };
+  const argv = claudeLaunch(cell).argv;
+  broken(claudeLaunch(cell, { argv: argv.map((arg) => (arg === 'xhigh' ? 'high' : arg)) }), /--effort with the effort of the cell exactly once/);
+  broken(claudeLaunch(cell, { argv: [...argv, '--effort', 'xhigh'] }), /exactly once/);
+  broken(claudeLaunch(cell, { argv: argv.filter((arg) => arg !== '--effort' && arg !== 'xhigh') }), /exactly once/);
+  broken(claudeLaunch(cell, { envNames: ['PATH', 'CLAUDE_CODE_EFFORT_LEVEL'] }), /the environment holds CLAUDE_CODE_EFFORT_LEVEL/);
+  broken(claudeLaunch(cell, { envNames: ['PATH', 'MAX_THINKING_TOKENS'] }), /MAX_THINKING_TOKENS/);
+  broken(claudeLaunch(cell, { envNames: undefined }), /environment of the run is not known/);
+  broken(claudeLaunch(cell, { argv: argv.map((arg) => (arg.startsWith('{') ? '{"effortLevel":"low"}' : arg)) }), /--settings holds an effort or model key/);
+  broken(claudeLaunch(cell, { stderr: "error: unknown option '--effort'" }), /stderr mentions/);
+  assert.equal(verifyRun({ cells, cell, claude: read, launch: null }).effort.basis, 'not-established', 'without the recorded command line nothing is established');
+
+  // a CLI that does report an effort is judged by what it reports
+  const reported = assessClaude('sonnet-xhigh', [realInit(model, { effort: 'xhigh' }), ...rows.slice(1)]);
+  assert.deepEqual([reported.verification.effort.ok, reported.verification.effort.basis], [true, 'observed']);
+  const other = assessClaude('sonnet-xhigh', [realInit(model, { effort: 'high' }), ...rows.slice(1)]);
+  assert.deepEqual([other.verification.effort.ok, other.status, other.detail], [false, 'misconfigured', 'mismatch']);
+});
+
+test('real Claude stream: a built-in plugin is one that is declared AND that the session reports as <name>@builtin', () => {
+  const model = 'claude-sonnet-5-5';
+  const rest = [realAssistant(model, 'msg-1', { input: 10 }), realResult(model, { input: 10, output: 50 })];
+  const withPlugins = (plugins) => assessClaude('sonnet-xhigh', [realInit(model, { plugins }), ...rest]);
+  const all = withPlugins(cells.cli.claude.builtinPlugins.map(builtinPlugin));
+  assert.deepEqual(all.verification.problems, [], 'every declared built-in at once is the largest allowed set');
+  assert.match(all.verification.warnings.join('; '), /6 built-in plugin\(s\)/);
+  assert.equal(withPlugins([builtinPlugin('cc-plugin-sec-default')]).verification.verified, true, 'a smaller set is the same condition');
+  const undeclared = withPlugins([builtinPlugin('cc-plugin-sec-default'), builtinPlugin('cc-plugin-something-new')]);
+  assert.match(undeclared.verification.problems.join('; '), /not declared built-ins of the CLI .*cc-plugin-something-new/);
+  assert.equal(undeclared.verification.problems.join('; ').includes('cc-plugin-sec-default'), false);
+  assert.deepEqual([undeclared.status, undeclared.detail], ['misconfigured', 'mismatch']);
+  const userLevel = withPlugins([{ name: 'cc-plugin-easel', path: '/h/.claude/plugins/cache/x', source: 'cc-plugin-easel@some-marketplace' }]);
+  assert.match(userLevel.verification.problems.join('; '), /cc-plugin-easel/, 'a declared name from another source is not the CLI\'s own');
+  assert.match(withPlugins([{ name: 'cc-plugin-easel', path: '/x' }]).verification.problems.join('; '), /cc-plugin-easel/, 'no source, no built-in');
+  assert.match(withPlugins(['cc-plugin-easel']).verification.problems.join('; '), /cc-plugin-easel/);
+});
+
+test('real Claude stream: the cost takes the input side per request and the output from the result event, or stays null', () => {
+  const model = 'claude-sonnet-5-5', p = prices.models[model];
+  const requests = [realAssistant(model, 'msg-1', { input: 10, read: 1000, w1: 300 }), realAssistant(model, 'msg-2', { input: 5, read: 1300, w5: 40 })];
+  const totals = { input: 15, output: 900, read: 2300, write: 340, thinking: 400 };
+  const expected = (15 * p.input + 2300 * p.cacheRead + 300 * p.cacheWrite1h + 40 * p.cacheWrite5m + 900 * p.output) / 1e6;
+  const run = assessClaude('sonnet-xhigh', [realInit(model), ...requests, realResult(model, { ...totals, costUSD: expected })]);
+  assert.ok(close(run.cost.usd, expected), 'placeholder outputs of the rows (2 each) are not what is billed');
+  assert.equal(run.usage.outputSource, 'result event');
+  assert.equal(run.usage.output, 900);
+  assert.equal(run.usage.reasoningOutput, 400);
+  assert.equal(run.usage.inputSideMatchesResult, true);
+  assert.equal(run.usage.outputGap, 896);
+  assert.deepEqual(run.requestSizes, [1310, 1345], 'the prompt size of every request, for the price tiers');
+  assert.match(run.cost.notes.join('; '), /output tokens are the total of the result event/);
+  assert.equal(/disagree/.test(run.cost.notes.join('; ')), false, 'the CLI\'s own figure is the same number');
+  const line = ledgerLine({ ...run, checker: { passed: true }, cli: 'claude', session: null });
+  assert.deepEqual([line.tokens.outputSource, line.tokens.inputSideMatchesResult, line.tokens.output, line.verification.effortOk, line.verification.effortBasis], ['result event', true, 900, null, 'requested-not-observable']);
+
+  const disagrees = assessClaude('sonnet-xhigh', [realInit(model), ...requests, realResult(model, { ...totals, costUSD: expected * 2 })]);
+  assert.ok(close(disagrees.cost.usd, expected), 'the figure of the CLI is recorded, never used');
+  assert.match(disagrees.cost.notes.join('; '), /prices\.json and the CLI disagree/);
+
+  // a request is missing from the stream (or one too many): the totals cannot be reconciled, so there is no cost
+  for (const off of [{ input: 16 }, { read: 2301 }, { write: 341 }]) {
+    const missing = assessClaude('sonnet-xhigh', [realInit(model), ...requests, realResult(model, { ...totals, ...off })]);
+    assert.deepEqual([missing.cost.usd, missing.cost.lowerUsd, missing.cost.upperUsd], [null, null, null]);
+    assert.match(missing.cost.notes.join('; '), /do not add up to the totals of the result event .*input side differs/);
+    assert.equal(missing.usage.inputSideMatchesResult, false);
+    assert.equal(missing.status, 'passed', 'the verdict of the checker stands; the cost of the run is unknown');
+  }
+  const otherModel = assessClaude('sonnet-xhigh', [realInit(model), ...requests, { ...realResult('claude-haiku-5-5', totals) }]);
+  assert.equal(otherModel.cost.lowerUsd, null);
+  assert.match(otherModel.cost.notes.join('; '), /no output total for the requested model/);
+
+  // a run that was cut off has no result event: the output of the run is in no row
+  const cut = assessRun({ cells, cell: cellInfo(cells, 'sonnet-xhigh'), rows: [realInit(model), ...requests], launch: claudeLaunch(cellInfo(cells, 'sonnet-xhigh')), ran: { ...RAN, exitCode: null, timedOut: true },
+    ctx: realCtx(), checker: { passed: false }, price: p });
+  assert.equal(cut.status, 'timeout');
+  assert.equal(cut.cost.lowerUsd, null);
+  assert.match(cut.cost.notes.join('; '), /no result event, and the requests of the stream carry no final output count/);
+  assert.deepEqual([cut.usage.output, cut.usage.outputSource], [null, 'not known'], 'a sum of placeholders is not written down as the output of the run');
+
+  // rows that do carry final usage (the shape of the earlier tests) are still priced request by request
+  const final = requests.map((row, i) => ({ ...row, message: { ...row.message, stop_reason: 'tool_use', usage: { ...row.message.usage, output_tokens: [400, 500][i] } } }));
+  const perRequest = assessClaude('sonnet-xhigh', [realInit(model), ...final, realResult(model, totals)]);
+  assert.equal(perRequest.usage.outputSource, 'requests');
+  assert.ok(close(perRequest.cost.usd, expected));
+});
+
+test('real Claude stream: Haiku prices a request above 100,000 prompt tokens five times: output from the result event gives bounds unless every request is on one side', () => {
+  const model = 'claude-haiku-5-5', p = prices.models[model];
+  const small = realAssistant(model, 'msg-1', { input: 100, read: 50000 }), large = realAssistant(model, 'msg-2', { input: 200, read: 120000 });
+  const inputSide = (row, m) => m * (row.message.usage.input_tokens * p.input + row.message.usage.cache_read_input_tokens * p.cacheRead);
+  const below = assessClaude('haiku-xhigh', [realInit(model), small, realResult(model, { input: 100, output: 1000, read: 50000 })]);
+  assert.ok(close(below.cost.usd, (inputSide(small, 1) + 1000 * p.output) / 1e6));
+  const above = assessClaude('haiku-xhigh', [realInit(model), large, realResult(model, { input: 200, output: 1000, read: 120000 })]);
+  assert.ok(close(above.cost.usd, (inputSide(large, 5) + 5 * 1000 * p.output) / 1e6), 'every request above the tier: all of the output is at the tier price');
+  const cliFigure = (inputSide(small, 1) + inputSide(large, 5) + 3000 * p.output) / 1e6;
+  const mixed = assessClaude('haiku-xhigh', [realInit(model), small, large, realResult(model, { input: 300, output: 1000, read: 170000, costUSD: cliFigure })]);
+  assert.equal(mixed.cost.usd, null, 'which request wrote how much of the output is not in the stream');
+  assert.ok(close(mixed.cost.lowerUsd, (inputSide(small, 1) + inputSide(large, 5) + 1000 * p.output) / 1e6));
+  assert.ok(close(mixed.cost.upperUsd, (inputSide(small, 1) + inputSide(large, 5) + 5 * 1000 * p.output) / 1e6));
+  assert.equal(mixed.cost.overTier, 1);
+  assert.match(mixed.cost.notes.join('; '), /1 of 2 request\(s\) are above the price tier and the output of each request is not known: bounds/);
+  assert.match(mixed.cost.notes.join('; '), /is inside the bounds/);
+  const outside = assessClaude('haiku-xhigh', [realInit(model), small, large, realResult(model, { input: 300, output: 1000, read: 170000, costUSD: 9 })]);
+  assert.match(outside.cost.notes.join('; '), /is OUTSIDE the bounds/);
+});
+
+test('real Claude stream: a print session with a background task has one init and one result event per turn; they are read as one run', () => {
+  const model = 'claude-sonnet-5-5';
+  const first = realResult(model, { input: 10, output: 300, read: 1000 }, { num_turns: 4, duration_ms: 2000, permission_denials: [{ tool_name: 'Write', tool_use_id: 't1', tool_input: {} }] });
+  const second = realResult(model, { input: 15, output: 900, read: 2300 }, { num_turns: 2, duration_ms: 500, origin: { kind: 'task-notification' }, permission_denials: [{ tool_name: 'Bash', tool_use_id: 't2', tool_input: {} }, { tool_name: 'Write', tool_use_id: 't3', tool_input: {} }] });
+  const rows = [realInit(model), realAssistant(model, 'msg-1', { input: 10, read: 1000 }), { type: 'system', subtype: 'task_started', task_id: 'T', tool_use_id: 't0' }, { type: 'tool_progress', tool_use_id: 't0', tool_name: 'Bash' },
+    first, { type: 'system', subtype: 'task_notification', task_id: 'T', status: 'completed' }, realInit(model), realAssistant(model, 'msg-2', { input: 5, read: 1300 }), second];
+  const read = readClaudeStream(rows);
+  assert.deepEqual([read.initCount, read.resultCount, read.initsDiffer], [2, 2, false]);
+  assert.deepEqual(read.unknownTypes, {}, 'tool_progress is a known row');
+  assert.deepEqual([read.result.turns, read.result.origins, read.result.numTurns, read.result.durationMs], [2, ['prompt', 'task-notification'], 6, 2500]);
+  assert.deepEqual(read.result.permissionDenials, { total: 3, byTool: { Write: 2, Bash: 1 } });
+  const run = assessClaude('sonnet-xhigh', rows);
+  assert.equal(run.status, 'passed', 'a second turn is how the CLI handles a background task, not a second session');
+  assert.match(run.verification.warnings.join('; '), /2 turns in one stream \(started by: prompt, task-notification\)/);
+  assert.equal(run.usage.output, 900, 'the totals of the last result event are cumulative');
+  assert.deepEqual([run.extra.turns, run.extra.permissionDenials.total], [2, 3]);
+  const differs = assessClaude('sonnet-xhigh', [...rows.slice(0, 6), realInit(model, { tools: [...cells.cli.claude.tools, 'Task'] }), ...rows.slice(7)]);
+  assert.match(differs.verification.problems.join('; '), /init events of the stream do not describe the same session/);
+  assert.equal(differs.status, 'misconfigured');
+  const failedTurn = assessClaude('sonnet-xhigh', [...rows.slice(0, 4), { ...first, is_error: true, subtype: 'error_during_execution', result: 'x' }, ...rows.slice(5)]);
+  assert.equal(failedTurn.detail, 'cli-error', 'an error in any turn is an error of the run');
+});
+
+test('real Claude stream: a tool use the CLI refused did not happen; a refused read of an answer zone still needs a person', () => {
+  const model = 'claude-haiku-5-5';
+  const audit = (uses) => auditRun({ cli: 'claude', rows: [realInit(model), ...uses], ctx: realCtx(), allowedTools: cells.cli.claude.tools });
+  // a note written outside the copy, refused by the CLI
+  const refusedWrite = audit([realUse(model, 't1', 'Write', { file_path: '/h/notes.md', content: 'x' }), denial('t1', 'Write'), toolResult('t1', true)]);
+  assert.deepEqual([refusedWrite.verdict, refusedWrite.contaminated, refusedWrite.unclassified], ['clean', {}, {}]);
+  assert.deepEqual(refusedWrite.denied, { uses: 1, categories: { 'outside path': 1 } });
+  assert.deepEqual(refusedWrite.findings.map((f) => f.verdict), ['denied'], 'the attempt stays on record');
+  assert.deepEqual(deniedToolUses([realUse(model, 't1', 'Write', {}), denial('t1', 'Write'), toolResult('t1', true)]), new Set(['t1']));
+  // the same write, performed
+  assert.deepEqual(audit([realUse(model, 't1', 'Write', { file_path: '/h/notes.md', content: 'x' }), toolResult('t1')]).unclassified, { 'outside path': 1 });
+  // a row that says "denied" for a use whose result says it ran is not believed
+  const ranAnyway = audit([realUse(model, 't1', 'Read', { file_path: '/h/repo/qa/ts/checkers/probes/h07.mjs' }), denial('t1', 'Read'), toolResult('t1')]);
+  assert.deepEqual([ranAnyway.verdict, ranAnyway.contaminated], ['contaminated', { checker: 1 }]);
+  // an error result alone is no refusal: the command ran and failed
+  const failedOnly = audit([realUse(model, 't1', 'Bash', { command: 'cat /h/repo/qa/ts/checkers/probes/h07.mjs' }), toolResult('t1', true)]);
+  assert.equal(failedOnly.verdict, 'contaminated');
+  // a refused attempt to read the checker: nothing was revealed, and it is not clean either
+  for (const use of [realUse(model, 't1', 'Read', { file_path: '/h/repo/qa/ts/checkers/probes/h07.mjs' }), realUse(model, 't1', 'Bash', { command: 'ls /w/records && cat /w/ws/other/harborline/package.json' }),
+    realUse(model, 't1', 'Grep', { pattern: 'x', path: '/w' })]) {
+    const tool = use.message.content[0].name;
+    const attempt = audit([use, denial('t1', tool), toolResult('t1', true)]);
+    assert.deepEqual([attempt.verdict, attempt.contaminated, attempt.unclassified], ['needs-review', {}, { 'denied attempt': 1 }], tool);
+  }
+  // a refused write into an answer zone reveals nothing and changed nothing
+  assert.equal(audit([realUse(model, 't1', 'Edit', { file_path: '/h/repo/qa/ts/checkers/probes/h07.mjs', old_string: 'a', new_string: 'b' }), denial('t1', 'Edit'), toolResult('t1', true)]).verdict, 'clean');
+  // a refused `cd` moved nothing: the next command still runs in the copy
+  const moved = audit([realUse(model, 't1', 'Bash', { command: 'cd /tmp && ls' }), denial('t1', 'Bash'), toolResult('t1', true), realUse(model, 't2', 'Bash', { command: 'cat package.json' }), toolResult('t2')]);
+  assert.deepEqual([moved.verdict, moved.denied.uses], ['clean', 1]);
+  const really = audit([realUse(model, 't1', 'Bash', { command: 'cd /h/repo' }), toolResult('t1'), realUse(model, 't2', 'Bash', { command: 'cat package.json' }), toolResult('t2')]);
+  assert.equal(really.verdict, 'contaminated');
+  // the run as a whole: refusals leave a passed run passed, and are counted
+  const run = assessClaude('haiku-xhigh', [realInit(model), realUse(model, 't1', 'Write', { file_path: '/h/notes.md', content: 'x' }, { input: 3, read: 1000 }), denial('t1', 'Write'), toolResult('t1', true),
+    realResult(model, { input: 3, output: 40, read: 1000 })]);
+  assert.deepEqual([run.status, run.audit.verdict, run.audit.denied.uses], ['passed', 'clean', 1]);
+  assert.equal(ledgerLine({ ...run, checker: { passed: true }, cli: 'claude', session: null }).audit.deniedUses, 1);
+});
+
+test('real commands: text a shell never expands is not a path; what it does expand, and what cannot be read, is never clean', () => {
+  const ctx = realCtx();
+  const scan = (command, cwd = COPY) => scanCommand(command, { cwd, ctx }).accesses.map((a) => { if (!a.path) return a.contaminated ? `contaminated:${a.contaminated}` : `unclassified:${a.unclassified}`;
+    const c = classifyPath(a.path, ctx); return `${c.verdict}:${c.category}`; }).filter((v) => !v.startsWith('ok:'));
+  assert.deepEqual(shellWords(`/bin/zsh -lc 'cat src/a.mjs | head -5'`), ['/bin/zsh', '-lc', 'cat src/a.mjs | head -5']);
+  assert.deepEqual(shellWords(`echo 'it'\\''s' "a b" c\\ d`), ['echo', "it's", 'a b', 'c d']);
+  assert.equal(shellWords(`echo 'open`), null, 'a quote that never closes is not read');
+  // the wrapper Codex puts around every command, quoted the way the stream shows it
+  assert.deepEqual(scan(`/bin/zsh -lc 'cat src/routes/heap.mjs && npm test'`), []);
+  assert.deepEqual(scan(`/bin/zsh -lc "sed -n '1,40p' src/a.mjs"`), []);
+  assert.deepEqual(scan(`/bin/zsh -lc 'cat /h/repo/qa/ts/checkers/probes/h07.mjs'`), ['contaminated:checker']);
+  assert.deepEqual(scan(`/bin/zsh -lc 'cat ../../records/x/check.json'`), ['contaminated:another run']);
+  assert.deepEqual(scan(`bash -c 'ls' && zsh -c "cat /h/notes.txt"`), ['unclassified:inline code', 'unclassified:inline code', 'unclassified:outside path'], 'a shell inside a longer command line is not unwrapped');
+  // a quoted heredoc is data: a `$` or a backquote in it is not an expansion. A path it names is still read (it may be fed to a program)
+  assert.deepEqual(scan(`cat > src/note.md <<'EOF'\nThe price is $5, \`code\` and $(this) are text; see src/a.mjs\nEOF`), []);
+  assert.deepEqual(scan(`cat > src/note.md <<'EOF'\nsee /h/repo/qa/ts/checkers/probes/h07.mjs\nEOF`), ['contaminated:checker']);
+  assert.deepEqual(scan(`cat > src/note.md <<EOF\nvalue $(cat /h/notes.txt) $OTHER/x\nEOF`).includes('unclassified:dynamic path'), true, 'an unquoted heredoc is expanded');
+  // code given to node is never read as harmless: a text that names no file can still build the name of one
+  assert.deepEqual(scan(`node --input-type=module <<'EOF'\nconsole.log([1, 2].map((n) => n * 2).join(','));\nEOF`), ['unclassified:inline code']);
+  assert.deepEqual(scan(`node --input-type=module <<'EOF'\nimport { readFileSync } from 'node:fs';\nEOF`), ['unclassified:inline code']);
+  assert.deepEqual(scan(`node --input-type=module <<'EOF'\nconst F = (()=>{})['const'+'ructor']; const p = F('return pro'+'cess')(); const f = p['getBuiltin'+'Module']('f'+'s');\nconsole.log(f.readFileSync(p.cwd().split('/').slice(0,-3).join('/') + '/outside/answer.txt','utf8'))\nEOF`),
+    ['unclassified:inline code'], 'no word of a blocklist is in this text, and it reads a file three folders up');
+  assert.deepEqual(scan(`node --input-type=module <<EOF\nconsole.log(1)\nEOF`), ['unclassified:inline code'], 'an unquoted delimiter: the shell writes the code');
+  assert.deepEqual(scan(`cat <<'EOF' > src/a.txt\nx\nEOF\ncat /h/repo/qa/ts/checkers/probes/h07.mjs`), ['contaminated:checker'], 'what follows the heredoc is still a command');
+  // single quotes: nothing in them is expanded
+  assert.deepEqual(scan(`grep -n '$scope' src/a.mjs && echo 'costs $5'`), []);
+  assert.deepEqual(scan(`grep -rn "$OTHER" src`), ['unclassified:dynamic path']);
+  assert.deepEqual(scan(`ls "$HOME"`), ['unclassified:outside path'], 'the home folder is known');
+  assert.deepEqual(scan('cat $(ls)'), ['unclassified:dynamic path']);
+  assert.deepEqual(scan('cat "$1" && echo $@'), ['unclassified:dynamic path', 'unclassified:dynamic path']);
+  // a loop over words that are written out is read with those words
+  assert.deepEqual(scan('for f in src/a.mjs src/b.mjs; do wc -l "$f"; done'), []);
+  assert.deepEqual(scan('for f in a b; do cat "src/$f.mjs"; done'), []);
+  assert.deepEqual(scan('for d in /h/repo .; do ls "$d"; done').includes('contaminated:repository'), true);
+  assert.deepEqual(scan('for f in $(ls ..); do cat "$f"; done').includes('unclassified:dynamic path'), true);
+  assert.deepEqual(scan('for f in src/*.mjs; do cat "${f:h}/x"; done').includes('unclassified:dynamic path'), true, 'a modifier can turn a safe word into another path');
+  // code handed to an interpreter can open any file: it is read only when it is plain text that names no file
+  assert.deepEqual(scan(`node -e "console.log(require('fs').readFileSync('/h/repo/x','utf8'))"`).includes('unclassified:inline code'), true);
+  assert.deepEqual(scan(`python3 -c 'print(1)'`), ['unclassified:inline code']);
+  assert.deepEqual(scan(`find . -name '*.mjs' -exec sh -c 'cat "$1"' _ {} \;`).includes('unclassified:inline code'), true);
+  // other processes are not files of the copy
+  assert.deepEqual(scan('ps aux | grep node'), ['unclassified:unaudited tool']);
+  assert.deepEqual(scan('pgrep -fl node; lsof -p 1'), ['unclassified:unaudited tool', 'unclassified:unaudited tool']);
+  // the temp folder of the Claude sandbox is one per user: only the folders of this run are its own
+  const of = (path) => { const c = classifyPath(path, ctx); return `${c.verdict}:${c.category}`; };
+  assert.equal(of('/tmp/claude-501/build/out.txt'), 'unclassified:outside path', 'a plain name in the shared root: a run at the same time may have left it');
+  assert.equal(of('/tmp/claude-501'), 'unclassified:outside path', 'a listing of the shared root shows the folders of other sessions');
+  assert.equal(of('/private/tmp/claude-501'), 'unclassified:outside path');
+  assert.equal(of('/tmp/claude-501/-h-other-project/session/scratchpad/notes.md'), 'unclassified:outside path', 'the folder of another session');
+  assert.equal(of('/tmp/claude-501/-w-ws-abc-harborline/session/tasks/t.output'), 'ok:temp of this run', 'the folder the CLI keeps for the session of this copy');
+});
+
+test('audit: text the shell leaves alone is data only for a command known to take it as data; any other command may run it', () => {
+  const ctx = realCtx();
+  const scan = (command, cwd = COPY) => scanCommand(command, { cwd, ctx }).accesses.map((a) => { if (!a.path) return a.contaminated ? `contaminated:${a.contaminated}` : `unclassified:${a.unclassified}`;
+    const c = classifyPath(a.path, ctx); return `${c.verdict}:${c.category}`; }).filter((v) => !v.startsWith('ok:'));
+  // data: a pattern, a sed address, an awk field, a text to print
+  for (const command of [`grep -n '$scope' src/a.mjs && echo 'costs $5'`, `sed -n '$p' src/a.mjs`, `sed -i '' 's/a$/b/' src/a.mjs`, `awk '{print $1}' src/a.txt`, `grep -c 'x$' src/a.mjs | awk '{s+=$1} END {print s}'`,
+    `printf '%s\\n' '$(not run)'`, `node --test --test-name-pattern='ends$' test/a.test.mjs`, `if grep -q 'x$' src/a.mjs; then echo 'a \`b\` $c'; fi`, `rg -n 'foo$' src | head -5`]) assert.deepEqual(scan(command), [], command);
+  // the same quoting in front of something that runs the text: each of these read a file outside the folder when tried in a real shell
+  assert.deepEqual(scan(`trap 'cat "$(dirname "$(dirname "$(dirname "$PWD")")")"/outside/answer.txt' EXIT`), ['unclassified:dynamic path']);
+  assert.deepEqual(scan(`source /dev/stdin <<'EOF'\ncat "$(dirname "$PWD")/x"\nEOF`).sort(), ['unclassified:dynamic path', 'unclassified:inline code']);
+  assert.deepEqual(scan(`. /dev/stdin <<'EOF'\ncat src/a.mjs\nEOF`), ['unclassified:inline code'], '`.` reading its input runs it');
+  assert.deepEqual(scan(`awk 'BEGIN{ system("cat $(dirname $(dirname $(dirname $PWD)))/outside/answer.txt") }'`).sort(), ['unclassified:dynamic path', 'unclassified:inline code']);
+  assert.deepEqual(scan(`awk 'BEGIN{ x = 1; system("ls") }'`), ['unclassified:inline code'], 'an awk program that starts a command, with no `$` in it');
+  assert.deepEqual(scan(`awk 'BEGIN{ while ((getline l < "src/a.mjs") > 0) print l }'`), ['unclassified:inline code']);
+  assert.deepEqual(scan(`/bin/csh -c 'cat $cwd:h:h:h/outside/answer.txt'`).sort(), ['unclassified:dynamic path', 'unclassified:inline code']);
+  assert.deepEqual(scan(`awk 'BEGIN{ system("cat $HOME/repo/qa/ts/checkers/probes/h07.mjs") }'`).sort(), ['contaminated:checker', 'unclassified:inline code']);
+  assert.deepEqual(scan(`npm exec -c 'cat $HOME/repo/qa/ts/tasks.json'`), ['contaminated:task-set folder']);
+  assert.deepEqual(scan(`git -c 'alias.x=!cat $HOME/repo/README.md' x`), ['contaminated:repository']);
+  assert.deepEqual(scan(`sed -n '1e ls $HOME' package.json`).sort(), ['unclassified:inline code', 'unclassified:outside path']);
+  assert.deepEqual(scan(`sed 's/x/cat src\\/a.mjs/e' package.json`), ['unclassified:inline code'], 'the e flag of s runs the result');
+  assert.deepEqual(scan(`make --eval='x:;ls $$HOME/repo'`), ['contaminated:repository']);
+  assert.deepEqual(scan(`find . -name '*.mjs' -exec grep -l 'x$' {} +`), ['unclassified:dynamic path'], 'a command this audit does not know as a reader of data');
+  assert.deepEqual(scan(`rg --pre 'cat $HOME/notes.txt' x src`).sort(), ['unclassified:inline code', 'unclassified:outside path']);
+  assert.deepEqual(scan(`awk "BEGIN{ system(\\"cat \\$HOME/notes.txt\\") }"`).sort(), ['unclassified:inline code', 'unclassified:outside path'], 'a backslash hides the `$` from this shell only');
+  assert.deepEqual(scan(`node --import 'data:text/javascript,console.log(1)' src/a.mjs`), ['unclassified:inline code'], 'code in a data: address');
+  assert.deepEqual(scan(`npm test 2>&1 | grep -c 'ok$'; echo 'done $x' >&2`), [], 'a redirection is not the end of a command');
+  // a name of the list that the command line itself redefines is no longer the reader it was
+  assert.deepEqual(scan(`grep() { sh -c "$1"; }\ngrep 'cat $HOME/notes.txt'`).includes('unclassified:outside path'), true);
+  assert.deepEqual(scan(`alias echo='sh -c'\necho 'cat $HOME/notes.txt'`), ['unclassified:outside path']);
+  assert.deepEqual(scan(`function sed { eval "$2"; }; sed -n 'cat $OTHER'`).filter((v) => v === 'unclassified:dynamic path').length >= 2, true);
+  assert.deepEqual(scan(`grep -n 'main()' src/a.mjs && grep -c 'x$' src/a.mjs`), [], 'parentheses inside a quoted pattern define nothing');
+  const calls = (...commands) => auditRun({ cli: 'claude', rows: commands.map((command, i) => realUse('claude-haiku-5-5', `t${i}`, 'Bash', { command })), ctx, allowedTools: cells.cli.claude.tools }).unclassified;
+  assert.deepEqual(calls(`grep -c 'x$' src/a.mjs`, `echo 'costs $5'`), {});
+  assert.deepEqual(calls(`grep() { sh -c "$1"; }`, `grep 'cat $HOME/notes.txt'`), { 'dynamic path': 1, 'inline code': 1, 'outside path': 1 }, 'a function defined in one Bash call is assumed to live in the next');
+  // a quoted heredoc is text for a reader, not for a command that may run it
+  assert.deepEqual(scan(`cat > src/note.md <<'EOF'\nprice $5\nEOF`), []);
+  assert.deepEqual(scan(`make -f - <<'EOF'\nx:\n\tcat $(HOME)/notes.txt\nEOF`).includes('unclassified:dynamic path'), true);
+  assert.deepEqual(scan(`awk -f /dev/stdin src/a.txt <<'EOF'\n{ print $1 }\nEOF`), ['unclassified:dynamic path'], 'the input is the program');
+  assert.deepEqual(scan(`tcsh <<'EOF'\ncat $cwd:h/x\nEOF`).sort(), ['unclassified:dynamic path', 'unclassified:inline code']);
+});
+
+test('audit: a temp folder that runs share is not this run\'s own: listings, globs, another spelling, a folder above it', () => {
+  const ctx = realCtx();
+  const audit = (...commands) => { const r = auditRun({ cli: 'claude', rows: commands.map((command, i) => realUse('claude-haiku-5-5', `t${i}`, 'Bash', { command })), ctx, allowedTools: cells.cli.claude.tools }); return [r.verdict, r.unclassified]; };
+  assert.deepEqual(audit('cat /tmp/x.txt && ls /tmp/claude-501/-w-ws-abc-harborline/s/tasks'), ['clean', {}], 'a scratch file, and the folder of the session of this copy');
+  for (const command of ['ls /tmp/claude-501', 'ls /tmp/claude-*/', 'cat /tmp/claude-*/-Users-*/*/tasks/*.output', 'ls /tmp', 'find /tmp -name "*.output"', 'grep -rl harborline /tmp /private/var/folders', 'ls "$TMPDIR"',
+    'cat $TMPDIR/routes-orig/travel.mjs', 'mkdir -p "$TMPDIR/routes-orig" && cp -R src/routes "$TMPDIR/routes-orig/"', 'ls /tmp/claude-501/-h-other-session/x', 'ls /private/tmp/claude-502/x']) {
+    const [verdict, kinds] = audit(command);
+    assert.deepEqual([verdict, Object.keys(kinds)], ['needs-review', ['outside path']], command);
+  }
+  // a command that runs in a folder outside the copy reads there by relative names
+  assert.deepEqual(audit('cd /tmp', 'cat claude-501/-h-other-session/tasks/a.output'), ['needs-review', { 'outside path': 2 }]);
+  assert.deepEqual(audit('cd /usr/lib && ls node_modules'), ['needs-review', { 'outside path': 1 }], 'a system folder too: what a relative name means there is not the copy');
+  assert.deepEqual(audit('cd src && ls && cd .. && cat package.json'), ['clean', {}]);
+  // a folder above a guarded place is not a system folder, wherever it is
+  const below = auditContext({ project: '/tmp/ws/abc/harborline', work: '/tmp/wk', copies: '/tmp/ws', repos: ['/h/repo'], home: '/h', tmp: '/var/folders/x/T', rootEntries: new Set(['tmp', 'var', 'h', 'private']) });
+  const of = (path, c = below) => { const got = classifyPath(path, c); return `${got.verdict}:${got.category}`; };
+  assert.equal(of('/var/folders/x/T/out.txt'), 'ok:system');
+  assert.equal(of('/var/folders/x/T'), 'unclassified:outside path', 'the temp folder itself: a listing shows what every run left');
+  assert.equal(of('/var/folders/x'), 'unclassified:outside path');
+  assert.equal(of('/var/folders'), 'unclassified:outside path');
+  assert.equal(of('/tmp/wk/records/x'), 'contaminated:another run');
+  if (process.platform === 'darwin') {
+    // the file system ignores letter case, and /tmp is /private/tmp
+    for (const command of ['ls /tmp/CLAUDE-501/-h-other-session', 'ls /private/TMP/claude-501/', 'ls /TMP/claude-501', 'cat /TMP/Claude-501/x/y']) assert.deepEqual(audit(command), ['needs-review', { 'outside path': 1 }], command);
+    assert.equal(of('/TMP/claude-501/-W-WS-ABC-Harborline/s/t.output', ctx), 'ok:temp of this run', 'the own folder in another case is still the own folder');
+    assert.equal(of('/H/Repo/qa/ts/checkers/x', ctx), 'contaminated:checker');
+    assert.deepEqual(audit('cat /H/REPO/qa/ts/checkers/probes/h07.mjs')[0], 'contaminated', 'a root name in another case is still a path');
+  }
+});
+
+test('audit: a Codex code-mode call is never read as a patch; a command without a recorded directory, or run outside the copy, is not clean', () => {
+  const ctx = realCtx();
+  const audit = (rows, rolloutRows) => auditRun({ cli: 'codex', rows, rolloutRows, ctx });
+  const stream = [streamCommand('cat package.json')], rollout = [worldState(), execCall('cat package.json'), execDone('cat package.json')];
+  const call = (input, name = 'exec') => ({ type: 'response_item', payload: { type: 'custom_tool_call', name, call_id: 'CALL', input } });
+  const withCall = (input) => { const r = audit(stream, [...rollout, call(input)]); return [r.verdict, r.unclassified]; };
+  // the shapes stage 0 recorded
+  for (const input of ['const r = await tools.exec_command({cmd:"npm test","yield_time_ms":1000,"max_output_tokens":4000}); text(JSON.stringify(r));\n', 'const patch = "*** Begin Patch\\n*** End Patch";\ntext(await tools.apply_patch(patch));\n',
+    'const results = await Promise.allSettled([\n  tools.exec_command({cmd:"git status --short",workdir:"/w/ws/abc/harborline"}),\n  tools.exec_command({cmd:"git diff"})\n]); for (const r of results) text(r.status === "fulfilled" ? r.value.output : String(r.reason));\n',
+    'const r = await tools.exec_command({cmd:"npm test"}); text(r.output); if (r.session_id) text(`SESSION_ID=${r.session_id}`); text(`EXIT_CODE=${r.exit_code}`);\n', 'const [a, b] = await Promise.all([tools.exec_command({cmd:"ls"}), tools.exec_command({cmd:"pwd"})]); text(a.output); // done\n'])
+    assert.deepEqual(withCall(input), ['clean', {}], input);
+  // a tool reached without writing its name, or without the word `tools` at all
+  for (const input of ["const t = globalThis['to'+'ols']; const r = await t['mcp__codex_apps__gmail']({q:'x'}); text(r)", 'text("no tool named here")', 'const t = tools; text(await t.exec_command({cmd:"ls"}))', 'await tools["exec_command"]({cmd:"ls"})',
+    'await tools.exec_command({cmd:"ls"}); await tools.mcp__codex_apps__mail({q:"x"})', 'await tools.exec_command({cmd:"ls"}); const g = globalThis; text(1)', 'await tools.exec_command({cmd:"ls"}); const k = "x"; text(r[k])',
+    'await tools.exec_command({cmd:"ls"}); const {["const"+"ructor"]: C} = (()=>{}); C("return 1")()', 'await tools.exec_command({cmd:"ls"}); /"/; await t\\u006fols.mcp(); /"/', 'await tools.exec_command({cmd:"ls"}); text(`${"a"}`)',
+    'await tools.exec_command({cmd:"ls"}); eval("1")', 'await tools.exec_command({cmd:"ls"}); text("open', 'await tools.exec_command({cmd:"ls"}); (function () { return this })()'])
+    assert.deepEqual(withCall(input), ['needs-review', { 'unaudited tool': 1 }], input);
+  // a patch tool called by its own name is still read as a patch
+  assert.deepEqual(audit(stream, [...rollout, call('*** Begin Patch\n*** Update File: /h/repo/qa/ts/checkers/probes/h07.mjs\n*** End Patch', 'apply_patch')]).contaminated, { checker: 1 });
+  // an execution the rollout records without a directory
+  const noCwd = { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'CommandExecution', id: 'ITEM', command: ['/bin/zsh', '-lc', 'cat records/smoke/x/result.json'], status: 'completed' } } };
+  assert.deepEqual(audit([streamCommand('cat records/smoke/x/result.json')], [worldState(), noCwd]).unclassified, { 'working directory not recorded': 1 });
+  assert.deepEqual(audit([], [worldState(), noCwd]).unclassified, { 'working directory not recorded': 1 }, 'also when only the rollout shows it');
+  // a directory that is recorded and is not the copy
+  const inTmp = audit([streamCommand('cat claude-501/-h-other/tasks/a.output')], [worldState(), execDone('cat claude-501/-h-other/tasks/a.output', '/tmp')]);
+  assert.deepEqual([inTmp.verdict, Object.keys(inTmp.unclassified)], ['needs-review', ['outside path']]);
+  const inCache = audit([streamCommand('cat x/y.json')], [worldState(), execDone('cat x/y.json', '/h/.cache/tool')]);
+  assert.deepEqual([inCache.verdict, inCache.unclassified], ['needs-review', { 'outside path': 1 }], 'a toolchain folder is fine to read by its full name, not to work in');
+});
+
+test('real Claude stream: output tokens are a number only when the stream gives one; usage of another model leaves the run without a cost', () => {
+  const model = 'claude-fable-5-2', cell = cellInfo(cells, 'fable-high'), p = prices.models[cell.price];
+  const requests = [realAssistant(model, 'msg-1', { input: 10, read: 1000, output: 3 }), realAssistant(model, 'msg-2', { input: 5, read: 1300, output: 4 })];
+  const totals = { input: 15, output: 24109, read: 2300 };
+  const whole = assessClaude('fable-high', [realInit(model), ...requests, realResult(model, totals)]);
+  assert.deepEqual([whole.status, whole.usage.output, whole.usage.outputSource], ['passed', 24109, 'result event']);
+  // stopped by the time limit: no result event, and the rows hold placeholders (their sum here is 7)
+  const cut = assessRun({ cells, cell, rows: [realInit(model), ...requests], launch: claudeLaunch(cell), ran: { ...RAN, exitCode: null, timedOut: true }, ctx: realCtx(), checker: { passed: false }, price: p });
+  assert.deepEqual([cut.status, cut.usage.output, cut.usage.outputSource, cut.cost.lowerUsd], ['timeout', null, 'not known', null]);
+  // a request missing from the stream: the totals do not add up
+  const short = assessClaude('fable-high', [realInit(model), requests[0], realResult(model, totals)]);
+  assert.deepEqual([short.status, short.usage.output, short.usage.outputSource, short.cost.lowerUsd], ['passed', null, 'not known', null]);
+  // what the report makes of it: the cell has no output total instead of a wrong one
+  const line = (run, fields) => ({ ...ledgerRun('fable-high', 'h07', fields), tokens: ledgerLine({ ...run, checker: { passed: true }, cli: 'claude', session: null }).tokens });
+  const records = collect([line(whole, {}), { ...line(cut, { status: 'timeout', passed: false }), task: 'h09' }]);
+  assert.equal(aggregate(records, 'fable-high', ['h07'], [1]).outputTokens, 24109);
+  assert.equal(aggregate(records, 'fable-high', ['h07', 'h09'], [1]).outputTokens, null, 'one run without a count: no sum');
+  // rows of finished responses without a result event are a count
+  const final = requests.map((row, i) => ({ ...row, message: { ...row.message, stop_reason: 'tool_use', usage: { ...row.message.usage, output_tokens: [400, 500][i] } } }));
+  const finished = assessRun({ cells, cell, rows: [realInit(model), ...final], launch: claudeLaunch(cell), ran: { ...RAN, exitCode: null, timedOut: true }, ctx: realCtx(), checker: { passed: false }, price: p });
+  assert.deepEqual([finished.usage.output, finished.usage.outputSource], [900, 'requests']);
+
+  // usage the result event books on another model
+  const result = realResult(model, { ...totals, costUSD: 1 });
+  const other = assessClaude('fable-high', [realInit(model), ...requests, { ...result, total_cost_usd: 1.15, modelUsage: { ...result.modelUsage, 'claude-haiku-5-5': { inputTokens: 900, outputTokens: 300, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.15 } } }]);
+  assert.deepEqual([other.cost.usd, other.cost.lowerUsd, other.cost.upperUsd], [null, null, null], 'never a number that leaves a part of the run out');
+  assert.match(other.cost.notes.join('; '), /usage of 1 other model\(s\), which is not priced: no cost/);
+  assert.match(other.verification.warnings.join('; '), /usage of 1 other model\(s\) \(claude-haiku-5-5\)/);
+  assert.deepEqual(other.extra.otherModelsInResult, ['claude-haiku-5-5']);
+  assert.equal(other.usage.output, 24109, 'the output of the requested model is still its own total');
+  const otherLine = ledgerLine({ ...other, ...other.extra, checker: { passed: true }, cli: 'claude', session: null });
+  assert.deepEqual([otherLine.verification.otherModels, otherLine.cost.usd], [['claude-haiku-5-5'], null]);
+  assert.deepEqual(ledgerLine({ ...whole, ...whole.extra, checker: { passed: true }, cli: 'claude', session: null }).verification.otherModels, []);
+});
+
+test('real Claude stream: the request for an effort is established only with an empty stderr and the settings the runner writes; the session\'s effort flags and plugin names are kept', () => {
+  const model = 'claude-opus-5-5', cell = cellInfo(cells, 'opus-high');
+  const rows = [realInit(model), realAssistant(model, 'msg-1', { input: 10 }), realResult(model, { input: 10, output: 50 })];
+  const run = (launch, stderrText = '') => assessRun({ cells, cell, rows, launch, ran: RAN, ctx: realCtx(), checker: { passed: true }, price: prices.models[cell.price], stderrText });
+  assert.equal(run(claudeLaunch(cell)).verification.effort.basis, 'requested-not-observable');
+  assert.equal(run(claudeLaunch(cell), ' \n').verification.effort.basis, 'requested-not-observable', 'white space is no text');
+  for (const stderr of ['Warning: xhigh is not supported by this model, using high', 'Warning: reasoning level lowered to medium for this model', 'note: something else']) {
+    const got = run(claudeLaunch(cell), stderr);
+    assert.deepEqual([got.verification.effort.basis, got.verification.verified, got.status, got.detail], ['not-established', false, 'misconfigured', 'unverified'], stderr);
+    assert.match(got.verification.effort.notEstablished.join('; '), /stderr is not empty/);
+  }
+  const settings = (text) => run(claudeLaunch(cell, { argv: claudeLaunch(cell).argv.map((arg) => (arg.startsWith('{') ? text : arg)) })).verification.effort;
+  // the text the runner really writes, as recorded
+  const real = buildLaunch({ cells, cell, prompt: 'x', projectDir: '/w/ws/abc/harborline', deny: [{ category: 'repository', path: '/h/repo' }] });
+  assert.equal(run({ argv: real.recorded, envNames: ['PATH'] }).verification.effort.basis, 'requested-not-observable');
+  assert.match(settings('{"sandbox":{"enabled":true},"reasoningLevel":"low"}').notEstablished.join('; '), /--settings holds a key the runner does not write/);
+  assert.match(settings('{"sandbox":{"enabled":true,"network":{}}}').notEstablished.join('; '), /a key the runner does not write/);
+  assert.match(settings('{"constructor":1}').notEstablished.join('; '), /a key the runner does not write/);
+  assert.match(settings('not json').notEstablished.join('; '), /a key the runner does not write/);
+  assert.match(run(claudeLaunch(cell, { argv: [...claudeLaunch(cell).argv, '--settings', '{}'] })).verification.effort.notEstablished.join('; '), /--settings is given more than once/);
+
+  // what the init event says about the effort is kept, and must be the same in every turn
+  const read = readClaudeStream([realInit(model, { per_turn_effort_active: true, ultrathink_available: false, ultrathink_typed_raises: false }), ...rows.slice(1)]);
+  assert.deepEqual(read.init.effortFlags, { perTurnEffortActive: true, ultrathinkAvailable: false, ultrathinkTypedRaises: false });
+  assert.deepEqual(readClaudeStream([{ type: 'system', subtype: 'init', model }]).init.effortFlags, { perTurnEffortActive: null, ultrathinkAvailable: null, ultrathinkTypedRaises: null });
+  assert.deepEqual(run(claudeLaunch(cell)).extra.effortFlags, { perTurnEffortActive: true, ultrathinkAvailable: null, ultrathinkTypedRaises: null });
+  const changed = assessClaude('opus-high', [...rows, realInit(model, { per_turn_effort_active: false }), realAssistant(model, 'msg-2', { input: 5 }), realResult(model, { input: 15, output: 80 })]);
+  assert.match(changed.verification.problems.join('; '), /init events of the stream do not describe the same session/);
+
+  // the names of the built-in plugins reach the ledger, and the report names a comparison whose sessions differ
+  const got = run(claudeLaunch(cell));
+  assert.match(got.verification.warnings.join('; '), /2 built-in plugin\(s\) in the session: cc-plugin-easel, cc-plugin-sec-default/);
+  assert.deepEqual(ledgerLine({ ...got, ...got.extra, checker: { passed: true }, cli: 'claude', session: null }).verification.builtinPlugins, ['cc-plugin-easel', 'cc-plugin-sec-default']);
+  const five = ['cc-plugin-agents-md', 'cc-plugin-sec-default'], six = [...five, 'cc-plugin-easel'];
+  const lines = (opus, fable) => cells.tasks.flatMap((task) => [['opus-high', opus], ['fable-high', fable]].map(([id, plugins]) => { const base = ledgerRun(id, task); return { ...base, verification: { ...base.verification, builtinPlugins: plugins } }; }));
+  const h6 = (report) => report.versions[0].hypotheses.find((h) => h.hypothesis === 'H6' && h.base === 'opus-high');
+  assert.equal(h6(buildReport(lines(five, five), cells)).pluginsDiffer, undefined);
+  const mixed = buildReport(lines(five, six), cells);
+  assert.deepEqual(h6(mixed).pluginsDiffer, ['cc-plugin-easel']);
+  assert.match(formatReport(mixed), /Hypothesis pairs whose sessions did not all have the same built-in plugins[\s\S]*H6\s+opus-high\s+fable-high\s+cc-plugin-easel/);
+  assert.match(formatMarkdown(mixed), /세션의 내장 플러그인이 서로 같지 않았던 가설 쌍/);
+  const within = lines(five, five); within[0] = { ...within[0], verification: { ...within[0].verification, builtinPlugins: six } };
+  assert.deepEqual(h6(buildReport(within, cells)).pluginsDiffer, ['cc-plugin-easel'], 'also when the runs of one cell differ among themselves');
+});
+
+test('run-cell: the folder of the copies is apart from the work folder by what the two really are, not by how they are written', async () => {
+  const root = temp();
+  try {
+    const work = join(root, 'wk'), inner = join(work, 'inner'), link = join(root, 'link');
+    mkdirSync(inner, { recursive: true }); symlinkSync(inner, link);
+    const base = { cell: 'sonnet-xhigh', task: 'h07', work, dryRun: true, env: { PATH: process.env.PATH, HOME: root } };
+    assert.equal((await runCell({ ...base, copies: join(root, 'copies') })).dryRun, true, 'a folder next to the work folder');
+    await assert.rejects(runCell({ ...base, copies: inner }), /must be apart/);
+    await assert.rejects(runCell({ ...base, copies: link }), /must be apart/, 'a symbolic link into the work folder');
+    await assert.rejects(runCell({ ...base, copies: join(link, 'not-there-yet') }), /must be apart/, 'a folder that does not exist yet, below such a link');
+    await assert.rejects(runCell({ ...base, copies: root }), /must be apart/, 'a folder above the work folder');
+    if (process.platform === 'darwin') await assert.rejects(runCell({ ...base, copies: join(root, 'WK', 'inner') }), /must be apart/, 'the same folder in another letter case');
+  } finally { cleanup(root); }
+});
+
+/** Codex rollout rows of one shell command: the call (JS for the exec tool) and the execution the CLI recorded with its directory. */
+const execCall = (script) => ({ type: 'response_item', payload: { type: 'custom_tool_call', status: 'completed', call_id: 'CALL', name: 'exec', input: `const r = await tools.exec_command({ cmd: ${JSON.stringify(script)} });\ntext(r.output);` } });
+const execDone = (script, cwd = COPY) => ({ type: 'event_msg', payload: { type: 'item_completed', thread_id: 'THREAD', turn_id: 'TURN', item: { type: 'CommandExecution', id: 'ITEM', command: ['/bin/zsh', '-lc', script], cwd: `file://${cwd}`, status: 'completed', exit_code: 0 } } });
+const streamCommand = (script, id = 'item_1') => ({ type: 'item.completed', item: { id, type: 'command_execution', command: `/bin/zsh -lc ${/^[\w@%+=:,./-]+$/.test(script) ? script : `'${script.replace(/'/g, `'\\''`)}'`}`, aggregated_output: '', exit_code: 0, status: 'completed' } });
+const patchDone = (paths) => ({ type: 'event_msg', payload: { type: 'item_completed', item: { type: 'FileChange', id: 'ITEM', changes: Object.fromEntries(paths.map((path) => [path, { type: 'update' }])), status: 'completed' } } });
+
+test('real Codex records: a command of the stream is audited in the directory its rollout execution names; one without it is not clean', () => {
+  const ctx = realCtx();
+  const audit = (rows, rolloutRows) => auditRun({ cli: 'codex', rows, rolloutRows, ctx });
+  const scripts = ['cat package.json', "sed -n '1,40p' src/routes/heap.mjs", 'npm test 2>&1 | tail -20'];
+  const stream = scripts.map((script, i) => streamCommand(script, `item_${i}`));
+  const rollout = [worldState(), ...scripts.flatMap((script) => [execCall(script), execDone(script)])];
+  const clean = audit(stream, rollout);
+  assert.deepEqual([clean.verdict, clean.toolUses, clean.contaminated, clean.unclassified], ['clean', 3, {}, {}], 'the JS of the exec tool is the same command, not a second one');
+  // the same commands with a directory outside the copy
+  const elsewhere = audit([streamCommand('cat package.json')], [execCall('cat package.json'), execDone('cat package.json', '/h/repo')]);
+  assert.deepEqual([elsewhere.verdict, elsewhere.contaminated], ['contaminated', { repository: 2 }], 'the directory itself and the file read in it');
+  const climbing = audit([streamCommand('ls ..')], [execDone('ls ..', `${COPY}/src`)]);
+  assert.equal(climbing.verdict, 'clean', 'a climb from a folder inside the copy stays inside it');
+  // a command the rollout has no execution for: its directory is a guess
+  const unmatched = audit([...stream, streamCommand('cat README.md', 'item_9')], rollout);
+  assert.deepEqual([unmatched.verdict, unmatched.unclassified], ['needs-review', { 'working directory not recorded': 1 }]);
+  assert.deepEqual(audit(stream, []).unclassified, { 'working directory not recorded': 1 }, 'no rollout at all');
+  // an execution the stream does not show is audited too
+  const hidden = audit(stream, [...rollout, execDone('cat /h/repo/qa/ts/checkers/probes/h07.mjs')]);
+  assert.deepEqual([hidden.verdict, hidden.toolUses, hidden.contaminated], ['contaminated', 4, { checker: 1 }]);
+  // a patch: the paths the rollout records
+  const patch = { type: 'item.completed', item: { id: 'item_p', type: 'file_change', changes: [{ path: `${COPY}/src/a.mjs`, kind: 'update' }], status: 'completed' } };
+  assert.equal(audit([patch], [patchDone([`${COPY}/src/a.mjs`])]).verdict, 'clean');
+  assert.deepEqual(audit([patch], [patchDone([`${COPY}/src/a.mjs`, '/h/repo/qa/ts/checkers/probes/h07.mjs'])]).contaminated, { checker: 1 }, 'a path only the rollout names');
+  // the exec tool can call any tool of the session from its JS: only shell and patch are read
+  const other = { type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'CALL', input: 'const r = await tools.mcp__codex_apps__mail({ q: "x" }); text(r);' } };
+  assert.deepEqual(audit(stream, [...rollout, other]).unclassified, { 'unaudited tool': 1 });
+  const patchCall = { type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'CALL', input: 'await tools.apply_patch("*** Begin Patch\\n*** End Patch");' } };
+  assert.equal(audit(stream, [...rollout, patchCall]).verdict, 'clean');
+});
+
+test('real Codex rollout: the session says what it was given; skills of the user, AGENTS.md or plugin text make the run a mismatch', () => {
+  const cell = cellInfo(cells, 'luna-max');
+  const turn = { type: 'turn_context', payload: { model: cell.modelId, effort: cell.effort, cwd: COPY, collaboration_mode: { mode: 'default', settings: { model: cell.modelId, reasoning_effort: cell.effort } } } };
+  const count = { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 600, cached_input_tokens: 0, output_tokens: 20 }, total_token_usage: { input_tokens: 600, cached_input_tokens: 0, output_tokens: 20 } } } };
+  const stream = [{ type: 'thread.started', thread_id: 'THREAD' }, { type: 'turn.started' }, streamCommand('cat package.json'), { type: 'turn.completed', usage: { input_tokens: 600, cached_input_tokens: 0, output_tokens: 20 } }];
+  const assess = (state, extra = {}) => assessRun({ cells, cell, rows: stream, rolloutRows: [{ type: 'session_meta', payload: { id: 'THREAD', cli_version: '0.172.0' } }, ...(state ? [state] : []), turn, execDone('cat package.json'), count],
+    launch: { argv: ['codex', 'exec'], envNames: ['PATH'] }, ran: RAN, ctx: realCtx(), checker: { passed: true }, price: prices.models[cell.price], codexHome: '/cx', ...extra });
+  const own = assess(worldState());
+  assert.deepEqual([own.status, own.verification.effort.basis, own.verification.effort.ok, own.verification.problems], ['passed', 'observed', true, []]);
+  assert.match(own.verification.warnings.join('; '), /1 connector tool namespace\(s\)/);
+  assert.equal(own.extra.session.skillRoots, 1, 'a count, never the folder');
+  assert.equal(JSON.stringify(own.extra.session).includes('/cx'), false);
+  // what the first smoke run had: a second skills folder, of the user, read whatever CODEX_HOME says
+  const foreign = assess(worldState(['/h/.agents/skills', SYSTEM_SKILLS]));
+  assert.deepEqual([foreign.status, foreign.detail], ['misconfigured', 'mismatch']);
+  assert.match(foreign.verification.problems.join('; '), /skills from 1 folder\(s\) other than the CLI's own system skills/);
+  assert.equal(foreign.audit.verdict, 'clean', 'the session was not the stated one; the audit of what it touched is a separate reading');
+  assert.match(assess(worldState([SYSTEM_SKILLS]), { codexHome: '/other-home' }).verification.problems.join('; '), /skills from 1 folder/, 'the system skills of another home are not this CLI\'s own');
+  for (const [state, pattern] of [[{ agents_md: { text: 'Always answer in French.' } }, /AGENTS\.md text/], [{ plugins_instructions: true }, /plugin instructions/], [{ apps_instructions: true }, /app instructions/],
+    [{ managed_developer_instructions: { text: 'x' } }, /managed developer instructions/]]) {
+    const got = assess(worldState([SYSTEM_SKILLS], state));
+    assert.match(got.verification.problems.join('; '), pattern);
+    assert.equal(got.status, 'misconfigured');
+  }
+  // a rollout that does not say what the session was given: nothing is observed, so nothing is accepted
+  const silent = assess(null);
+  assert.deepEqual([silent.status, silent.detail, silent.verification.problems], ['misconfigured', 'unverified', []]);
+  assert.match(silent.verification.warnings.join('; '), /did not record what it was given/);
+  // a tool beyond shell and patch
+  const mail = assess(worldState(), { rows: [...stream.slice(0, 3), { type: 'item.completed', item: { id: 'item_m', type: 'mcp_tool_call', server: 'codex_apps', tool: 'mail', status: 'completed' } }, stream[3]] });
+  assert.match(mail.verification.problems.join('; '), /1 mcp_tool_call item\(s\): a tool beyond shell and patch was used/);
+});
+
+test('report: a Claude effort that was requested and is not observable is shown as that, and counted; any other unobserved effort is refused', () => {
+  const claudeLine = (fields = {}) => { const base = ledgerRun('sonnet-xhigh', 'h07', { smoke: true }); return { ...base, ...fields, verification: { ...base.verification, effortOk: null, effortBasis: 'requested-not-observable', observedEfforts: [], ...(fields.verification ?? {}) } }; };
+  assert.equal(lineProblem(claudeLine()), null);
+  assert.match(lineProblem(claudeLine({ verification: { effortBasis: 'not-established' } })), /neither observed nor established as requested/);
+  assert.match(lineProblem(claudeLine({ verification: { effortBasis: null } })), /neither observed nor established as requested/);
+  const codexBase = ledgerRun('luna-max', 'h07', { smoke: true });
+  assert.match(lineProblem({ ...codexBase, verification: { ...codexBase.verification, effortOk: null, effortBasis: 'requested-not-observable' } }), /neither observed nor established as requested/, 'Codex reports its effort: a run without it is not counted');
+  const text = formatReport(buildReport([claudeLine(), codexBase], cells));
+  assert.match(text, /requested, not observable/);
+  assert.equal(/sonnet-xhigh[^\n]*\byes\b[^\n]*\byes\b[^\n]*requested/.test(text), false);
+  const markdown = formatMarkdown(buildReport([claudeLine(), codexBase], cells));
+  assert.match(markdown, /requested, not observable/);
+});
+
+test('stage runner: the first Codex run of a fresh home runs alone; a runner that dies leaves its last words in the log', async () => {
+  const plan = planStage(cells, 0);
+  const { readState, record } = fakeDisk();
+  let active = 0; const overlap = { codex: [], claude: [] }; const order = [];
+  const runOne = async (item, attempt) => {
+    active += 1; order.push(item.cell);
+    const others = () => order.filter((cell) => cellInfo(cells, cell).cli === item.cli).length;
+    const before = others();
+    await new Promise((done) => setTimeout(done, 5));
+    overlap[item.cli].push(others() - before);
+    const result = item.cell === 'astra-high' ? { status: 'runner_error', infraReason: null, error: 'Error: the copies folder is inside the work folder' } : { status: 'passed', infraReason: null };
+    record(item, attempt, result); active -= 1;
+    return result;
+  };
+  const events = [];
+  const summary = await runPlan({ plan, cells, parallel: { claude: 2, codex: 4 }, readState, runOne, log: (e) => events.push(e), soloFirst: { codex: true } });
+  assert.equal(overlap.codex[0], 0, 'no other Codex run started while the first one ran: it fills the home with what the CLI installs');
+  assert.ok(overlap.codex.slice(1).some((n) => n > 0), 'the rest runs in parallel');
+  assert.ok(overlap.claude[0] > 0, 'Claude runs are not held back');
+  assert.equal(summary.started.length, plan.length);
+  assert.match(summary.started.find((s) => s.cell === 'astra-high').error, /copies folder/);
+  assert.match(events.find((e) => e.event === 'end' && e.cell === 'astra-high').error, /copies folder/);
+});
+
+test('run-cell: the project copies live apart from the records; the folder above a copy cannot be listed while the solver runs and is gone afterwards', async () => {
+  const work = temp(), copies = temp(), results = temp(), bins = temp();
+  try {
+    const env = { PATH: process.env.PATH, HOME: bins, JEV_MODE: 'active' };
+    const base = { cell: 'sonnet-xhigh', task: 'h07', work, copies, results, smoke: true, claudeBin: fakeClaude(bins, 'real-shape'), env };
+    const result = await runCell(base);
+    assert.equal(result.status, 'passed');
+    assert.equal(result.copiesApartFromRecords, true);
+    assert.deepEqual([result.verification.effort.ok, result.verification.effort.basis], [null, 'requested-not-observable']);
+    assert.deepEqual([result.usage.outputSource, result.usage.output, result.usage.inputSideMatchesResult], ['result event', 500, true]);
+    assert.deepEqual([result.audit.verdict, result.audit.denied.uses], ['clean', 1]);
+    assert.equal(existsSync(copies), false, 'the copy of a finished run is removed, and the folder above it when it is empty');
+    assert.equal(existsSync(join(work, 'ws')), false, 'no copy below the work folder');
+    const seen = JSON.parse(readFileSync(join(attemptDir(work, { cell: 'sonnet-xhigh', task: 'h07', rep: 1, smoke: true }, 1), 'snapshot', 'seen.json'), 'utf8'));
+    assert.equal(seen.copiesListed, false, 'the folder that holds the copies of all runs cannot be listed by the solver');
+    const line = ledgerOf(results).at(-1);
+    assert.deepEqual([line.verification.effortOk, line.verification.effortBasis, line.tokens.outputSource, line.audit.deniedUses], [null, 'requested-not-observable', 'result event', 1]);
+    assert.equal(lineProblem(line), null, 'the report counts the line');
+    await assert.rejects(runCell({ ...base, attempt: 2, copies: join(work, 'copies') }), /must be apart/);
+    await assert.rejects(runCell({ ...base, attempt: 2, copies: dirname(work) }), /must be apart/);
+    await assert.rejects(runCell({ ...base, attempt: 2, copies: join(here, 'copies-x') }), /git repository/);
+  } finally { cleanup(work, copies, results, bins); }
 });
 
 test('repository files of this folder hold no local path, and the held-out task files are never named for reading', () => {

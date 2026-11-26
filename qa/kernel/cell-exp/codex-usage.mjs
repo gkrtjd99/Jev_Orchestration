@@ -17,7 +17,17 @@
 //             total_token_usage } after every model request, event_msg/context_compacted marks a compaction
 // So this reader is defensive: an event type it does not know is counted and reported (never dropped), a missing
 // field is null, and a cost is never guessed. Assumptions that only a run can confirm are in README.md.
+// Compared with two real runs of stage 0 (codex-cli 0.172.0). The usage shapes above hold. What differed or was new:
+//   - the event stream names no model and no effort: both are in the rollout only (so an ephemeral session cannot be
+//     verified). The effort is written in three places of the rollout; all three are read and must agree.
+//   - rollout rows `world_state` (what the session was given: skills with their roots, AGENTS.md, plugin and app
+//     instructions, tool namespaces) and `token_usage_record` (one per request, the same counts as token_count).
+//   - a tool call is `response_item/custom_tool_call` named `exec` whose input is JavaScript (`tools.exec_command`,
+//     `tools.apply_patch`); what ran is reported as `event_msg/item_completed` (CommandExecution with argv and cwd,
+//     FileChange). audit.mjs reads those.
+// Not seen in stage 0 and still assumed: a compaction (`compacted`, `context_compacted`), a reroute, a hook event.
 // Offline.
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +35,9 @@ import { parseJsonl, round6 } from './lib.mjs';
 
 const KNOWN_EVENTS = new Set(['thread.started', 'turn.started', 'turn.completed', 'turn.failed', 'item.started', 'item.updated', 'item.completed', 'error']);
 const KNOWN_ITEMS = new Set(['agent_message', 'reasoning', 'command_execution', 'file_change', 'mcp_tool_call', 'collab_tool_call', 'web_search', 'todo_list', 'error']);
-const KNOWN_ROLLOUT_ROWS = new Set(['session_meta', 'turn_context', 'response_item', 'event_msg', 'compacted']);
+const KNOWN_ROLLOUT_ROWS = new Set(['session_meta', 'turn_context', 'response_item', 'event_msg', 'compacted', 'world_state', 'token_usage_record']);
+/** Item types of the event stream that are a tool beyond shell and patch: a connector, a sub-agent, a web search. */
+export const FOREIGN_ITEMS = Object.freeze(['mcp_tool_call', 'collab_tool_call', 'web_search']);
 const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 const bump = (map, key) => { map[key] = (map[key] ?? 0) + 1; };
 const text = (value) => {
@@ -80,7 +92,8 @@ export function readCodexStream(rows) {
 export function readCodexRollout(rows) {
   const rowTypes = {}, unknownRowTypes = {}, payloadTypes = {}; const usageFields = new Set();
   const models = new Set(), efforts = new Set(); const requests = [];
-  let compactedRows = 0, compactedEvents = 0, reroutes = 0, hookEvents = 0, turnContexts = 0, lastTotal = null, finalTotal = null, cliVersion = null, rowsWithoutTotal = 0, rowsWithoutLast = 0;
+  let compactedRows = 0, compactedEvents = 0, reroutes = 0, hookEvents = 0, turnContexts = 0, lastTotal = null, finalTotal = null, cliVersion = null, rowsWithoutTotal = 0, rowsWithoutLast = 0, usageRecords = 0;
+  let session = null; const contextWindows = new Set();
   for (const row of rows) {
     const type = String(row.type); const p = row.payload && typeof row.payload === 'object' ? row.payload : {};
     bump(rowTypes, type);
@@ -90,8 +103,19 @@ export function readCodexRollout(rows) {
     if (type === 'turn_context') {
       turnContexts += 1;
       if (typeof p.model === 'string') models.add(p.model);
-      const effort = p.effort ?? p.reasoning_effort ?? p.model_reasoning_effort ?? p.collaboration_mode?.settings?.reasoning_effort;
-      if (typeof effort === 'string') efforts.add(effort);
+      // every place a turn states its effort: one that disagrees must show
+      for (const effort of [p.effort, p.reasoning_effort, p.model_reasoning_effort, p.collaboration_mode?.settings?.reasoning_effort]) if (typeof effort === 'string') efforts.add(effort);
+      if (typeof p.collaboration_mode?.settings?.model === 'string') models.add(p.collaboration_mode.settings.model);
+    }
+    if (type === 'event_msg' && p.type === 'thread_settings_applied' && p.thread_settings && typeof p.thread_settings === 'object') {
+      if (typeof p.thread_settings.model === 'string') models.add(p.thread_settings.model);
+      if (typeof p.thread_settings.reasoning_effort === 'string') efforts.add(p.thread_settings.reasoning_effort);
+    }
+    if (type === 'token_usage_record') usageRecords += 1;
+    // What the session was given. The first full state counts; a later one that differs is recorded as changed.
+    if (type === 'world_state' && p.state && typeof p.state === 'object') {
+      const read = sessionOf(p.state);
+      if (session === null) session = read; else if (JSON.stringify(read) !== JSON.stringify({ ...session, changed: false })) session.changed = true;
     }
     if (type === 'event_msg' || type === 'response_item') bump(payloadTypes, `${type}/${p.type ?? '?'}`);
     if (type === 'event_msg' && p.type === 'context_compacted') compactedEvents += 1;
@@ -109,14 +133,34 @@ export function readCodexRollout(rows) {
       if (last && typeof last === 'object') { if (moved) requests.push(unitOf(last)); }
       else if (key !== null && moved) rowsWithoutLast += 1;
       if (key !== null) { lastTotal = key; finalTotal = unitOf(total); }
+      if (num(p.info.model_context_window) !== null) contextWindows.add(p.info.model_context_window);
     }
   }
   const sum = (field) => (requests.some((r) => r[field] === null) ? null : requests.reduce((a, r) => a + r[field], 0));
   return { requests, finalTotal, rowsWithoutTotal, rowsWithoutLast,
     // true only when every request is there: the per-request sum is the final running total. null = it cannot be checked.
     sumMatchesTotal: finalTotal && requests.length ? sum('input') === finalTotal.input && sum('output') === finalTotal.output : null,
+    // null = the rollout has no such rows; false = they do not account for the same number of requests
+    usageRecordsMatch: usageRecords === 0 ? null : usageRecords === requests.length, session, contextWindows: [...contextWindows],
     models: [...models], efforts: [...efforts], turnContexts, compactions: Math.max(compactedRows, compactedEvents), reroutes, hookEvents, cliVersion,
     rowTypes, unknownRowTypes, payloadTypes, usageFields: [...usageFields].sort() };
+}
+
+/**
+ * What a `world_state` row says the session was given, without any content: the folders skills were read from, how
+ * many skills, whether AGENTS.md text, plugin instructions or app instructions were in it, and the names of the tool
+ * namespaces (hashed together with the skill names: `shape` is equal for two sessions that were given the same).
+ */
+function sessionOf(state) {
+  const body = typeof state.host_skills?.body === 'string' ? state.host_skills.body : '';
+  const skillRoots = [...body.matchAll(/^- `r\d+` = `([^`\n]+)`\s*$/gm)].map((m) => m[1]);
+  const skillNames = [...body.matchAll(/^- ([A-Za-z0-9][\w.:-]*): /gm)].map((m) => m[1]);
+  const toolNames = [...Object.keys(state.tools ?? {}), ...Object.keys(state.top_level_tools ?? {})].sort();
+  const filled = (value) => (value !== null && typeof value === 'object' ? Object.keys(value).length > 0 : Boolean(value));
+  return { skillRoots, skills: skillNames.length, skillsListed: body.length > 0, agentsMd: filled(state.agents_md), managedInstructions: filled(state.managed_developer_instructions),
+    pluginsInstructions: state.plugins_instructions === true, appsInstructions: state.apps_instructions === true,
+    connectorNamespaces: Object.keys(state.tools ?? {}).filter((name) => name.startsWith('mcp__')).length, multiAgentMode: typeof state.multi_agent_mode?.mode === 'string' ? state.multi_agent_mode.mode.slice(0, 40) : null,
+    shape: createHash('sha256').update(JSON.stringify([skillNames.slice().sort(), toolNames])).digest('hex').slice(0, 16), changed: false };
 }
 
 /** `model: <id>` and `reasoning effort: <level>` lines of a human-readable summary, when the CLI printed one. */
@@ -231,7 +275,9 @@ export function inspectCodex(fileText) {
     }
     out = { kind: 'rollout', rows: rows.length, badLines, rowTypes: r.rowTypes, unknownRowTypes: r.unknownRowTypes, payloadTypes: r.payloadTypes, usageFields: r.usageFields,
       models: r.models, efforts: r.efforts, turnContexts: r.turnContexts, requests: r.requests.length, compactions: r.compactions, sumMatchesTotal: r.sumMatchesTotal,
-      rowsWithoutTotal: r.rowsWithoutTotal, rowsWithoutLast: r.rowsWithoutLast, hookEvents: r.hookEvents };
+      rowsWithoutTotal: r.rowsWithoutTotal, rowsWithoutLast: r.rowsWithoutLast, hookEvents: r.hookEvents, usageRecordsMatch: r.usageRecordsMatch, contextWindows: r.contextWindows,
+      // the session's own account of what it was given; folder paths are left out (shapes only)
+      session: r.session && { ...r.session, skillRoots: r.session.skillRoots.length } };
   } else {
     const s = readCodexStream(rows);
     for (const row of rows) { add(String(row.type), row); if (row.item && typeof row.item === 'object') add(`item:${row.item.type ?? row.item.item_type ?? '?'}`, row.item); }

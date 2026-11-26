@@ -56,15 +56,15 @@
 5. **0단계: 새 모델만 확인 실행.**
 
    ```bash
-   node qa/kernel/cell-exp/run-stage.mjs --stage 0 --only-model nova --work "$WORK" --dry-run
-   node qa/kernel/cell-exp/run-stage.mjs --stage 0 --only-model nova --work "$WORK" --results "$RESULTS"
+   node qa/kernel/cell-exp/run-stage.mjs --stage 0 --only-model nova --work "$WORK" --copies "$COPIES" --dry-run
+   node qa/kernel/cell-exp/run-stage.mjs --stage 0 --only-model nova --work "$WORK" --copies "$COPIES" --results "$RESULTS"
    node qa/kernel/cell-exp/report.mjs --results "$RESULTS"
    ```
 
-   README의 "0단계에서 확인할 것"을 새 모델에 대해 봅니다. 특히 모델과 effort가 출력에서 확인되는가, 사용량과 비용을 읽을 수 있는가,
+   README의 "0단계에서 확인할 것"을 새 모델에 대해 봅니다. 특히 모델이 출력에서 확인되고 effort의 근거가 앞선 모델과 같은가(Claude는 `requested-not-observable`, Codex는 `observed`), 사용량과 비용을 읽을 수 있는가,
    유출 감사가 `clean`인가. 0단계 실행은 결과 표에 들어가지 않습니다.
 
-6. **본 실행.** `node qa/kernel/cell-exp/run-stage.mjs --stage 4 --work "$WORK" --results "$RESULTS"`
+6. **본 실행.** `node qa/kernel/cell-exp/run-stage.mjs --stage 4 --work "$WORK" --copies "$COPIES" --results "$RESULTS"`
    칸마다 dev 과제 10개, 한 번씩입니다. 한도에 걸리면 풀린 뒤 같은 명령을 다시 실행합니다.
 
 7. **`needs-review` 처리와 보고.** README의 운영자 순서 11, 12, 14와 같습니다.

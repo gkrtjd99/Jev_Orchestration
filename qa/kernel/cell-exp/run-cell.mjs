@@ -5,13 +5,17 @@
 //   node run-cell.mjs --cell <id> --task <id> --work <dir outside any git repository> --results <dir>
 //        [--rep 1] [--attempt 1] [--smoke] [--timeout-minutes <n, with --smoke only>] [--claude-bin <file>]
 //        [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir outside the repository>]
-//        [--rerun-uncounted] [--dry-run]
+//        [--copies <dir outside any git repository and outside --work>] [--rerun-uncounted] [--dry-run]
 // An attempt after the first is started only when every earlier attempt of the same (cell, task, replicate) in the
 // ledger is an infrastructure failure (PROTOCOL.md S1, S2). --rerun-uncounted also allows it after a misconfigured
 // or contaminated attempt (S5: a deviation, marked in the ledger line). A counted run is never run again.
 // On disk (lib.mjs):
-//   <work>/ws/<random>/<project name>/   the copy the solver works in. The path names no task, cell or repository.
+//   <copies>/<random>/<project name>/    the copy the solver works in. The path names no task, cell or repository.
 //                                        It holds the template and nothing else, and is removed after the run.
+//                                        <copies> is --copies (a folder of its own, neither inside nor above the
+//                                        work folder) or, without it, <work>/ws. It is made search-only (mode
+//                                        0300) while a copy is in it: the copies of other runs cannot be listed.
+//                                        A read above the copy is not prevented by this: the audit detects it.
 //   <work>/records/(runs|smoke)/<cell>/<task>/rep<k>/attempt<n>/
 //     launch.json   what was started (written BEFORE the start)   stream.jsonl  the CLI's stdout (raw event stream)
 //     stderr.txt    the CLI's stderr                              rollout.jsonl the Codex session file, when there is one
@@ -29,15 +33,15 @@
 // The runner itself makes no network call and reads no key or auth file.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { sep } from 'node:path';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HARNESS_VERSION, LEDGER_FILE, UNSAFE_ARGUMENT, appendLedger, attemptDir, benchmarkFingerprint, buildPrompt, cellInfo, childEnv, cliProblem, copiesRoot, copyTemplate, enclosingGitRepo, here, isInside, loadCells, loadTaskSet,
-  parseArgs, parseJsonl, readAttempts, readJson, readLedger, recordsRoot, repositoryRoots, revealingPathPart, scrub, sha256, treeHash } from './lib.mjs';
+  parseArgs, parseJsonl, readAttempts, readJson, readLedger, recordsRoot, repositoryRoots, revealingPathPart, round6, scrub, sha256, treeHash } from './lib.mjs';
 import { auditContext, auditRun, auditSymlinks } from './audit.mjs';
-import { priceClaudeRequests, readClaudeStream, resultOutputTokens } from './claude-usage.mjs';
-import { codexUsage, priceCodexUnits, readCodexRollout, readCodexStream, readStderrEvidence } from './codex-usage.mjs';
+import { priceClaudeRequests, readClaudeStream, resultModelUsage } from './claude-usage.mjs';
+import { FOREIGN_ITEMS, codexUsage, priceCodexUnits, readCodexRollout, readCodexStream, readStderrEvidence } from './codex-usage.mjs';
 
 /** Flags that must never appear in a launch. Checked on every argv this file builds. */
 export const FORBIDDEN_FLAGS = Object.freeze(['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust']);
@@ -103,12 +107,30 @@ export function findOnPath(name, pathValue = process.env.PATH ?? '') {
 export const OUTPUT_GAP_TOLERANCE = 0.01;
 const sameModel = (requested, observed, cli) => observed === requested || (cli === 'claude' && new RegExp(`^${requested.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:-\\d{8}|\\[[^\\]]*\\])$`).test(observed));
 
+/** Names of environment variables and words in a settings text that could set an effort or a model behind the command line. */
+const OVERRIDE_NAME = /EFFORT|THINKING|ANTHROPIC_MODEL|ANTHROPIC_DEFAULT_|SUBAGENT_MODEL/i;
+/** The keys of the --settings text buildLaunch writes. A recorded text with any other key is not the runner's. */
+const SETTINGS_KEYS = { sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: true, filesystem: { denyRead: true } }, permissions: { deny: true } };
+const onlyKnownKeys = (value, shape) => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every((key) => Object.hasOwn(shape, key) && (shape[key] === true || onlyKnownKeys(value[key], shape[key])));
+const settingsAreTheRunners = (text) => { try { return onlyKnownKeys(JSON.parse(String(text)), SETTINGS_KEYS); } catch { return false; } };
+
 /**
  * Compares what the captured output says with what was requested.
- * { model: { requested, observed, sources, ok }, effort: { ... }, problems, warnings, verified, mismatch }
+ * { model: { requested, observed, sources, ok }, effort: { ..., basis }, problems, warnings, verified, mismatch }
  *   ok true = every observed value is the requested one, false = at least one is not, null = nothing observed.
+ * `effort.basis` says what the effort of the run rests on:
+ *   'observed'                   the session reported it (Codex: the rollout; a Claude CLI that puts it in the init event)
+ *   'requested-not-observable'   Claude only. The stream of the CLI names no effort anywhere, so `ok` stays null and
+ *                                nothing is called confirmed. The run still counts when the request itself is
+ *                                established: `--effort <the cell's effort>` exactly once in the recorded command
+ *                                line, no variable in the child environment that could set an effort or a model,
+ *                                a --settings text with the keys the runner writes and no other, and an EMPTY
+ *                                stderr (a warning that lowers the level need not use the word "effort").
+ *                                "Established" is weaker than "observed": `verified` then means "may be counted".
+ *   'not-established'            neither: the run is unverified
+ * `launch` is { argv (as recorded), envNames, stderr }.
  */
-export function verifyRun({ cells, cell, claude = null, codex = null }) {
+export function verifyRun({ cells, cell, claude = null, codex = null, launch = null }) {
   const problems = [], warnings = [];
   const models = [], efforts = [];
   const add = (list, values, source) => { for (const value of values) if (value !== null && value !== undefined) list.push({ value, source }); };
@@ -117,7 +139,9 @@ export function verifyRun({ cells, cell, claude = null, codex = null }) {
     add(models, [init?.model], 'init event');
     add(models, [...new Set(claude.requests.map((r) => r.model))], 'assistant messages');
     add(efforts, [init?.effort], 'init event');
-    if (claude.initCount > 1) warnings.push(`${claude.initCount} init events in one stream`);
+    // A print session has one init and one result event per turn: a background task that ends starts another turn.
+    if (claude.initCount > 1) warnings.push(`${claude.initCount} turns in one stream${claude.result?.origins ? ` (started by: ${claude.result.origins.join(', ')})` : ''}`);
+    if (claude.initsDiffer) problems.push('the init events of the stream do not describe the same session');
     if (claude.subagentRows > 0) problems.push('sub-agent messages in the stream: usage of another context is not counted');
     if (c.bash === 'sandbox' && init?.sandboxEnabled === false) problems.push('the sandbox was requested and the session reports it is off');
     if (c.bash === 'sandbox' && init && init.sandboxEnabled === null) warnings.push('the session does not say whether the sandbox is on');
@@ -127,11 +151,16 @@ export function verifyRun({ cells, cell, claude = null, codex = null }) {
     if (extraTools.length) problems.push(`tools beyond the requested set: ${extraTools.map((tool) => String(tool).slice(0, 40)).slice(0, 12).join(', ')}`);
     if (init?.mcpServers) problems.push(`${init.mcpServers} MCP server(s) in the session`);
     // --safe-mode keeps the plugins built into the CLI ('claude --help'); they are declared in cells.json. Any other plugin is user-level.
+    // A built-in plugin is one that is declared AND that the session itself reports with the source `<name>@builtin`.
+    // The declared set is the largest allowed one: which of them a session loads varies from run to run.
     const builtin = c.builtinPlugins ?? [], pluginNames = init?.pluginNames ?? null;
-    const extraPlugins = pluginNames ? pluginNames.filter((name) => !builtin.includes(name)) : [];
-    if (extraPlugins.length) problems.push(`plugin(s) beyond the declared built-in set: ${extraPlugins.slice(0, 12).join(', ')}`);
+    const extraPlugins = pluginNames ? pluginNames.filter((name) => !builtin.includes(name) || (init.pluginsNotBuiltin ?? pluginNames).includes(name)) : [];
+    if (extraPlugins.length) problems.push(`plugin(s) that are not declared built-ins of the CLI (cells.json, source <name>@builtin): ${extraPlugins.slice(0, 12).join(', ')}`);
     else if (init?.plugins && !pluginNames) problems.push(`${init.plugins} plugin(s) in the session`);
-    else if (init?.plugins) warnings.push(`${init.plugins} built-in plugin(s) in the session`);
+    else if (init?.plugins) warnings.push(`${init.plugins} built-in plugin(s) in the session: ${[...pluginNames].sort().join(', ')}`);
+    // Usage the result event books on another model: requests no assistant row shows. Never part of the cost of the run.
+    const others = Object.keys(claude.result?.modelUsage ?? {}).filter((id) => !sameModel(cell.modelId, id, 'claude'));
+    if (others.length) warnings.push(`the result event reports usage of ${others.length} other model(s) (${others.map((id) => String(id).slice(0, 60)).join(', ')}): the cost of the run is not known`);
     if (init?.skills) problems.push(`${init.skills} skill(s) in the session`);
     // Agent definitions cannot be started without the sub-agent tool (not in the tool list); a sub-agent message is a problem above.
     if (init?.agents) warnings.push(`${init.agents} agent definition(s) listed by the session`);
@@ -142,7 +171,26 @@ export function verifyRun({ cells, cell, claude = null, codex = null }) {
     add(models, codex.stderr.models, 'stderr summary'); add(efforts, codex.stderr.efforts, 'stderr summary');
     const reroutes = codex.stream.reroutes + (codex.rollout?.reroutes ?? 0) + codex.stderr.reroutes;
     if (reroutes > 0) problems.push('the session reports a model reroute');
-    if (codex.homeCustomisation?.length) problems.push(`user-level customisation in the Codex home (${codex.homeCustomisation.join(', ')}): no option of codex exec is known to keep it out`);
+    if (codex.homeCustomisation?.length) problems.push(`user-level customisation (${codex.homeCustomisation.join(', ')}): no option of codex exec is known to keep it out`);
+    // What the session itself says it was given (rollout `world_state`). The check before the start looks at folders;
+    // this one looks at the session, wherever the CLI took the material from.
+    const session = codex.rollout?.session ?? null;
+    // No account of the session (no rollout, or one without a world_state row): nothing is observed, so nothing is accepted.
+    if (!session) warnings.push('the session did not record what it was given (no world_state row in a rollout): user-level skills, AGENTS.md and plugins cannot be ruled out, so the run is not verified');
+    if (session) {
+      const own = codex.systemSkills ? resolve(codex.systemSkills) : null;
+      const foreign = session.skillRoots.filter((root) => own === null || resolve(root) !== own).length;
+      if (foreign) problems.push(`skills from ${foreign} folder(s) other than the CLI's own system skills were in the session`);
+      if (session.skillsListed && session.skillRoots.length === 0) problems.push('the session lists skills and their folders could not be read');
+      if (session.agentsMd) problems.push('AGENTS.md text was in the session');
+      if (session.managedInstructions) problems.push('managed developer instructions were in the session');
+      if (session.pluginsInstructions) problems.push('plugin instructions were in the session');
+      if (session.appsInstructions) problems.push('app instructions were in the session');
+      if (session.changed) problems.push('what the session was given changed during the run');
+      if (session.connectorNamespaces) warnings.push(`${session.connectorNamespaces} connector tool namespace(s) of the account were offered to the session (a call of one is a problem)`);
+    }
+    for (const type of FOREIGN_ITEMS) if (codex.stream.itemTypes[type]) problems.push(`${codex.stream.itemTypes[type]} ${type} item(s): a tool beyond shell and patch was used`);
+    if (codex.rollout?.usageRecordsMatch === false) warnings.push('the token_usage_record rows and the token_count rows of the rollout count different numbers of requests');
     const hooks = codex.stream.hookEvents + (codex.rollout?.hookEvents ?? 0);
     if (hooks > 0) problems.push('the session reports hook events');
     if (Object.keys(codex.stream.unknownEventTypes).length) warnings.push(`unknown event types: ${Object.keys(codex.stream.unknownEventTypes).join(', ')}`);
@@ -151,7 +199,30 @@ export function verifyRun({ cells, cell, claude = null, codex = null }) {
     ok: list.length === 0 ? null : list.every((e) => same(e.value)) });
   const model = judge(cell.modelId, models, (value) => sameModel(cell.modelId, value, cell.cli));
   const effort = judge(cell.effort, efforts, (value) => value === cell.effort);
-  return { model, effort, problems, warnings, verified: model.ok === true && effort.ok === true && problems.length === 0, mismatch: model.ok === false || effort.ok === false || problems.length > 0 };
+  effort.basis = effort.ok === null ? 'not-established' : 'observed';
+  if (cell.cli === 'claude' && effort.ok === null) {
+    // The CLI reports no effort. What can be established is that it was requested and that nothing else could set it.
+    const argv = launch?.argv ?? [], at = argv.indexOf('--effort'), settingsAt = argv.indexOf('--settings');
+    const missing = [];
+    if (!launch) missing.push('the command line of the run is not known');
+    else {
+      if (at === -1 || argv.filter((arg) => arg === '--effort' || String(arg).startsWith('--effort=')).length !== 1 || argv[at + 1] !== cell.effort) missing.push('the command line does not hold --effort with the effort of the cell exactly once');
+      const names = (launch.envNames ?? []).filter((name) => OVERRIDE_NAME.test(name));
+      if (!Array.isArray(launch.envNames)) missing.push('the environment of the run is not known'); else if (names.length) missing.push(`the environment holds ${names.join(', ')}`);
+      if (settingsAt !== -1 && OVERRIDE_NAME.test(String(argv[settingsAt + 1] ?? ''))) missing.push('--settings holds an effort or model key');
+      else if (settingsAt !== -1 && !settingsAreTheRunners(argv[settingsAt + 1])) missing.push('--settings holds a key the runner does not write');
+      if (argv.filter((arg) => arg === '--settings' || String(arg).startsWith('--settings=')).length > 1) missing.push('--settings is given more than once');
+      // Nothing the CLI said can be read for a level: any text on stderr leaves the request unestablished.
+      const stderr = String(launch.stderr ?? '');
+      if (/effort|unknown option|unrecognized (?:option|argument)|invalid (?:option|value)/i.test(stderr)) missing.push('stderr mentions the effort or an option that was not accepted');
+      else if (stderr.trim() !== '') missing.push('stderr is not empty: a warning of the CLI may have changed the effort');
+    }
+    effort.sources = ['launch argv'];
+    if (missing.length === 0) effort.basis = 'requested-not-observable'; else effort.notEstablished = missing;
+  }
+  const effortStands = effort.ok === true || effort.basis === 'requested-not-observable';
+  const sessionKnown = cell.cli !== 'codex' || Boolean(codex.rollout?.session);
+  return { model, effort, problems, warnings, verified: model.ok === true && effortStands && sessionKnown && problems.length === 0, mismatch: model.ok === false || effort.ok === false || problems.length > 0 };
 }
 
 // Patterns of the CLI's own error texts. `not_entitled` is read from the CLI's error events only (never from
@@ -205,12 +276,27 @@ export function decideStatus({ verification, failed, timedOut, failureTexts, std
   return as(checker.passed ? 'passed' : 'failed', cliError ? { detail: 'cli-error' } : {});
 }
 
-/** Names (never paths) of user-level customisation in a Codex home that no option of `codex exec` is known to keep out. */
-export function codexHomeCustomisation(codexHome) {
+/**
+ * Names (never paths) of user-level customisation that no option of `codex exec` is known to keep out of a session:
+ * in the Codex home, and - outside it - the skills folder `.agents/skills` of the HOME the session is started with
+ * (the CLI reads it whatever CODEX_HOME is; stage 0 showed it in the session).
+ * What the CLI itself creates in a fresh home is NOT customisation and does not count: dot entries (its bundled
+ * system skills live in `skills/.system`), and under `plugins/` the cache of the account's remote plugins,
+ * `cache/openai-curated-remote/<plugin>/`, each with the CLI's own install marker. Whether that cache changes a
+ * session is not decided here: verifyRun reads it from the rollout of every run.
+ * No file is opened: names only.
+ */
+export function codexHomeCustomisation(codexHome, home = null) {
   const found = [];
+  const entries = (dir) => { try { return readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
+  const visible = (dir) => entries(dir).filter((entry) => !entry.name.startsWith('.'));
   for (const name of ['AGENTS.md', 'AGENTS.override.md', 'hooks.json']) if (existsSync(join(codexHome, name))) found.push(name);
-  // A folder counts when it holds anything but dot entries (the CLI's own bundled material lives under dot names).
-  for (const name of ['skills', 'plugins']) { try { if (readdirSync(join(codexHome, name)).some((entry) => !entry.startsWith('.'))) found.push(name); } catch { /* no such folder */ } }
+  for (const name of ['rules', 'prompts', 'skills']) if (visible(join(codexHome, name)).length) found.push(name);
+  const cache = join(codexHome, 'plugins', 'cache');
+  const cliMade = (entry) => entry.name === 'cache' && entry.isDirectory() && visible(cache).every((market) => market.name === 'openai-curated-remote' && market.isDirectory()
+    && visible(join(cache, market.name)).every((plugin) => plugin.isDirectory() && existsSync(join(cache, market.name, plugin.name, '.codex-remote-plugin-install.json'))));
+  if (visible(join(codexHome, 'plugins')).some((entry) => !cliMade(entry))) found.push('plugins');
+  if (home && entries(join(home, '.agents', 'skills')).length) found.push('.agents/skills of the home folder');
   return found;
 }
 
@@ -349,9 +435,113 @@ function launch(bin, argv, { cwd, env, stdoutFile, stderrFile, timeoutMs, copyDi
   });
 }
 
+// The folder of the copies is neither inside nor above the work folder (and the other way round). On a file system
+// that ignores letter case the comparison does too.
+const APART = '--copies and --work must be apart: the folder of the project copies may not be inside or above the work folder';
+const foldCase = process.platform === 'darwin' || process.platform === 'win32' ? (path) => path.toLowerCase() : (path) => path;
+const apart = (a, b) => !isInside(foldCase(a), foldCase(b)) && !isInside(foldCase(b), foldCase(a));
+
 const projectNameOf = (template) => {
   try { const name = readJson(join(template, 'package.json')).name; return typeof name === 'string' && /^[a-z0-9][a-z0-9-]{0,40}$/.test(name) ? name : 'project'; } catch { return 'project'; }
 };
+
+/**
+ * Everything that is READ from what a finished run left behind, with no process started and nothing written: the
+ * usage and the cost, the check of model and effort, the answer-leak audit and the status. runCell calls it once the
+ * checker is done; it can be called again on stored records (the stream, the rollout, stderr, launch.json) when a
+ * reader is repaired.
+ *   rows, badLines   the parsed event stream            rolloutRows   the parsed Codex session file, or null
+ *   launch           { argv (as recorded), envNames }   ran           { spawnError, exitCode, timedOut, treeExited }
+ *   ctx, links       the audit context and the symbolic links of the snapshot (auditContext, auditSymlinks)
+ *   checker          the checker's verdict or null      price         the model's entry of prices.json
+ *   codexHome        the Codex home of the run (for the one skills folder that is the CLI's own)
+ */
+export function assessRun({ cells, cell, rows, badLines = 0, stderrText = '', rolloutRows = null, launch, ran, ctx, links = [], checker, price, codexHome = null, homeCustomisation = [] }) {
+  let usage, cost, compactions, maxRequestInputTokens, verification, failed, failureTexts, modelRequests, extra, requestSizes = null;
+  const noCost = (base, note) => ({ usd: null, lowerUsd: null, upperUsd: null, overTier: base.overTier ?? null, notes: [...base.notes, note] });
+  if (cell.cli === 'claude') {
+    const read = readClaudeStream(rows);
+    verification = verifyRun({ cells, cell, claude: read, launch: { ...launch, stderr: stderrText } });
+    const mine = read.requests.filter((r) => r.model !== null && sameModel(cell.modelId, r.model, 'claude'));
+    const sum = (field) => mine.reduce((a, r) => a + (r[field] ?? 0), 0);
+    const cacheWrite = sum('cacheWrite5m') + sum('cacheWrite1h') + sum('cacheWriteUnsplit');
+    const reported = resultModelUsage(read.result, cell.modelId);
+    // Two cross-checks against the totals of the result event. The output of the requests: equal only when the rows
+    // carry final usage. The input side (input, cache reads, cache writes): must be exactly equal, or a request is missing.
+    const gap = reported === null || reported.output === null ? null : reported.output - sum('output');
+    const inputSide = reported === null || reported.input === null ? null : reported.input === sum('input') && reported.cacheRead === sum('cacheRead') && reported.cacheWrite === cacheWrite;
+    const perRequestOutput = gap !== null && Math.abs(gap) <= OUTPUT_GAP_TOLERANCE * Math.max(reported.output, 1);
+    let outputSource = 'requests';
+    cost = priceClaudeRequests(mine, price);
+    // A cost is a number only when every request and every output token is in it. What cannot be attributed makes it null, never smaller.
+    if (read.messagesWithoutUsage > 0) cost = noCost(cost, `${read.messagesWithoutUsage} assistant message(s) without usage: no cost`);
+    else if (read.requestsWithoutModel > 0) cost = noCost(cost, `${read.requestsWithoutModel} request(s) without a model name: no cost`);
+    else if (read.result === null) {
+      // No total to take the output from. The rows are enough only when each carries the usage of a finished response.
+      if (mine.some((r) => !r.final) && cost.lowerUsd !== null) cost = noCost(cost, 'no result event, and the requests of the stream carry no final output count: the output tokens of the run are not known: no cost');
+      else if (cost.lowerUsd !== null) cost = { ...cost, notes: [...cost.notes, 'no result event: the per-request sum is not cross-checked'] };
+    } else if (gap === null) { if (cost.lowerUsd !== null) cost = noCost(cost, 'the result event has no output total for the requested model: the per-request sum cannot be checked: no cost'); }
+    else if (perRequestOutput) { /* the rows carry final usage: priced request by request */ }
+    else if (inputSide === true) { cost = priceClaudeRequests(mine, price, { outputTotal: reported.output }); outputSource = 'result event'; }
+    else if (cost.lowerUsd !== null) cost = noCost(cost, `the requests of the stream do not add up to the totals of the result event (output differs by ${gap}, input side ${inputSide === null ? 'not stated' : 'differs'}): no cost`);
+    // Usage the result event books on another model is in no request of the stream: the run cost more than this number.
+    const otherModels = Object.keys(read.result?.modelUsage ?? {}).filter((id) => !sameModel(cell.modelId, id, 'claude'));
+    if (otherModels.length && cost.lowerUsd !== null) cost = noCost(cost, `the result event reports usage of ${otherModels.length} other model(s), which is not priced: no cost`);
+    // The output tokens of the run are a number only when they are the total of the result event, when the rows add
+    // up to that total, or - without a result event - when every kept row is the row of a finished response and
+    // all of them are there. A sum of placeholders is not a count.
+    const allFinal = mine.length > 0 && mine.every((r) => r.final) && read.messagesWithoutUsage === 0 && read.requestsWithoutModel === 0;
+    const outputKnown = outputSource === 'result event' || perRequestOutput || (read.result === null && allFinal);
+    if (!outputKnown) outputSource = 'not known';
+    // The CLI's own figure is recorded next to ours, never used in its place: it is a second reading of the same prices.
+    if (cost.lowerUsd !== null && reported?.costUsd !== null && reported?.costUsd !== undefined) {
+      const theirs = round6(reported.costUsd);
+      if (cost.usd !== null && theirs !== cost.usd) cost = { ...cost, notes: [...cost.notes, `the CLI's own figure for this model is ${theirs} USD: prices.json and the CLI disagree`] };
+      if (cost.usd === null) cost = { ...cost, notes: [...cost.notes, `the CLI's own figure (${theirs} USD) is ${theirs >= cost.lowerUsd && theirs <= cost.upperUsd ? 'inside' : 'OUTSIDE'} the bounds`] };
+    }
+    usage = { granularity: 'request', requests: mine.length, input: sum('input'), output: outputSource === 'result event' ? reported.output : outputKnown ? sum('output') : null, outputSource, reasoningOutput: reported?.thinking ?? null,
+      cacheRead: sum('cacheRead'), cacheWrite, toolCalls: read.toolCalls,
+      // The final event's own totals for the model, and how the requests of the stream compare with them.
+      outputTokensInResultEvent: reported?.output ?? null, outputGap: gap, inputSideMatchesResult: inputSide, messagesWithoutUsage: read.messagesWithoutUsage, requestsWithoutModel: read.requestsWithoutModel };
+    modelRequests = read.requests.length;
+    compactions = read.compactions; maxRequestInputTokens = read.maxRequestInputTokens;
+    requestSizes = mine.map((r) => r.promptTokens);
+    failed = ran.spawnError !== null || ran.exitCode !== 0 || read.result === null || read.result.isError;
+    failureTexts = [...read.errors, ran.spawnError];
+    extra = { cliReportedCostUsd: read.result?.totalCostUsd ?? null, cliCostBasis: reported?.costBasis ?? null, apiKeySource: read.init?.apiKeySource ?? null, otherModelsInResult: otherModels, effortFlags: read.init?.effortFlags ?? null,
+      // a print session can have more than one turn; num_turns and duration are summed over them
+      turns: read.result?.turns ?? null, turnOrigins: read.result?.origins ?? null, numTurns: read.result?.numTurns ?? null, cliDurationMs: read.result?.durationMs ?? null,
+      // tool uses the CLI refused (no approval surface, a path outside the copy): part of the fixed condition, recorded to compare cells
+      permissionDenials: read.result?.permissionDenials ?? null, builtinPlugins: read.init?.pluginNames ?? null, serviceTier: read.result?.serviceTier ?? null,
+      compactPreTokens: read.compactPreTokens, eventTypes: read.eventTypes, unknownEventTypes: read.unknownTypes };
+  } else {
+    const stream = readCodexStream(rows);
+    const rollout = rolloutRows === null ? null : readCodexRollout(rolloutRows);
+    const codex = { stream, rollout, stderr: readStderrEvidence(stderrText), homeCustomisation, systemSkills: codexHome ? join(codexHome, 'skills', '.system') : null };
+    verification = verifyRun({ cells, cell, codex, launch: { ...launch, stderr: stderrText } });
+    const u = codexUsage({ stream, rollout });
+    cost = priceCodexUnits(u.units, price, u.granularity);
+    cost = u.costUsable ? { ...cost, notes: [...u.notes, ...cost.notes] } : { usd: null, lowerUsd: null, upperUsd: null, overTier: cost.overTier, notes: [...u.notes, ...cost.notes] };
+    modelRequests = Math.max(rollout?.requests.length ?? 0, stream.turns.length, stream.workItems);
+    usage = { granularity: u.granularity, requests: u.granularity === 'request' ? u.units.length : null, turns: stream.turns.length, input: u.totals.input, cachedInput: u.totals.cached,
+      cacheWrite: u.totals.cacheWrite, output: u.totals.output, reasoningOutput: u.totals.reasoning, rolloutSumMatchesTotal: u.rolloutSumMatchesTotal, rolloutMatchesStream: u.rolloutMatchesStream,
+      rolloutRowsWithoutTotal: rollout?.rowsWithoutTotal ?? null, rolloutRowsWithoutLast: rollout?.rowsWithoutLast ?? null, usageRecordsMatch: rollout?.usageRecordsMatch ?? null };
+    compactions = u.compactions; maxRequestInputTokens = u.maxRequestInputTokens;
+    if (u.granularity === 'request') requestSizes = u.units.map((unit) => unit.input);
+    failed = ran.spawnError !== null || ran.exitCode !== 0 || stream.failedTurns.length > 0 || stream.turns.length === 0;
+    failureTexts = [...stream.failedTurns, ...stream.errors, ran.spawnError];
+    extra = { rollout: rollout !== null, eventTypes: stream.eventTypes, unknownEventTypes: stream.unknownEventTypes, itemTypes: stream.itemTypes, unknownItemTypes: stream.unknownItemTypes,
+      unknownRolloutRowTypes: rollout?.unknownRowTypes ?? null, usageFields: stream.usageFields, contextWindows: rollout?.contextWindows ?? null,
+      // what the session says it was given: counts and one hash, never a folder or a name
+      session: rollout?.session ? { ...rollout.session, skillRoots: rollout.session.skillRoots.length } : null };
+  }
+
+  // the answer-leak audit of what the solver's tools touched
+  const audit = auditRun({ cli: cell.cli, rows, rolloutRows: rolloutRows ?? [], allowedTools: cells.cli.claude.tools, ctx, links, cwdRecorded: cell.cli !== 'codex' || rolloutRows !== null });
+  if (badLines > 0 && audit.verdict === 'clean') { audit.verdict = 'needs-review'; audit.unclassified['unreadable stream lines'] = badLines; }
+  const decided = decideStatus({ verification, failed, timedOut: ran.timedOut, failureTexts, stderrTail: stderrText.slice(-2000), modelRequests, audit, checker, treeExited: ran.treeExited });
+  return { usage, cost, compactions, maxRequestInputTokens, verification, extra, requestSizes, audit, ...decided };
+}
 
 /**
  * The ledger line of an attempt: everything a table is built from, nothing that names this machine. For a private
@@ -370,14 +560,17 @@ export function ledgerLine(result) {
     tokens: { granularity: u.granularity ?? null, requests: u.requests ?? null, input: u.input ?? null, output: u.output ?? null, cacheRead: u.cacheRead ?? u.cachedInput ?? null, cacheWrite: u.cacheWrite ?? null,
       reasoningOutput: u.reasoningOutput ?? null, inputIncludesCacheRead: result.cli === 'codex',
       // cross-checks of the usage reading: what the readers could not confirm is visible to the report
+      outputSource: u.outputSource ?? null, inputSideMatchesResult: u.inputSideMatchesResult ?? null,
       outputGap: u.outputGap ?? null, rolloutSumMatchesTotal: u.rolloutSumMatchesTotal ?? null, rolloutMatchesStream: u.rolloutMatchesStream ?? null },
     cost: { usd: result.cost.usd, lowerUsd: result.cost.lowerUsd, upperUsd: result.cost.upperUsd, notes: result.cost.notes },
     priceVersion: result.priceVersion, wallSeconds: result.wallSeconds, timedOut: result.timedOut, compactions: result.compactions, maxRequestInputTokens: result.maxRequestInputTokens,
     thresholdCrossings: { requestsAbove272k: result.requestsOver272k, requestsAbove100k: result.requestsOver100k, priceTier: result.priceTier },
     startedAt: result.startedAt, promptSha256: result.promptSha256, streamSha256: result.streamSha256, rolloutSha256: result.rolloutSha256 ?? null,
-    verification: { modelOk: result.verification.model.ok, effortOk: result.verification.effort.ok, observedModels: result.verification.model.observed.map((v) => String(v).slice(0, 80)),
+    verification: { modelOk: result.verification.model.ok, effortOk: result.verification.effort.ok, effortBasis: result.verification.effort.basis ?? null, sessionShape: result.session?.shape ?? null,
+      // what a Claude session was started with beyond the command line, by name: runs of one comparison can be told apart
+      builtinPlugins: Array.isArray(result.builtinPlugins) ? [...result.builtinPlugins].sort() : null, otherModels: Array.isArray(result.otherModelsInResult) ? result.otherModelsInResult.map((id) => String(id).slice(0, 80)) : null, observedModels: result.verification.model.observed.map((v) => String(v).slice(0, 80)),
       observedEfforts: result.verification.effort.observed.map((v) => String(v).slice(0, 40)), problems: result.verification.problems, warnings: result.verification.warnings },
-    audit: { verdict: result.audit.verdict, toolUses: result.audit.toolUses, contaminated: result.audit.contaminated, unclassified: result.audit.unclassified },
+    audit: { verdict: result.audit.verdict, toolUses: result.audit.toolUses, contaminated: result.audit.contaminated, unclassified: result.audit.unclassified, deniedUses: result.audit.denied?.uses ?? null },
     solverProcesses: result.solverProcesses ?? null, privateTaskSet: result.privateTaskSet,
   };
 }
@@ -392,6 +585,10 @@ export async function runCell(options) {
   if (!taskset.taskIds.includes(task)) throw new Error(`not a task of this experiment: ${taskset.private ? 'the given id' : task}`);
   if (!options.work) throw new Error('--work is required');
   if (enclosingGitRepo(resolve(options.work))) throw new Error('the work directory is inside a git repository: choose a directory outside every repository');
+  if (options.copies) {
+    if (enclosingGitRepo(resolve(options.copies))) throw new Error('the folder of the project copies is inside a git repository: choose a directory outside every repository');
+    if (!apart(resolve(options.copies), resolve(options.work))) throw new Error(APART);
+  }
   if (!options.dryRun && !options.results) throw new Error('--results is required: the folder the ledger line of this run is appended to');
   const fingerprint = benchmarkFingerprint(cells, taskset);
   if (taskset.recordedFingerprint && taskset.recordedFingerprint !== fingerprint && !options.allowFingerprintMismatch) {
@@ -400,11 +597,17 @@ export async function runCell(options) {
   for (const name of ['.claude', '.codex', 'CLAUDE.md', 'AGENTS.md', '.mcp.json', '.git']) if (existsSync(join(taskset.template, name))) throw new Error(`the template contains ${name}: a run would not be isolated`);
   const prompt = buildPrompt(readFileSync(join(here, 'prompt.txt'), 'utf8'), taskset.text(task));
   const { env, names: envNames } = childEnv(options.env ?? process.env, cell.cli);
-  if (!options.dryRun) mkdirSync(resolve(options.work), { recursive: true });
-  const work = existsSync(resolve(options.work)) ? realpathSync(resolve(options.work)) : resolve(options.work);
+  if (!options.dryRun) { mkdirSync(resolve(options.work), { recursive: true }); if (options.copies) mkdirSync(resolve(options.copies), { recursive: true }); }
+  // what a path really is, as far as it exists: the part that does not exist yet is kept as written
+  const real = (path) => { let head = path, tail = ''; while (!existsSync(head) && dirname(head) !== head) { tail = join(basename(head), tail); head = dirname(head); } try { return join(realpathSync(head), tail); } catch { return path; } };
+  const work = real(resolve(options.work));
+  // Where the copies are made. With --copies it is a folder of its own: then nothing above a copy holds the records.
+  const copies = options.copies ? real(resolve(options.copies)) : copiesRoot(work);
+  // The same check on what the two names really are: a symbolic link or another letter case does not make them apart.
+  if (options.copies && !apart(copies, work)) throw new Error(APART);
   const repos = repositoryRoots();
   const projectName = projectNameOf(taskset.template);
-  const projectDir = join(copiesRoot(work), options.dryRun ? '0'.repeat(16) : randomBytes(8).toString('hex'), projectName);
+  const projectDir = join(copies, options.dryRun ? '0'.repeat(16) : randomBytes(8).toString('hex'), projectName);
   const revealing = revealingPathPart(projectDir, { cells, taskIds: taskset.taskIds, repoRoots: repos });
   if (revealing) throw new Error(`the work directory would put the project copy at a path that tells what it is for (it contains "${taskset.private && taskset.taskIds.includes(revealing) ? 'a task id' : revealing}"): choose a neutral path`);
   const home = env.HOME ?? null;
@@ -418,8 +621,8 @@ export async function runCell(options) {
   if (!smoke && timeoutMinutes !== cells.run.timeoutMinutes) throw new Error(`--timeout-minutes is for smoke runs only: a counted run uses the ${cells.run.timeoutMinutes} minutes of cells.json (another limit is another benchmark version)`);
   // User-level customisation of the Codex home that no option is known to keep out: such a run would not be counted, so it is not started.
   const notRunnable = [];
-  const homeCustomisation = cell.cli === 'codex' && codexHome ? codexHomeCustomisation(codexHome) : [];
-  if (homeCustomisation.length) notRunnable.push(`the Codex home holds user-level customisation (${homeCustomisation.join(', ')}): start the runner with CODEX_HOME set to a home that holds the login and nothing of these`);
+  const homeCustomisation = cell.cli === 'codex' && codexHome ? codexHomeCustomisation(codexHome, home) : [];
+  if (homeCustomisation.length) notRunnable.push(`user-level customisation would be in the session (${homeCustomisation.join(', ')}): start the runner with CODEX_HOME set to a home that holds the login and nothing of these, and with no skills in .agents/skills of the home folder`);
   const built = buildLaunch({ cells, cell, prompt, projectDir, deny, codexEphemeral: options.codexEphemeral === true });
   const binFile = options[`${cell.cli}Bin`] ? resolve(options[`${cell.cli}Bin`]) : findOnPath(cell.cli);
   const launchRecord = { benchmarkVersion: taskset.benchmarkVersion, benchmarkFingerprint: fingerprint, harnessVersion: HARNESS_VERSION, cell: cell.id, model: cell.modelId, cli: cell.cli, effort: cell.effort,
@@ -429,7 +632,7 @@ export async function runCell(options) {
   if (notRunnable.length) throw new Error(notRunnable.join('; '));
   if (existsSync(dir)) throw new Error('this attempt already has a folder: an attempt is never run twice');
   const results = resolve(options.results);
-  if (isInside(results, copiesRoot(work))) throw new Error('--results must not be inside the folder of the project copies');
+  if (isInside(results, copies)) throw new Error('--results must not be inside the folder of the project copies');
   // An attempt is a repeat only of attempts that were not the solver's outcome (S1, S2, S5). The ledger decides; the work folder must agree.
   const taskLabel = taskset.label(task);
   const rerunUncounted = options.rerunUncounted === true;
@@ -446,10 +649,12 @@ export async function runCell(options) {
     if (attempt !== last + 1) throw new Error(`attempt ${attempt} does not follow the ${last} attempt(s) of this run in the ledger`);
   }
   // Literal strings that must never reach a file of the repository: replaced in every string of the records.
-  const secrets = [work, resolve(options.work), ...repos, home, taskset.private ? taskset.root : null, here, process.env.HOME, binFile && dirname(binFile)].filter(Boolean);
+  const secrets = [work, resolve(options.work), copies, options.copies ? resolve(options.copies) : null, ...repos, home, taskset.private ? taskset.root : null, here, process.env.HOME, binFile && dirname(binFile)].filter(Boolean);
 
   mkdirSync(dir, { recursive: true });
   const templateTree = copyTemplate(taskset.template, projectDir);
+  // Search-only while a copy is in it: a solver that looks above its copy cannot list the copies of other runs.
+  chmodSync(copies, 0o300);
   const version = spawnSync(binFile, ['--version'], { encoding: 'utf8', env, timeout: 30000 });
   const cliVersion = version.status === 0 ? String(version.stdout).trim().split('\n')[0].slice(0, 80) : null;
   const startedAt = new Date().toISOString();
@@ -463,8 +668,9 @@ export async function runCell(options) {
   // 2. the snapshot: a copy at a place the solver was never told, made read-only. The solver's own copy is removed.
   const snapshotDir = join(dir, 'snapshot');
   let snapshot = false, links = [];
-  const ctx = auditContext({ project: projectDir, work, repos, taskset: taskset.private ? null : taskset.root, checkers: taskset.checkersDir, privateTasks: taskset.private ? taskset.root : null,
-    home, cliHomes: [claudeHome, codexHome].filter(Boolean), tmp: env.TMPDIR ?? null });
+  const ctx = auditContext({ project: projectDir, work, copies, repos, taskset: taskset.private ? null : taskset.root, checkers: taskset.checkersDir, privateTasks: taskset.private ? taskset.root : null,
+    // The Claude CLI gives its sandboxed Bash a TMPDIR of its own (a per-user folder, seen in stage 0), not the one of the runner.
+    home, cliHomes: [claudeHome, codexHome].filter(Boolean), tmp: cell.cli === 'claude' && typeof process.getuid === 'function' ? `/tmp/claude-${process.getuid()}` : env.TMPDIR ?? null });
   if (ran.treeExited) {
     cpSync(projectDir, snapshotDir, { recursive: true, verbatimSymlinks: true });
     // Links are kept as they are, never followed: one that points out of the copy is a finding of the audit (step 4).
@@ -472,6 +678,8 @@ export async function runCell(options) {
     makeReadOnly(snapshotDir);
     snapshot = true;
     rmSync(dirname(projectDir), { recursive: true, force: true });
+    // The last run to leave removes the folder of the copies (it is recreated by the next one): nothing unlistable is left behind.
+    try { rmdirSync(copies); } catch { /* another run has a copy in it */ }
   }
 
   // 3. the checker: a separate process, after the solver, on the snapshot. Its verdict stays in the records.
@@ -484,66 +692,22 @@ export async function runCell(options) {
   const price = prices.models[cell.price] ?? null;
   const priceVersion = `${prices.version ?? 'unversioned'}+${sha256(JSON.stringify(prices)).slice(0, 12)}`;
 
-  let usage, cost, compactions, maxRequestInputTokens, verification, failed, failureTexts, modelRequests, extra, requestSizes = null, rolloutRows = [], rolloutSha256 = null, cwdRecorded = true;
-  const noCost = (base, note) => ({ usd: null, lowerUsd: null, upperUsd: null, overTier: base.overTier ?? null, notes: [...base.notes, note] });
-  if (cell.cli === 'claude') {
-    const read = readClaudeStream(rows);
-    verification = verifyRun({ cells, cell, claude: read });
-    const mine = read.requests.filter((r) => r.model !== null && sameModel(cell.modelId, r.model, 'claude'));
-    cost = priceClaudeRequests(mine, price);
-    const sum = (field) => mine.reduce((a, r) => a + (r[field] ?? 0), 0);
-    const reported = resultOutputTokens(read.result, cell.modelId);
-    // A cost is a number only when every request is in it. What cannot be attributed makes it null, never smaller.
-    const gap = reported === null ? null : reported - sum('output');
-    if (read.messagesWithoutUsage > 0) cost = noCost(cost, `${read.messagesWithoutUsage} assistant message(s) without usage: no cost`);
-    else if (read.requestsWithoutModel > 0) cost = noCost(cost, `${read.requestsWithoutModel} request(s) without a model name: no cost`);
-    else if (read.result !== null && reported === null && cost.lowerUsd !== null) cost = noCost(cost, 'the result event has no output total for the requested model: the per-request sum cannot be checked: no cost');
-    else if (gap !== null && Math.abs(gap) > OUTPUT_GAP_TOLERANCE * Math.max(reported, 1) && cost.lowerUsd !== null) cost = noCost(cost, `the per-request output tokens differ from the total of the result event by ${gap}: no cost`);
-    else if (read.result === null && cost.lowerUsd !== null) cost = { ...cost, notes: [...cost.notes, 'no result event: the per-request sum is not cross-checked'] };
-    usage = { granularity: 'request', requests: mine.length, input: sum('input'), output: sum('output'), cacheRead: sum('cacheRead'),
-      cacheWrite: sum('cacheWrite5m') + sum('cacheWrite1h') + sum('cacheWriteUnsplit'), toolCalls: read.toolCalls,
-      // The final event's own total for the model. A large gap means the per-request rows miss something.
-      outputTokensInResultEvent: reported, outputGap: gap, messagesWithoutUsage: read.messagesWithoutUsage, requestsWithoutModel: read.requestsWithoutModel };
-    modelRequests = read.requests.length;
-    compactions = read.compactions; maxRequestInputTokens = read.maxRequestInputTokens;
-    requestSizes = mine.map((r) => r.promptTokens);
-    failed = ran.spawnError !== null || ran.exitCode !== 0 || read.result === null || read.result.isError;
-    failureTexts = [...read.errors, ran.spawnError];
-    extra = { cliReportedCostUsd: read.result?.totalCostUsd ?? null, apiKeySource: read.init?.apiKeySource ?? null, otherModelsInResult: Object.keys(read.result?.modelUsage ?? {}).filter((id) => !sameModel(cell.modelId, id, 'claude')),
-      compactPreTokens: read.compactPreTokens, eventTypes: read.eventTypes, unknownEventTypes: read.unknownTypes };
-  } else {
-    const stream = readCodexStream(rows);
-    const rolloutSource = built.argv.includes('--ephemeral') || !codexHome ? null : findRollout(codexHome, stream.threadId);
-    let rollout = null;
+  // A Codex session leaves its record (rollout) in the Codex home: copied to the records, read from there.
+  let rolloutRows = null, rolloutSha256 = null;
+  if (cell.cli === 'codex') {
+    const rolloutSource = built.argv.includes('--ephemeral') || !codexHome ? null : findRollout(codexHome, readCodexStream(rows).threadId);
     if (rolloutSource) {
       copyFileSync(rolloutSource, join(dir, 'rollout.jsonl'));
       const rolloutText = readFileSync(join(dir, 'rollout.jsonl'), 'utf8');
-      rolloutSha256 = sha256(rolloutText); rolloutRows = parseJsonl(rolloutText).rows; rollout = readCodexRollout(rolloutRows);
+      rolloutSha256 = sha256(rolloutText); rolloutRows = parseJsonl(rolloutText).rows;
     }
-    const codex = { stream, rollout, stderr: readStderrEvidence(stderrText), homeCustomisation };
-    verification = verifyRun({ cells, cell, codex });
-    const u = codexUsage({ stream, rollout });
-    cost = priceCodexUnits(u.units, price, u.granularity);
-    cost = u.costUsable ? { ...cost, notes: [...u.notes, ...cost.notes] } : { usd: null, lowerUsd: null, upperUsd: null, overTier: cost.overTier, notes: [...u.notes, ...cost.notes] };
-    cwdRecorded = rollout !== null;
-    modelRequests = Math.max(rollout?.requests.length ?? 0, stream.turns.length, stream.workItems);
-    usage = { granularity: u.granularity, requests: u.granularity === 'request' ? u.units.length : null, turns: stream.turns.length, input: u.totals.input, cachedInput: u.totals.cached,
-      cacheWrite: u.totals.cacheWrite, output: u.totals.output, reasoningOutput: u.totals.reasoning, rolloutSumMatchesTotal: u.rolloutSumMatchesTotal, rolloutMatchesStream: u.rolloutMatchesStream,
-      rolloutRowsWithoutTotal: rollout?.rowsWithoutTotal ?? null, rolloutRowsWithoutLast: rollout?.rowsWithoutLast ?? null };
-    compactions = u.compactions; maxRequestInputTokens = u.maxRequestInputTokens;
-    if (u.granularity === 'request') requestSizes = u.units.map((unit) => unit.input);
-    failed = ran.spawnError !== null || ran.exitCode !== 0 || stream.failedTurns.length > 0 || stream.turns.length === 0;
-    failureTexts = [...stream.failedTurns, ...stream.errors, ran.spawnError];
-    extra = { rollout: rollout !== null, eventTypes: stream.eventTypes, unknownEventTypes: stream.unknownEventTypes, itemTypes: stream.itemTypes, unknownItemTypes: stream.unknownItemTypes,
-      unknownRolloutRowTypes: rollout?.unknownRowTypes ?? null, usageFields: stream.usageFields };
   }
 
-  // 4. the answer-leak audit of what the solver's tools touched.
-  const audit = auditRun({ cli: cell.cli, rows, rolloutRows, allowedTools: cells.cli.claude.tools, ctx, links, cwdRecorded });
-  if (badLines > 0 && audit.verdict === 'clean') { audit.verdict = 'needs-review'; audit.unclassified['unreadable stream lines'] = badLines; }
+  // 4. what the run left behind is read: usage and cost, model and effort, the answer-leak audit, the status.
+  const { usage, cost, compactions, maxRequestInputTokens, verification, extra, requestSizes, audit, status, infraReason, detail } = assessRun({ cells, cell, rows, badLines, stderrText, rolloutRows,
+    launch: { argv: built.recorded, envNames }, ran, ctx, links, checker, price, codexHome, homeCustomisation });
   writeFileSync(join(dir, 'audit.json'), JSON.stringify(audit, null, 2) + '\n');
 
-  const { status, infraReason, detail } = decideStatus({ verification, failed, timedOut: ran.timedOut, failureTexts, stderrTail: stderrText.slice(-2000), modelRequests, audit, checker, treeExited: ran.treeExited });
   const tier = price?.tier ?? null;
   // Requests whose input (all of it, cache reads and writes included) is above a size. null = sizes not known per request.
   const over = (size) => (requestSizes === null || requestSizes.some((n) => n === null) ? null : requestSizes.filter((n) => n > size).length);
@@ -564,7 +728,7 @@ export async function runCell(options) {
     compactions, maxRequestInputTokens, priceTier: tier ? { above: tier.above, requests: cost.overTier } : null,
     requestsOver272k: over(272000), requestsOver100k: over(100000),
     verification, audit, solverTreeExited: ran.treeExited, solverProcesses: ran.processes, streamBadLines: badLines, streamSha256, rolloutSha256,
-    cliVersion, bin: basename(binFile), argv: built.recorded, promptSha256: sha256(prompt), envNames, ...extra,
+    cliVersion, bin: basename(binFile), argv: built.recorded, promptSha256: sha256(prompt), envNames, copiesApartFromRecords: Boolean(options.copies), ...extra,
   }, secrets);
   appendLedger(results, ledgerLine(result), secrets);
   writeFileSync(join(dir, 'result.json'), JSON.stringify(result, null, 2) + '\n');
@@ -574,8 +738,9 @@ export async function runCell(options) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
     const a = parseArgs(process.argv.slice(2), ['smoke', 'dry-run', 'codex-ephemeral', 'rerun-uncounted']);
-    if (!a.cell || !a.task) throw new Error('usage: run-cell.mjs --cell <id> --task <id> --work <dir> --results <dir> [--rep 1] [--attempt 1] [--smoke] [--timeout-minutes <n, with --smoke only>] [--claude-bin <file>] [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir>] [--rerun-uncounted] [--dry-run]');
-    const result = await runCell({ cell: a.cell, task: a.task, work: a.work, results: a.results, rep: a.rep, attempt: a.attempt, smoke: a.smoke, timeoutMinutes: a['timeout-minutes'],
+    if (a.cell && a.task && !a['dry-run'] && !a.copies) throw new Error('--copies is required: a folder of its own for the project copies, outside every git repository, neither inside nor above --work');
+    if (!a.cell || !a.task) throw new Error('usage: run-cell.mjs --cell <id> --task <id> --work <dir> --copies <dir> --results <dir> [--rep 1] [--attempt 1] [--smoke] [--timeout-minutes <n, with --smoke only>] [--claude-bin <file>] [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir>] [--rerun-uncounted] [--dry-run]');
+    const result = await runCell({ cell: a.cell, task: a.task, work: a.work, copies: a.copies, results: a.results, rep: a.rep, attempt: a.attempt, smoke: a.smoke, timeoutMinutes: a['timeout-minutes'],
       claudeBin: a['claude-bin'], codexBin: a['codex-bin'], codexEphemeral: a['codex-ephemeral'], privateTasks: a['private-tasks'], rerunUncounted: a['rerun-uncounted'], dryRun: a['dry-run'] });
     if (result.dryRun) console.log(JSON.stringify(result, null, 2));
     else console.log(JSON.stringify({ cell: result.cell, task: result.task, status: result.status, statusDetail: result.statusDetail, infraReason: result.infraReason, pass: result.checker?.passed ?? null,

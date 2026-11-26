@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Runs one stage of the cell experiment from cells.json (PROTOCOL.md sections 2 and 5).
-//   node run-stage.mjs --stage <n> --work <dir outside any git repository> --results <dir>
+//   node run-stage.mjs --stage <n> --work <dir outside any git repository> --copies <another such dir> --results <dir>
 //        [--parallel-claude 2] [--parallel-codex 2] [--only-cell a,b] [--only-model a,b]
 //        [--timeout-minutes <n>, stage 0 only: the time limit of a counted run is part of the benchmark]
 //        [--claude-bin <file>] [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir>] [--redo-interrupted] [--dry-run]
@@ -9,6 +9,12 @@
 //   stage 3     replicate 2 of the cells report.mjs selects by the pre-registered rule (reads the ledger)
 //   stage n     (1, 2, 4, ...) the cells cells.json puts into that stage, on every task, replicate 1
 // --results names the folder whose ledger.jsonl gets one appended line per attempt (required unless --dry-run).
+// --copies names the folder the project copies are made in (required unless --dry-run): a folder of its own, outside
+// --work (neither inside nor above it). A read above a copy is detected by the audit, not prevented.
+// A run the runner refused to start (run-cell.mjs wrote no result) is reported as runner_error WITH the reason the
+// runner gave, on the console and in the stage log. It has no ledger line: nothing ran.
+// The first Codex run on a Codex home the CLI has not set up yet is run alone: two sessions that start at once in a
+// fresh home both install the CLI's system skills there (seen in stage 0 as an error on stderr).
 // Resumable: the attempts of a run are read from the work folder AND from the ledger (a new work folder does not
 // make a run new). A (cell, task, replicate) whose last attempt has a result is skipped, except that one whose last
 // attempt failed for an infrastructure reason gets at most `maxInfraRetries` more attempts; a model that is not
@@ -19,6 +25,7 @@
 // prints the planned runs with the exact command lines (the prompt as its hash, local paths as placeholders).
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COUNTED, LEDGER_FILE, attemptDir, cellInfo, enclosingGitRepo, here, loadCells, loadTaskSet, parseArgs, readAttempts, readJson, readLedger } from './lib.mjs';
@@ -62,11 +69,12 @@ export function nextAction(attempts, maxInfraRetries) {
 /**
  * Runs a plan with one pool per CLI. `runOne(item, attempt)` resolves to a result record ({ status, infraReason }).
  * `readState(item)` returns the attempts on disk. Returns { started, skipped, blocked, stopped }.
+ * `soloFirst[cli]` true: the first run of that CLI that is started runs alone, the pool starts after it.
  */
-export async function runPlan({ plan, cells, parallel, readState, runOne, log = () => {} }) {
+export async function runPlan({ plan, cells, parallel, readState, runOne, log = () => {}, soloFirst = {} }) {
   const { maxInfraRetries, stopModelAfterConsecutiveInfraFailures: stopAfter } = cells.run;
   const consecutive = {}, stopped = {}; const started = [], skipped = [], blocked = [];
-  const worker = async (queue) => {
+  const worker = async (queue, onlyOne = false) => {
     for (let item = queue.shift(); item !== undefined; item = queue.shift()) {
       const label = { cell: item.cell, task: item.label ?? item.task, rep: item.rep };
       if (stopped[item.model]) { skipped.push({ ...label, why: `model stopped: ${stopped[item.model]}` }); log({ event: 'skip', ...label, why: `model stopped: ${stopped[item.model]}` }); continue; }
@@ -75,8 +83,8 @@ export async function runPlan({ plan, cells, parallel, readState, runOne, log = 
       if (next.action === 'skip') { skipped.push({ ...label, why: next.why }); log({ event: 'skip', ...label, why: next.why }); continue; }
       log({ event: 'start', ...label, attempt: next.attempt });
       const result = await runOne(item, next.attempt);
-      started.push({ ...label, attempt: next.attempt, status: result.status, infraReason: result.infraReason ?? null });
-      log({ event: 'end', ...label, attempt: next.attempt, status: result.status, infraReason: result.infraReason ?? null, pass: result.checker?.passed ?? null });
+      started.push({ ...label, attempt: next.attempt, status: result.status, infraReason: result.infraReason ?? null, ...(result.error ? { error: result.error } : {}) });
+      log({ event: 'end', ...label, attempt: next.attempt, status: result.status, infraReason: result.infraReason ?? null, pass: result.checker?.passed ?? null, ...(result.error ? { error: result.error } : {}) });
       if (result.status === 'infrastructure-failure' || result.status === 'runner_error') {
         consecutive[item.model] = (consecutive[item.model] ?? 0) + 1;
         if (result.infraReason === 'not_entitled') stopped[item.model] = 'not entitled on this account';
@@ -84,11 +92,13 @@ export async function runPlan({ plan, cells, parallel, readState, runOne, log = 
         else if (result.status === 'infrastructure-failure') queue.push(item); // the one allowed repeat, after the other runs of this CLI
         if (stopped[item.model]) log({ event: 'model-stopped', model: item.model, why: stopped[item.model] });
       } else consecutive[item.model] = 0;
+      if (onlyOne) return;
     }
   };
-  await Promise.all(['claude', 'codex'].flatMap((cli) => {
+  await Promise.all(['claude', 'codex'].map(async (cli) => {
     const queue = plan.filter((item) => item.cli === cli);
-    return Array.from({ length: Math.max(1, parallel[cli]) }, () => worker(queue));
+    if (soloFirst[cli]) await worker(queue, true);
+    await Promise.all(Array.from({ length: Math.max(1, parallel[cli]) }, () => worker(queue)));
   }));
   return { started, skipped, blocked, stopped };
 }
@@ -129,12 +139,16 @@ function runOneProcess(work, options) {
   return (item, attempt) => new Promise((done) => {
     const argv = [join(here, 'run-cell.mjs'), '--cell', item.cell, '--task', item.task, '--work', work, '--results', options.results, '--rep', String(item.rep), '--attempt', String(attempt)];
     if (item.smoke) argv.push('--smoke');
-    for (const [flag, value] of [['--timeout-minutes', options.timeoutMinutes], ['--claude-bin', options.claudeBin], ['--codex-bin', options.codexBin], ['--private-tasks', options.privateTasks]]) if (value !== undefined) argv.push(flag, String(value));
+    for (const [flag, value] of [['--copies', options.copies], ['--timeout-minutes', options.timeoutMinutes], ['--claude-bin', options.claudeBin], ['--codex-bin', options.codexBin], ['--private-tasks', options.privateTasks]]) if (value !== undefined) argv.push(flag, String(value));
     if (options.codexEphemeral) argv.push('--codex-ephemeral');
-    const child = spawn(process.execPath, argv, { stdio: ['ignore', 'ignore', 'inherit'] });
-    child.on('error', () => done({ status: 'runner_error', infraReason: null }));
+    // The runner's own stderr is passed on and its end is kept: when it refuses to start a run, that is the only place the reason is.
+    const child = spawn(process.execPath, argv, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let tail = '';
+    child.stderr.on('data', (chunk) => { process.stderr.write(chunk); tail = (tail + chunk).slice(-2000); });
+    const why = () => tail.trim().split('\n').at(-1)?.slice(0, 500) || 'the runner wrote no result and no message';
+    child.on('error', (error) => done({ status: 'runner_error', infraReason: null, error: String(error.message ?? error).slice(0, 500) }));
     child.on('close', () => {
-      try { done(readJson(join(attemptDir(work, onDisk(item), attempt), 'result.json'))); } catch { done({ status: 'runner_error', infraReason: null }); }
+      try { done(readJson(join(attemptDir(work, onDisk(item), attempt), 'result.json'))); } catch { done({ status: 'runner_error', infraReason: null, error: why() }); }
     });
   });
 }
@@ -143,9 +157,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   try {
     const a = parseArgs(process.argv.slice(2), ['dry-run', 'codex-ephemeral', 'redo-interrupted']);
     const stage = Number(a.stage);
-    const usage = 'usage: run-stage.mjs --stage <n> --work <dir> --results <dir> [--parallel-claude 2] [--parallel-codex 2] [--timeout-minutes <n>, stage 0 only] [--only-cell a,b] [--only-model a,b] [--claude-bin <file>] [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir>] [--redo-interrupted] [--dry-run]';
+    const usage = 'usage: run-stage.mjs --stage <n> --work <dir> --copies <dir> --results <dir> [--parallel-claude 2] [--parallel-codex 2] [--timeout-minutes <n>, stage 0 only] [--only-cell a,b] [--only-model a,b] [--claude-bin <file>] [--codex-bin <file>] [--codex-ephemeral] [--private-tasks <dir>] [--redo-interrupted] [--dry-run]';
     if (a.stage === undefined || !Number.isInteger(stage) || stage < 0 || !a.work) throw new Error(usage);
     if (!a['dry-run'] && !a.results) throw new Error(`--results is required: the folder whose ${LEDGER_FILE} gets one line per attempt\n${usage}`);
+    if (!a['dry-run'] && !a.copies) throw new Error(`--copies is required: a folder of its own for the project copies, outside every git repository, neither inside nor above --work\n${usage}`);
     const cells = loadCells();
     if (a['timeout-minutes'] !== undefined) {
       if (stage !== 0) throw new Error(`--timeout-minutes is for stage 0 only: a counted run uses the ${cells.run.timeoutMinutes} minutes of cells.json (another limit is another benchmark version)`);
@@ -166,7 +181,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     if (plan.length === 0 && stage !== 3) throw new Error(`no cell of cells.json is in stage ${stage}`);
     const parallel = { claude: Number(a['parallel-claude'] ?? cells.run.parallel.claude), codex: Number(a['parallel-codex'] ?? cells.run.parallel.codex) };
     if (!Number.isInteger(parallel.claude) || !Number.isInteger(parallel.codex) || parallel.claude < 1 || parallel.codex < 1) throw new Error('--parallel-claude and --parallel-codex are whole numbers from 1');
-    const options = { timeoutMinutes: a['timeout-minutes'], claudeBin: a['claude-bin'], codexBin: a['codex-bin'], codexEphemeral: a['codex-ephemeral'] === true, privateTasks: a['private-tasks'], results: a.results ? resolve(a.results) : undefined };
+    const options = { copies: a.copies ? resolve(a.copies) : undefined, timeoutMinutes: a['timeout-minutes'], claudeBin: a['claude-bin'], codexBin: a['codex-bin'], codexEphemeral: a['codex-ephemeral'] === true, privateTasks: a['private-tasks'], results: a.results ? resolve(a.results) : undefined };
     const frozen = stage === 0 ? null : freezeCheck();
     if (a['dry-run']) {
       console.log(`stage ${stage}: ${plan.length} planned run(s), at most ${parallel.claude} claude and ${parallel.codex} codex at once, timeout ${options.timeoutMinutes ?? cells.run.timeoutMinutes} min, compaction at ${cells.run.autoCompactTokens} tokens, benchmark ${taskset.benchmarkVersion}`);
@@ -184,10 +199,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
       if (last && last.result === null) { const dir = attemptDir(work, onDisk(item), last.attempt); renameSync(dir, `${dir}.interrupted-${Date.now()}`); log({ event: 'interrupted-attempt-set-aside', cell: item.cell, task: item.label, rep: item.rep, attempt: last.attempt }); }
     }
     log({ event: 'stage-start', planned: plan.length, parallel, onlyCell, onlyModel });
-    const summary = await runPlan({ plan, cells, parallel, readState, runOne: runOneProcess(work, options), log });
+    // A Codex home without the CLI's system skills has not been used yet: its first session sets it up, alone.
+    const codexHome = process.env.CODEX_HOME ?? join(homedir(), '.codex');
+    const soloFirst = { codex: !existsSync(join(codexHome, 'skills', '.system')) };
+    const summary = await runPlan({ plan, cells, parallel, readState, runOne: runOneProcess(work, options), log, soloFirst });
     log({ event: 'stage-end', started: summary.started.length, skipped: summary.skipped.length, blocked: summary.blocked.length, stopped: summary.stopped });
     const count = (status) => summary.started.filter((s) => s.status === status).length;
     console.log(`stage ${stage}: started ${summary.started.length} (${['passed', 'failed', 'timeout', 'infrastructure-failure', 'misconfigured', 'contaminated', 'needs-review', 'runner_error'].map((s) => `${s} ${count(s)}`).join(', ')}), skipped ${summary.skipped.length}, blocked ${summary.blocked.length}`);
+    for (const s of summary.started.filter((entry) => entry.status === 'runner_error')) console.log(`runner error: ${s.cell} ${s.task} rep${s.rep}: ${s.error ?? 'no reason recorded'}`);
     for (const [model, why] of Object.entries(summary.stopped)) console.log(`model stopped: ${model}: ${why}`);
     for (const b of summary.blocked) console.log(`blocked: ${b.cell} ${b.task} rep${b.rep}: ${b.why} (rerun with --redo-interrupted to set it aside and repeat it; record it in PROTOCOL.md section 10)`);
     const bad = summary.started.filter((s) => ['misconfigured', 'contaminated', 'needs-review'].includes(s.status));

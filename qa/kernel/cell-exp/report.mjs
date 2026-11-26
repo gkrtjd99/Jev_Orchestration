@@ -51,7 +51,9 @@ export function lineProblem(line) {
   // A line that would be counted (now, or after a review clears it) must say of itself that it may be.
   if (COUNTED.includes(line.status) || line.status === 'needs-review') {
     const v = line.verification;
-    if (!v || v.modelOk !== true || v.effortOk !== true) return 'a scored status without a confirmed model and effort';
+    // The Claude CLI reports no effort: such a line says so itself (effortOk null, basis "requested-not-observable") and is never read as confirmed.
+    const effortStands = v && (v.effortOk === true || (v.effortOk === null && line.cli === 'claude' && v.effortBasis === 'requested-not-observable'));
+    if (!v || v.modelOk !== true || !effortStands) return 'a scored status without a confirmed model, or with an effort that is neither observed nor established as requested';
     if (!Array.isArray(v.problems) || v.problems.length > 0) return 'a scored status with a verification problem';
     const wanted = line.status === 'needs-review' ? 'needs-review' : 'clean';
     if (line.audit?.verdict !== wanted) return `status ${line.status} with an audit verdict of ${line.audit?.verdict ?? 'nothing'}`;
@@ -69,9 +71,10 @@ const slim = (line, review) => {
     passed: typeof line.pass === 'boolean' ? line.pass : null, failedChecks: line.failedChecks ?? null, unattributedChanges: line.unattributedChanges ?? null,
     lowerUsd: line.cost?.lowerUsd ?? null, upperUsd: line.cost?.upperUsd ?? null, costNotes: line.cost?.notes ?? [],
     outputTokens: t.output ?? null, granularity: t.granularity ?? null, compactions: line.compactions ?? null,
-    usageCheck: { outputGap: t.outputGap ?? null, rolloutSumMatchesTotal: t.rolloutSumMatchesTotal ?? null, rolloutMatchesStream: t.rolloutMatchesStream ?? null },
+    usageCheck: { outputSource: t.outputSource ?? null, inputSideMatchesResult: t.inputSideMatchesResult ?? null, outputGap: t.outputGap ?? null, rolloutSumMatchesTotal: t.rolloutSumMatchesTotal ?? null, rolloutMatchesStream: t.rolloutMatchesStream ?? null },
     over272k: line.thresholdCrossings?.requestsAbove272k ?? null, tierAbove: line.thresholdCrossings?.priceTier?.above ?? null, tierOver: line.thresholdCrossings?.priceTier?.requests ?? null,
-    maxRequestInputTokens: line.maxRequestInputTokens ?? null, modelOk: line.verification?.modelOk ?? null, effortOk: line.verification?.effortOk ?? null,
+    maxRequestInputTokens: line.maxRequestInputTokens ?? null, modelOk: line.verification?.modelOk ?? null, effortOk: line.verification?.effortOk ?? null, effortBasis: line.verification?.effortBasis ?? null,
+    builtinPlugins: Array.isArray(line.verification?.builtinPlugins) ? [...line.verification.builtinPlugins].sort() : null, otherModels: line.verification?.otherModels ?? null,
     problems: line.verification?.problems ?? [], warnings: line.verification?.warnings ?? [], audit: line.audit?.verdict ?? null, auditCategories: Object.keys({ ...line.audit?.contaminated, ...line.audit?.unclassified }),
     model: line.model, effort: line.effort, cli: line.cli, size: line.size ?? null, taskSet: line.taskSet ?? null, timeoutMinutes: line.timeoutMinutes ?? null, attempt: line.attempt ?? 1, rerunOfUncounted: line.rerunOfUncounted === true,
     cliVersion: line.cliVersion ?? null, harnessVersion: line.harnessVersion ?? null, priceVersion: line.priceVersion ?? null,
@@ -170,6 +173,8 @@ export function aggregate(records, cell, tasks, reps = [1], perReplicate = tasks
     priceTierAbove: tiered.length ? tiered[0].tierAbove : null, requestsOverPriceTier: tiered.length ? sumOrNull(tiered.map((f) => f.tierOver)) : null,
     timeouts: counted.filter((f) => f.timedOut).length, cliErrors: counted.filter((f) => f.statusDetail === 'cli-error').length, infraAttempts, notCounted,
     cliVersions: distinct('cliVersion'), dates: distinct('date'), harnessVersions: distinct('harnessVersion'), priceVersions: distinct('priceVersion'),
+    // the built-in plugin sets the counted sessions report (Claude), each once: more than one = not one condition
+    pluginSets: [...new Set(counted.filter((f) => f.builtinPlugins !== null).map((f) => JSON.stringify(f.builtinPlugins)))].sort().map((text) => JSON.parse(text)),
   };
 }
 
@@ -281,6 +286,10 @@ export function evaluateHypotheses(records, cells, frozenIds = null) {
         continue;
       }
       const d = test.passed - base.passed, ratio = ratioOf(test.cost, base.cost);
+      // Sessions of one comparison that did not have the same built-in plugins: named, never corrected for.
+      const sets = [...base.pluginSets, ...test.pluginSets];
+      const unequal = [...new Set(sets.flat())].filter((name) => !sets.every((set) => set.includes(name))).sort();
+      if (unequal.length) entry.pluginsDiffer = unequal;
       const verdict = RULES[h.rule](d, ratio, reps.length);
       // The verdict rests on the cost ratio when the passes alone do not give it.
       const byCost = COST_RULES.includes(h.rule) && verdict !== 'not computable' && RULES[h.rule](d, null, reps.length) === 'not computable';
@@ -360,10 +369,10 @@ export function buildReport(lines, cells = loadCells(), { freeze = null } = {}) 
         stage: declared?.stage ?? null, ...Object.fromEntries(Object.entries(sets).map(([name, set]) => [name, aggregate(records, id, set, [1], expectedOf(name, set))])),
         replicate2: records.some((r) => !r.smoke && r.cell === id && r.rep === 2) ? second : null };
     });
-    const check = (f) => (f.cli === 'claude' ? (f.usageCheck.outputGap === null ? 'output total not checked' : `output gap ${f.usageCheck.outputGap}`)
+    const check = (f) => (f.cli === 'claude' ? (f.usageCheck.outputSource === 'result event' ? `output from the result event, input side ${f.usageCheck.inputSideMatchesResult ? 'ok' : 'differs'}` : f.usageCheck.outputSource === 'not known' ? 'output tokens not known' : f.usageCheck.outputGap === null ? 'output total not checked' : `output gap ${f.usageCheck.outputGap}`)
       : `rollout sum ${f.usageCheck.rolloutSumMatchesTotal === null ? 'not checked' : f.usageCheck.rolloutSumMatchesTotal ? 'ok' : 'differs'}, stream ${f.usageCheck.rolloutMatchesStream === null ? 'not checked' : f.usageCheck.rolloutMatchesStream ? 'ok' : 'differs'}`);
     const smoke = records.filter((r) => r.smoke).map((r) => ({ cell: r.cell, task: r.task, attempts: r.attempts, status: r.final.status, statusDetail: r.final.statusDetail, infraReason: r.final.infraReason,
-      modelOk: r.final.modelOk, effortOk: r.final.effortOk, problems: r.final.problems, warnings: r.final.warnings, audit: r.final.audit, auditCategories: r.final.auditCategories,
+      modelOk: r.final.modelOk, effortOk: r.final.effortOk, effortBasis: r.final.effortBasis, problems: r.final.problems, warnings: r.final.warnings, audit: r.final.audit, auditCategories: r.final.auditCategories,
       costReadable: r.final.lowerUsd !== null, costExact: r.final.lowerUsd !== null && r.final.lowerUsd === r.final.upperUsd, costNotes: r.final.costNotes, usageCheck: check(r.final), granularity: r.final.granularity, passed: r.final.passed, cliVersion: r.final.cliVersion }));
     const notCounted = counted.filter((r) => !COUNTED.includes(r.final.status)).map((r) => ({ cell: r.cell, task: r.task, rep: r.rep, attempts: r.attempts, status: r.final.status,
       reason: r.final.infraReason ?? r.final.statusDetail ?? (r.final.auditCategories.join(', ') || null), problems: r.final.problems, runId: r.final.runId }));
@@ -381,7 +390,7 @@ export function buildReport(lines, cells = loadCells(), { freeze = null } = {}) 
       smoke, cells: cellRows, notCounted, repeatedForInfrastructure: repeated, reviewed, reruns, cliErrors, countedWithoutCost: noCost,
       hypotheses: current ? evaluateHypotheses(records, cells, freeze ? freeze.hypotheses : null) : null, stage3: current ? stage3Plan(records, cells) : null };
   });
-  return { schema: 3, note: 'List prices, not billed amounts. Claude and Codex runs use different agent harnesses and system prompts: cost comparisons across the two are descriptive only. Every verdict is the output of the deterministic checker; no model graded anything. A verdict that rests on the cost ratio of one replicate is one observation, not an estimate: one task can move the total of ten by about the size of the threshold.',
+  return { schema: 3, note: 'List prices, not billed amounts. Claude and Codex runs use different agent harnesses and system prompts: cost comparisons across the two are descriptive only. The effort of a Codex run is the one its session recorded; the Claude CLI reports no effort, so the effort of a Claude run is the one requested on the command line (established, not observed). Every verdict is the output of the deterministic checker; no model graded anything. A verdict that rests on the cost ratio of one replicate is one observation, not an estimate: one task can move the total of ten by about the size of the threshold.',
     freeze: freeze ? { ok: freeze.ok, messages: freeze.messages } : null,
     costRatioThreshold: COST_RATIO, currentBenchmarkVersion: BENCHMARK_VERSION, versions: sections };
 }
@@ -393,13 +402,15 @@ const tierText = (a) => (a.priceTierAbove === null ? '-' : `${orNa(a.requestsOve
 const span = (dates) => (dates.length === 0 ? 'n/a' : dates.length === 1 ? dates[0] : `${dates[0]}..${dates.at(-1)}`);
 const decidedText = (h) => (!h.decidedBy ? '-' : h.decidedBy === 'passes' ? 'passes' : `cost, ${h.replicates} replicate(s)${h.replicates === 1 ? ': one observation' : ''}${h.secondReplicate && h.secondReplicate !== 'read' ? `; ${h.secondReplicate}` : ''}`);
 const freezeText = (freeze) => (freeze === null ? 'not checked by this call' : `${freeze.ok ? 'as frozen' : 'NOT as frozen'}: ${freeze.messages.join(' | ')}`);
+// An effort the CLI did not report is never shown as confirmed: it is "requested" and says where that stands.
+const effortText = (s) => (s.effortOk === null && s.effortBasis === 'requested-not-observable' ? 'requested, not observable' : orNa(s.effortOk));
 const smokeStatus = (s) => (s.infraReason ? `${s.status} (${s.infraReason})` : s.statusDetail ? `${s.status} (${s.statusDetail})` : s.status);
 
 /** The tables of a report as rows of cells, shared by the text and the Markdown form. `t` translates headings. */
 function tablesOf(section, report, t) {
   const tables = [];
   if (section.smoke.length) tables.push({ title: t('Stage 0 (smoke, never counted)'), rows: [['cell', 'task', 'status', 'model ok', 'effort ok', 'cost readable', 'usage unit', 'usage check', 'audit', 'passed', 'CLI version', 'problems / warnings'].map(t),
-    ...section.smoke.map((s) => [s.cell, s.task, smokeStatus(s), orNa(s.modelOk), orNa(s.effortOk), s.costReadable ? (s.costExact ? 'yes' : 'bounds') : 'no', orNa(s.granularity), s.usageCheck, orNa(s.audit) + (s.auditCategories.length ? ` (${s.auditCategories.join(', ')})` : ''), orNa(s.passed), orNa(s.cliVersion), [...s.problems, ...s.warnings, ...s.costNotes].join('; ') || '-'])] });
+    ...section.smoke.map((s) => [s.cell, s.task, smokeStatus(s), orNa(s.modelOk), effortText(s), s.costReadable ? (s.costExact ? 'yes' : 'bounds') : 'no', orNa(s.granularity), s.usageCheck, orNa(s.audit) + (s.auditCategories.length ? ` (${s.auditCategories.join(', ')})` : ''), orNa(s.passed), orNa(s.cliVersion), [...s.problems, ...s.warnings, ...s.costNotes].join('; ') || '-'])] });
   for (const name of Object.keys({ all: 1, ...section.sizes })) {
     const ids = name === 'all' ? section.tasks : section.sizes[name];
     tables.push({ title: `${t(name === 'all' ? 'All tasks, replicate 1' : `${name} tasks`)} (${ids.length}${name === 'all' ? '' : `: ${ids.join(' ')}`})`,
@@ -415,6 +426,8 @@ function tablesOf(section, report, t) {
   if (section.cliErrors.length) tables.push({ title: t('Counted runs whose CLI ended with an error (scored as they stood)'), rows: [['cell', 'task', 'rep', 'status'].map(t), ...section.cliErrors.map((n) => [n.cell, n.task, n.rep, n.status])] });
   if (section.countedWithoutCost.length) tables.push({ title: t('Counted runs without a cost'), rows: [['cell', 'task', 'rep', 'reason'].map(t), ...section.countedWithoutCost.map((n) => [n.cell, n.task, n.rep, n.notes.join('; ') || '-'])] });
   if (section.repeatedForInfrastructure.length) tables.push({ title: t('Runs with an infrastructure failure'), rows: [['cell', 'task', 'rep', 'failed attempts', 'final status'].map(t), ...section.repeatedForInfrastructure.map((n) => [n.cell, n.task, n.rep, n.infraAttempts, n.finalStatus])] });
+  const unequal = (section.hypotheses ?? []).filter((h) => h.pluginsDiffer);
+  if (unequal.length) tables.push({ title: t('Hypothesis pairs whose sessions did not all have the same built-in plugins'), rows: [['id', 'base', 'test', 'plugins not in every session'].map(t), ...unequal.map((h) => [h.hypothesis, orNa(h.base), h.test, h.pluginsDiffer.join(', ')])] });
   if (section.hypotheses) tables.push({ title: t('Hypotheses'), note: t(`cost ratio = test / base; below ${report.costRatioThreshold} is not a difference; a pass difference of 1 per replicate is not a difference`),
     rows: [['id', 'base', 'test', 'tasks', 'reps', 'passes base', 'passes test', 'cost base', 'cost test', 'ratio', 'ratio on tasks both passed', 'verdict', 'decided by', 'registered'].map(t),
       ...section.hypotheses.map((h) => [h.hypothesis, orNa(h.base), h.test, Array.isArray(h.tasks) ? h.tasks.join(' ') : h.tasks, orNa(h.replicates), orNa(h.basePassed), orNa(h.testPassed), usd(h.baseCost), usd(h.testCost), ratioText(h.costRatio),
@@ -457,6 +470,7 @@ const KO = {
   'usage check': '사용량 대조', 'CLI errors': 'CLI 오류로 끝난 실행', 'Reruns (a deviation from one run per cell and task)': '다시 실행한 기록 (칸 × 과제당 1회에서 벗어난 것)', 'attempt used': '쓴 시도', 'status used': '쓴 상태',
   'later lines, not used': '뒤에 덧붙었지만 쓰지 않은 줄', 'earlier attempts that were not counted': '앞선, 결과에 넣지 않은 시도', 'Counted runs whose CLI ended with an error (scored as they stood)': 'CLI가 오류로 끝났지만 그대로 채점해 넣은 실행',
   'Counted runs without a cost': '비용을 계산하지 못한 실행',
+  'Hypothesis pairs whose sessions did not all have the same built-in plugins': '세션의 내장 플러그인이 서로 같지 않았던 가설 쌍', 'plugins not in every session': '모든 세션에 있지는 않았던 플러그인',
 };
 const ko = (text) => KO[text] ?? (/^cost ratio = /.test(text) ? `비용 비 = 시험 칸 ÷ 기준 칸. ${COST_RATIO}배 미만은 차이로 보지 않습니다. 회차당 통과 수 1 차이는 차이로 보지 않습니다` : text);
 const mdCell = (value) => String(value).replace(/\|/g, '\\|').replace(/\n/g, ' ');
@@ -464,7 +478,7 @@ const mdCell = (value) => String(value).replace(/\|/g, '\\|').replace(/\n/g, ' '
 /** The tables as Markdown with Korean headings: text a results README includes as it is. Built from the ledger only. */
 export function formatMarkdown(report) {
   const out = ['<!-- report.mjs --markdown 이 ledger.jsonl 에서 만든 표입니다. 손으로 고치지 않고, 원장이 바뀌면 다시 만듭니다. -->', '',
-    '비용은 정가 환산이고 청구 금액이 아닙니다. Claude 실행과 Codex 실행은 agent harness와 시스템 프롬프트가 달라서, 두 CLI 사이의 비용 비교는 기술일 뿐입니다. 판정은 모두 결정적 채점기의 출력이고, 어떤 모델도 채점하지 않았습니다.',
+    '비용은 정가 환산이고 청구 금액이 아닙니다. Claude 실행과 Codex 실행은 agent harness와 시스템 프롬프트가 달라서, 두 CLI 사이의 비용 비교는 기술일 뿐입니다. Codex 실행의 effort는 세션이 기록한 값이고, Claude CLI는 effort를 보고하지 않으므로 Claude 실행의 effort는 명령줄로 요청한 값입니다(요청이 확인된 것이지 관찰된 것이 아닙니다). 판정은 모두 결정적 채점기의 출력이고, 어떤 모델도 채점하지 않았습니다.',
     '', '한 회차의 비용 비로 정해진 판정은 관찰 한 번이고 추정이 아닙니다. 과제 하나가 10개 합계를 판정 기준(1.2배)만큼 움직일 수 있습니다.',
     '', `고정 기록: ${report.freeze === null ? '이 호출에서는 확인하지 않았습니다.' : `${report.freeze.ok ? '고정된 그대로입니다.' : '**고정된 상태가 아닙니다.**'} \`${report.freeze.messages.join(' | ')}\``}`];
   for (const section of report.versions) {
