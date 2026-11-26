@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "currency": "USD",
+  "unit": "per million tokens",
+  "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+  "checked": "2026-11-26",
+  "note": "List prices of the first-party API, standard (not batch, not fast mode), default routing. A desktop session on a subscription plan is not billed per token: these prices turn token counts of different models into one comparable number, they are not what the owner paid. Judge (TypeSafe) requests are not priced.",
+  "models": {
+    "claude-fable-5-2": { "input": 8, "cacheWrite5m": 10, "cacheWrite1h": 16, "cacheRead": 0.2, "output": 40 },
+    "claude-opus-5-5": { "input": 4, "cacheWrite5m": 5, "cacheWrite1h": 8, "cacheRead": 0.2, "output": 20 },
+    "claude-sonnet-5-5": { "input": 2, "cacheWrite5m": 2.5, "cacheWrite1h": 4, "cacheRead": 0.1, "output": 10 }
+  }
+}

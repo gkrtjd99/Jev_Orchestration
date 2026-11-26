@@ -33,4 +33,5 @@ env -i PATH="$(dirname "$node_bin"):$PATH" HOME="$work/home" TMPDIR="$(cd /tmp &
     cd "$root"
     "$python_bin" verification/verify.py --self-test --sut "$root/orchestration"
     "$python_bin" verification/verify.py --suite offline --sut "$root/orchestration" --out "$work/offline"
+    node --test "$root"/qa/kernel/cost-exp/*.test.mjs
   ' _ "$root" "$work" "$python_bin"
