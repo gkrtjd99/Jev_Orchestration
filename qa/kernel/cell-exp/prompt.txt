@@ -1,0 +1,7 @@
+{{TASK}}
+
+Working rules:
+- Work only inside the current folder, which is the project. Do not read or change anything outside it.
+- Before you finish, run the project's tests (npm test) and fix whatever your change broke.
+- Do not ask questions. Where something is unclear, make the most reasonable choice and say so in your report.
+- Finish with a short report: what you changed, in which files, and the result of the tests.

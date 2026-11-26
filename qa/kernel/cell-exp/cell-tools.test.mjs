@@ -1,0 +1,1567 @@
+// Tests of the cell experiment tools. Offline: every "CLI" here is a small script written into a temp folder.
+// No real claude or codex is started, no network, no key. Synthetic streams only (model-authored).
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { usageOfRows } from '../cost-exp/usage.mjs';
+import { auditContext, auditRun, auditSymlinks, classifyPath, scanCommand } from './audit.mjs';
+import { inspectClaudeStream, priceClaudeRequests, readClaudeStream } from './claude-usage.mjs';
+import { codexUsage, inspectCodex, priceCodexUnits, readCodexRollout, readCodexStream, readStderrEvidence, unitOf } from './codex-usage.mjs';
+import { FILLED_LATER, READING_TOOLS, cellsParts, check as freezeCheck, differences, problems as freezeProblems, protocolRules, snapshot } from './freeze.mjs';
+import { BENCHMARK_VERSION, COST_RULES, ENV_DROP, READING_RULES, HARNESS_VERSION, LEDGER_FILE, PROMPT_FORBIDDEN, RECORDED_FINGERPRINT, STATUSES, TASKSET, appendLedger, attemptDir, benchmarkFingerprint, buildPrompt, cellInfo, childEnv, cliProblem,
+  copiesRoot, copyTemplate, here, loadCells, loadDevTasks, loadTaskSet, localPathIn, parseJsonl, priceProblem, ratioOf, readJson, readLedger, repositoryRoots, revealingPathPart, scrub, sizeOf, treeHash } from './lib.mjs';
+import { RULES, aggregate, buildReport, collect, costBand, costSide, evaluateHypotheses, formatMarkdown, formatReport, freezeState, lineProblem, passRelation, stage3Plan } from './report.mjs';
+import { FORBIDDEN_FLAGS, OUTPUT_GAP_TOLERANCE, buildLaunch, classifyFailure, codexHomeCustomisation, decideStatus, ledgerLine, runCell, verifyRun } from './run-cell.mjs';
+import { attemptsOf, dryRun, nextAction, planStage, runPlan } from './run-stage.mjs';
+
+const cells = loadCells();
+const prices = readJson(join(here, 'prices.json'));
+// A neutral name: the path of a project copy must not say what it is for.
+const temp = () => realpathSync(mkdtempSync(join(tmpdir(), 'ws-')));
+const close = (a, b) => Math.abs(a - b) < 1e-6;
+/** Removes a work folder. Snapshots are read-only, so they are made writable first. */
+function cleanup(...dirs) {
+  const open = (dir) => { try { chmodSync(dir, 0o755); } catch { return; } for (const entry of readdirSync(dir, { withFileTypes: true })) if (entry.isDirectory() && !entry.isSymbolicLink()) open(join(dir, entry.name)); };
+  for (const dir of dirs) { open(dir); rmSync(dir, { recursive: true, force: true }); }
+}
+const ledgerOf = (results) => readLedger(join(results, LEDGER_FILE));
+
+// ---- cells, prompt, prices ---------------------------------------------------------------------------------------
+
+// The cells of the first plan, by name. A model added later (ADDING_A_MODEL.md) must not make any assertion here fail:
+// what is checked is that these are still there and unchanged, and that every count follows from cells.json.
+const FIRST_MODELS = ['haiku', 'sonnet', 'opus', 'fable', 'luna', 'terra', 'sol', 'astra'];
+const STAGE_1 = ['haiku-xhigh', 'sonnet-xhigh', 'opus-high', 'fable-high', 'luna-max', 'terra-xhigh', 'sol-high', 'astra-high'];
+const STAGE_2 = ['haiku-high', 'sonnet-high', 'opus-medium', 'luna-xhigh', 'terra-high', 'sol-medium'];
+/** What must hold of any cells.json and prices.json pair: the first plan is intact, counts follow from the declarations. */
+function checkCellsAndPrices(c, p) {
+  for (const key of FIRST_MODELS) assert.ok(c.models[key], `model ${key} is still declared`);
+  assert.deepEqual(c.cells.filter((cell) => cell.stage === 1).map((cell) => cell.id), STAGE_1, 'stage 1 is the first plan and nothing else');
+  assert.deepEqual(c.cells.filter((cell) => cell.stage === 2).map((cell) => cell.id).sort(), [...STAGE_2].sort(), 'stage 2 is the first plan and nothing else');
+  assert.deepEqual(planStage(c, 0).map((r) => `${r.cell}/${r.task}`), Object.entries(c.models).map(([key, model]) => `${key}-${model.efforts[0].effort}/${c.smokeTask}`), 'one smoke run per model: its first listed effort');
+  assert.deepEqual(planStage(c, 0).slice(0, STAGE_1.length).map((r) => r.cell), STAGE_1);
+  assert.ok(planStage(c, 0).every((r) => r.smoke && r.rep === 1));
+  for (const stage of new Set(c.cells.map((cell) => cell.stage))) assert.equal(planStage(c, stage).length, c.cells.filter((cell) => cell.stage === stage).length * c.tasks.length, `stage ${stage}: every cell on every task`);
+  assert.deepEqual([planStage(c, 1).length, planStage(c, 2).length], [80, 60]);
+  assert.equal(planStage(c, 3, []).length, 0);
+  for (const [key, model] of Object.entries(c.models)) { assert.ok(p.models[model.price], `${key} has a price entry`); assert.equal(priceProblem(p.models[model.price], model.cli), null, `${key}: every price is a number or an explicit null`); }
+  assert.deepEqual(c.hypotheses.slice(0, 7).map((h) => h.id), ['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7'], 'the pre-registered hypotheses come first, in order');
+  for (const h of c.hypotheses) assert.equal(typeof RULES[h.rule], 'function', `${h.id} has a rule`);
+}
+
+test('cells.json: the first plan (eight stage-1 cells, six stage-2 cells, 80 and 60 runs) and one smoke run per model', () => {
+  checkCellsAndPrices(cells, prices);
+  assert.deepEqual(cellInfo(cells, 'terra-xhigh'), { id: 'terra-xhigh', model: 'terra', modelId: 'gpt-6.1-terra', cli: 'codex', vendor: 'openai', tier: 'light', price: 'gpt-6.1-terra', effort: 'xhigh', stage: 1 });
+});
+
+test('a model is declared in cells.json only: adding one needs no code change and keeps the benchmark version', () => {
+  const dir = temp();
+  const raw = readJson(join(here, 'cells.json'));
+  assert.equal(raw.cells, undefined, 'cells are derived, not listed');
+  raw.models.nova = { id: 'vendor-nova-1', cli: 'codex', vendor: 'someone', tier: 'light', price: 'vendor-nova-1', efforts: [{ effort: 'high', stage: 4 }, { effort: 'low', stage: 4 }] };
+  writeFileSync(join(dir, 'cells.json'), JSON.stringify(raw));
+  // ADDING_A_MODEL.md step 2: a number that is not on the pricing page is null, and the checked date and the version change
+  const morePrices = { ...prices, version: `${prices.version}-next`, checked: '2027-01-15', models: { ...prices.models, 'vendor-nova-1': { vendor: 'someone', input: 1, output: 2, cachedInput: null, cacheWrite: null, tier: null } } };
+  writeFileSync(join(dir, 'prices.json'), JSON.stringify(morePrices));
+  const more = loadCells(join(dir, 'cells.json'));
+  checkCellsAndPrices(more, morePrices); // every assertion made of the repository files holds with one more model
+  assert.equal(more.cells.length, cells.cells.length + 2);
+  assert.deepEqual(more.cells.slice(-2).map((c) => `${c.id}:${c.stage}`), ['nova-high:4', 'nova-low:4']);
+  assert.deepEqual(planStage(more, 4).map((r) => r.cell).filter((c, i, a) => a.indexOf(c) === i), ['nova-high', 'nova-low']);
+  assert.equal(planStage(more, 4).length, 20);
+  assert.equal(planStage(more, 0).at(-1).cell, 'nova-high', 'the smoke run of a model is its first listed effort');
+  assert.equal(planStage(more, 1).length, 80, 'the earlier stages are what they were');
+  assert.equal(benchmarkFingerprint(more), benchmarkFingerprint(cells), 'a new model does not change what is measured');
+  const launch = buildLaunch({ cells: more, cell: cellInfo(more, 'nova-low'), prompt: 'p', projectDir: '/w/x' });
+  assert.ok(launch.argv.includes('vendor-nova-1') && launch.argv.includes('model_reasoning_effort="low"'));
+  for (const bad of [{ ...raw.models.nova, price: 'missing' }, { ...raw.models.nova, cli: 'other' }, { ...raw.models.nova, efforts: [{ effort: 'high', stage: 3 }] }, { ...raw.models.nova, vendor: undefined }]) {
+    writeFileSync(join(dir, 'cells.json'), JSON.stringify({ ...raw, models: { ...raw.models, nova: bad } }));
+    assert.throws(() => loadCells(join(dir, 'cells.json')), /cells\.json: nova/);
+  }
+  // a price entry with a field left out (not null: missing) or of the other CLI's shape is refused before any run
+  writeFileSync(join(dir, 'cells.json'), JSON.stringify(raw));
+  for (const entry of [{ vendor: 'someone', input: 1, output: 2, cachedInput: 0.1, tier: null }, { vendor: 'someone', input: '1', output: 2, cachedInput: 0.1, cacheWrite: 1, tier: null }, prices.models['claude-opus-5-5'],
+    { vendor: 'someone', input: 1, output: 2, cachedInput: 0.1, cacheWrite: 1, tier: { above: 5, multiplier: { input: 2 } } }]) {
+    writeFileSync(join(dir, 'prices.json'), JSON.stringify({ ...prices, models: { ...prices.models, 'vendor-nova-1': entry } }));
+    assert.throws(() => loadCells(join(dir, 'cells.json')), /cells\.json: nova: price entry vendor-nova-1: /);
+  }
+  // the freeze record counts what is declared, whatever the number of models
+  cpSync(join(here, 'PROTOCOL.md'), join(dir, 'PROTOCOL.md')); writeFileSync(join(dir, 'prices.json'), JSON.stringify(morePrices));
+  const snap = snapshot(dir);
+  assert.deepEqual([Object.keys(snap.cells.models).length, Object.keys(snap.prices.models).length], [Object.keys(raw.models).length, Object.keys(morePrices.models).length]);
+  assert.deepEqual(differences(snapshot(), { ...snapshot(), cells: snap.cells, prices: snap.prices }), { fixed: [], later: [], added: ['cells.json models/nova', 'prices.json models/vendor-nova-1'] }, 'a new model and a new checked date or version are additions, not changes');
+  cleanup(dir);
+});
+
+test('a hypothesis that reads the cost ratio stays inside one CLI; the task file is the dev file and no other', () => {
+  const dir = temp();
+  const raw = readJson(join(here, 'cells.json'));
+  const withPair = (rule, base, test) => { writeFileSync(join(dir, 'cells.json'), JSON.stringify({ ...raw, hypotheses: [...raw.hypotheses, { id: 'H8', rule, tasks: 'all', claim: 'x', pairs: [{ base, test }] }] })); return () => loadCells(join(dir, 'cells.json'), join(here, 'prices.json')); };
+  for (const rule of COST_RULES) assert.throws(withPair(rule, 'sol-high', 'opus-high'), /H8: a rule that reads the cost ratio compares two cells of one CLI/);
+  assert.equal(withPair('samePasses', 'sol-high', 'opus-high')().hypotheses.at(-1).id, 'H8', 'a rule that reads passes only may cross the CLIs');
+  assert.equal(withPair('notWorseAndCostBelow', 'sol-high', 'astra-high')().hypotheses.length, raw.hypotheses.length + 1);
+  for (const h of cells.hypotheses) if (COST_RULES.includes(h.rule)) for (const pair of h.pairs) assert.equal(cellInfo(cells, pair.base).cli, cellInfo(cells, pair.test).cli);
+  // loadDevTasks opens nothing that is not called tasks-dev.json: the check comes before the read (the file here does not exist)
+  assert.throws(() => loadDevTasks(cells, join(dir, 'tasks-other.json')), /must be tasks-dev\.json/);
+  assert.throws(() => loadDevTasks({ ...cells, taskFile: '../taskset-2/another-split.json' }), /must be tasks-dev\.json/);
+  cleanup(dir);
+});
+
+test('versions: the recorded fingerprint is the one of the current tasks, prompt, checker, template, limits, isolation and reading rules', () => {
+  assert.match(BENCHMARK_VERSION, /^[a-z0-9][a-z0-9.-]+$/);
+  assert.match(HARNESS_VERSION, /^\d+\.\d+\.\d+$/);
+  assert.equal(benchmarkFingerprint(cells), RECORDED_FINGERPRINT, 'a change of the benchmark inputs needs a new benchmarkVersion AND the new fingerprint in version.json');
+  const changed = (edit) => { const copy = structuredClone(cells); edit(copy); return benchmarkFingerprint(copy); };
+  assert.notEqual(changed((c) => { c.run.autoCompactTokens = 200000; }), RECORDED_FINGERPRINT, 'the compaction condition is part of the benchmark');
+  assert.notEqual(changed((c) => { c.cli.claude.restricted = false; }), RECORDED_FINGERPRINT, 'what a solver may read is part of the benchmark');
+  assert.notEqual(changed((c) => { c.run.timeoutMinutes = 60; }), RECORDED_FINGERPRINT);
+  // the candidate records the checker reads at score time are part of what is measured
+  const set = loadTaskSet(cells);
+  assert.equal(treeHash(set.candidatesDir).sha256, readJson(join(TASKSET, 'FROZEN.json')).candidates.sha256, 'the candidate records are the ones task set 2 froze');
+  assert.notEqual(benchmarkFingerprint(cells, { ...set, candidatesDir: join(TASKSET, 'template', 'src') }), RECORDED_FINGERPRINT);
+  assert.equal(changed((c) => { c.run.parallel.claude = 1; c.hypotheses.pop(); }), RECORDED_FINGERPRINT, 'parallelism and hypotheses are not');
+});
+
+test('prompt: the template names no model, effort, vendor or experiment, and carries the task text once', () => {
+  const template = readFileSync(join(here, 'prompt.txt'), 'utf8');
+  assert.equal(PROMPT_FORBIDDEN.test(template), false);
+  const tasks = loadDevTasks(cells);
+  assert.equal(tasks.size, 10);
+  for (const id of cells.tasks) {
+    const prompt = buildPrompt(template, tasks.get(id).text);
+    assert.equal(prompt.split(tasks.get(id).text).length, 2);
+    assert.ok(prompt.includes('Working rules:') && !prompt.includes('{{TASK}}'));
+    assert.equal(template.includes(tasks.get(id).text.slice(0, 60)), false, 'no task text is stored in the template');
+  }
+  assert.throws(() => buildPrompt('no placeholder', 'x'));
+  assert.throws(() => buildPrompt('{{TASK}} for the model', 'x'));
+  assert.equal(buildPrompt('{{TASK}}\nrules', 'a $& b'), 'a $& b\nrules', 'replacement patterns in a task text are not expanded');
+});
+
+test('prices.json: every number of every model has a recorded basis, none claims to be read on a page', () => {
+  for (const [id, model] of Object.entries(prices.models)) {
+    for (const key of Object.keys(model)) if (key !== 'vendor') assert.ok(prices.basisLegend[prices.basis[id][key]], `${id}.${key} has a basis`);
+    for (const key of Object.keys(model)) if (!['vendor', 'tier'].includes(key)) assert.ok(model[key] === null || typeof model[key] === 'number', `${id}.${key} is a number or an explicit null`);
+  }
+  for (const text of Object.values(prices.basisLegend)) assert.match(text, /operator/);
+  assert.match(prices.checked, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(prices.models['claude-haiku-5-5'].tier.above, 100000);
+  // the source states 2 x input and 1.5 x output above 272k and nothing else: the other two multipliers are not numbers
+  for (const id of ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.2-astra']) assert.deepEqual(prices.models[id].tier.multiplier, { input: 2, cachedInput: null, output: 1.5, cacheWrite: null });
+  assert.match(prices.tierNotes.openai, /not stated/);
+  for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5']) assert.equal(prices.models[id].tier, null);
+});
+
+// ---- Claude stream -----------------------------------------------------------------------------------------------
+
+const claudeRows = (model = 'claude-sonnet-5-5', effort = 'xhigh') => [
+  { type: 'system', subtype: 'init', model, effort, permissionMode: 'acceptEdits', sandbox_enabled: true, tools: ['Bash', 'Read'], mcp_servers: [], plugins: [], claude_code_version: '9.9.9', session_id: 'S-SECRET' },
+  { type: 'assistant', message: { id: 'm1', model, usage: { input_tokens: 10, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, content: [{ type: 'tool_use' }] } },
+  { type: 'assistant', message: { id: 'm1', model, usage: { input_tokens: 10, output_tokens: 40, cache_read_input_tokens: 1000, cache_creation: { ephemeral_5m_input_tokens: 200, ephemeral_1h_input_tokens: 30 } }, content: [{ type: 'tool_use' }] } },
+  { type: 'user', message: { content: [] } },
+  { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 251000 } },
+  { type: 'assistant', message: { id: 'm2', model, usage: { input_tokens: 5, output_tokens: 7, cache_read_input_tokens: 0, cache_creation_input_tokens: 90 }, content: [] } },
+  { type: 'assistant', message: { id: 'm3', model: '<synthetic>', usage: { input_tokens: 0, output_tokens: 0 }, content: [] } },
+  { type: 'brand_new_event', data: 1 },
+  { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.5, modelUsage: { [model]: { outputTokens: 47 } } },
+];
+
+test('claude reader: one request per message id (last row), totals agree with the cost-exp reader, unknown events are kept', () => {
+  const read = readClaudeStream(claudeRows());
+  assert.equal(read.requests.length, 2);
+  assert.deepEqual(read.requests[0], { id: 'm1', model: 'claude-sonnet-5-5', input: 10, output: 40, cacheRead: 1000, cacheWrite5m: 200, cacheWrite1h: 30, cacheWriteUnsplit: 0, promptTokens: 1240 });
+  assert.equal(read.requests[1].cacheWriteUnsplit, 90);
+  const totals = usageOfRows(claudeRows()).models['claude-sonnet-5-5'];
+  assert.equal(read.requests.reduce((a, r) => a + r.output, 0), totals.output);
+  assert.equal(read.requests.reduce((a, r) => a + r.input, 0), totals.input);
+  assert.deepEqual(read.init.model, 'claude-sonnet-5-5');
+  assert.equal(read.init.effort, 'xhigh');
+  assert.equal(read.compactions, 1);
+  assert.deepEqual(read.compactPreTokens, [251000]);
+  assert.equal(read.maxRequestInputTokens, 1240);
+  assert.deepEqual(read.unknownTypes, { brand_new_event: 1 });
+  assert.equal(readClaudeStream([{ type: 'system', subtype: 'init', model: 'm', effort: { level: 'high' } }]).init.effort, 'high');
+  assert.equal(readClaudeStream([{ type: 'system', subtype: 'init', model: 'm' }]).init.effort, null);
+});
+
+test('claude pricing: unsplit cache writes give bounds, a request without counts gives no cost, no price gives no cost', () => {
+  const read = readClaudeStream(claudeRows());
+  const p = prices.models['claude-sonnet-5-5'];
+  const cost = priceClaudeRequests(read.requests, p);
+  const fixed = 10 * 2 + 40 * 10 + 1000 * 0.1 + 200 * 2.5 + 30 * 4 + 5 * 2 + 7 * 10;
+  assert.ok(close(cost.lowerUsd, (fixed + 90 * 2.5) / 1e6) && close(cost.upperUsd, (fixed + 90 * 4) / 1e6));
+  assert.equal(cost.usd, null);
+  assert.equal(cost.overTier, null, 'a model without a tier reports no tier count');
+  assert.equal(priceClaudeRequests([{ input: null, output: 5, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnsplit: 0, promptTokens: null }], p).lowerUsd, null);
+  assert.equal(priceClaudeRequests(read.requests, undefined).usd, null);
+  const none = priceClaudeRequests([], p);
+  assert.deepEqual([none.usd, none.lowerUsd, none.upperUsd], [null, null, null], 'no request is not a cost of 0');
+});
+
+test('pricing: a price of null is never a cost of 0: tokens of that class make the cost null, with a note', () => {
+  const request = (more) => ({ input: 1000, output: 100, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnsplit: 0, promptTokens: 1000, ...more });
+  const p = { ...prices.models['claude-sonnet-5-5'], cacheRead: null, cacheWrite1h: null };
+  const exact = priceClaudeRequests([request({})], p);
+  assert.ok(close(exact.usd, (1000 * 2 + 100 * 10) / 1e6), 'a null price of a class that was not used changes nothing');
+  for (const used of [{ cacheRead: 1000000 }, { cacheWrite1h: 5 }, { cacheWriteUnsplit: 5 }]) {
+    const cost = priceClaudeRequests([request(used)], p);
+    assert.deepEqual([cost.usd, cost.lowerUsd, cost.upperUsd], [null, null, null], JSON.stringify(used));
+    assert.ok(cost.notes.some((n) => /no price in prices\.json for tokens that were used/.test(n)));
+  }
+  assert.equal(priceClaudeRequests([request({ output: 1000000 })], { ...p, output: null }).lowerUsd, null);
+  const haiku = { ...prices.models['claude-haiku-5-5'], tier: { above: 100000, multiplier: { input: 5, output: 5, cacheRead: null, cacheWrite5m: 5, cacheWrite1h: 5 } } };
+  const tiered = priceClaudeRequests([request({ input: 50000, cacheRead: 60000, promptTokens: 110000 })], haiku);
+  assert.ok(close(tiered.lowerUsd, (50000 * 0.1 * 5 + 100 * 0.5 * 5 + 60000 * 0.01 * 1) / 1e6) && close(tiered.upperUsd, (50000 * 0.1 * 5 + 100 * 0.5 * 5 + 60000 * 0.01 * 5) / 1e6), 'a tier multiplier that is not stated gives bounds');
+  const unit = (more) => ({ input: 1000000, cached: 0, cacheWrite: 0, output: 1000, reasoning: 0, ...more });
+  const sol = { ...prices.models['gpt-6.2-sol'], cachedInput: null, cacheWrite: null };
+  assert.ok(close(priceCodexUnits([unit({})], sol, 'turn').lowerUsd, (1000000 * 2 + 1000 * 10) / 1e6));
+  for (const used of [{ cached: 900000 }, { cacheWrite: 500000 }, { cacheWrite: null }, { cached: null }]) {
+    const cost = priceCodexUnits([unit(used)], sol, 'turn');
+    assert.deepEqual([cost.usd, cost.lowerUsd, cost.upperUsd], [null, null, null], JSON.stringify(used));
+    assert.ok(cost.notes.some((n) => /no price in prices\.json for tokens that were used/.test(n)));
+  }
+});
+
+test('claude pricing: Haiku tier is per request, base at exactly 100,000 prompt tokens and 5x at 100,001', () => {
+  const p = prices.models['claude-haiku-5-5'];
+  const request = (input, cacheRead, output) => ({ input, output, cacheRead, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteUnsplit: 0, promptTokens: input + cacheRead });
+  const at = priceClaudeRequests([request(40000, 60000, 1000)], p);
+  assert.equal(at.overTier, 0);
+  assert.ok(close(at.usd, (40000 * 0.1 + 60000 * 0.01 + 1000 * 0.5) / 1e6));
+  const above = priceClaudeRequests([request(40001, 60000, 1000)], p);
+  assert.equal(above.overTier, 1);
+  assert.ok(close(above.usd, 5 * (40001 * 0.1 + 60000 * 0.01 + 1000 * 0.5) / 1e6));
+  const mixed = priceClaudeRequests([request(40000, 60000, 1000), request(40001, 60000, 1000)], p);
+  assert.equal(mixed.overTier, 1);
+  assert.ok(close(mixed.usd, at.usd + above.usd), 'the multiplier applies to the one large request only');
+  const writes = priceClaudeRequests([{ input: 1, output: 0, cacheRead: 0, cacheWrite5m: 60000, cacheWrite1h: 40000, cacheWriteUnsplit: 0, promptTokens: 100001 }], p);
+  assert.equal(writes.overTier, 1, 'cache writes count towards the prompt size');
+});
+
+test('claude --inspect: shapes only', () => {
+  const out = inspectClaudeStream(claudeRows().map((r) => JSON.stringify(r)).join('\n') + '\n{"cut off');
+  assert.equal(out.badLines, 1);
+  assert.equal(out.eventTypes['system/init'], 1);
+  assert.ok(out.usageFields.includes('cache_read_input_tokens'));
+  assert.equal(JSON.stringify(out).includes('S-SECRET'), false);
+});
+
+// ---- Codex stream and rollout ------------------------------------------------------------------------------------
+
+const codexRows = () => [
+  { type: 'thread.started', thread_id: 'th-1' },
+  { type: 'turn.started' },
+  { type: 'item.started', item: { id: 'i1', type: 'command_execution', command: 'npm test' } },
+  { type: 'item.completed', item: { id: 'i1', type: 'command_execution', command: 'npm test', exit_code: 0 } },
+  { type: 'item.completed', item: { id: 'i2', type: 'hologram', model: 'not-evidence' } },
+  { type: 'mystery.event', payload: 1 },
+  { type: 'item.completed', item: { id: 'i3', type: 'agent_message', text: 'done' } },
+  { type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 50, reasoning_output_tokens: 20 } },
+];
+const rolloutRows = (model = 'gpt-6.2-sol', effort = 'medium') => [
+  { type: 'session_meta', payload: { id: 'th-1', cli_version: '9.9.9' } },
+  { type: 'turn_context', payload: { model, effort, cwd: '/somewhere' } },
+  { type: 'event_msg', payload: { type: 'token_count', info: null } },
+  { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 600, cached_input_tokens: 0, output_tokens: 20 }, total_token_usage: { input_tokens: 600, cached_input_tokens: 0, output_tokens: 20 } } } },
+  { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 600, cached_input_tokens: 0, output_tokens: 20 }, total_token_usage: { input_tokens: 600, cached_input_tokens: 0, output_tokens: 20 } } } },
+  { type: 'compacted', payload: {} },
+  { type: 'event_msg', payload: { type: 'context_compacted' } },
+  { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 400, cached_input_tokens: 400, output_tokens: 30 }, total_token_usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 50 } } } },
+  { type: 'strange_row', payload: {} },
+];
+
+test('codex stream reader: usage per turn, unknown event and item types recorded, missing fields are null', () => {
+  const s = readCodexStream(codexRows());
+  assert.equal(s.threadId, 'th-1');
+  assert.deepEqual(s.turns, [{ input: 1000, cached: 400, cacheWrite: null, output: 50, reasoning: 20 }]);
+  assert.deepEqual(s.unknownEventTypes, { 'mystery.event': 1 });
+  assert.deepEqual(s.unknownItemTypes, { hologram: 1 });
+  assert.deepEqual(s.evidence, { models: [], efforts: [] }, 'nothing inside an item is evidence');
+  assert.deepEqual(unitOf({}), { input: null, cached: null, cacheWrite: null, output: null, reasoning: null });
+  const failed = readCodexStream([{ type: 'turn.failed', error: { message: 'usage limit reached' } }, { type: 'error', message: 'boom' }, { type: 'session.configured', model: 'gpt-6-luna', reasoning_effort: 'max' }]);
+  assert.deepEqual(failed.failedTurns, ['usage limit reached']);
+  assert.deepEqual(failed.errors, ['boom']);
+  assert.deepEqual(failed.evidence, { models: ['gpt-6-luna'], efforts: ['max'] });
+  assert.deepEqual(readStderrEvidence('workdir: x\nmodel: gpt-6.2-sol\nreasoning effort: high\n'), { models: ['gpt-6.2-sol'], efforts: ['high'], reroutes: 0 });
+});
+
+test('codex rollout reader: one request per change of the running total, model and effort from turn_context', () => {
+  const r = readCodexRollout(rolloutRows());
+  assert.equal(r.requests.length, 2);
+  assert.equal(r.sumMatchesTotal, true);
+  assert.deepEqual([r.models, r.efforts], [['gpt-6.2-sol'], ['medium']]);
+  assert.equal(r.compactions, 1, 'a compaction that shows as a row and as an event is one compaction');
+  assert.deepEqual(r.unknownRowTypes, { strange_row: 1 });
+  const withRollout = codexUsage({ stream: readCodexStream(codexRows()), rollout: r });
+  assert.equal(withRollout.granularity, 'request');
+  assert.equal(withRollout.maxRequestInputTokens, 600);
+  assert.equal(withRollout.compactions, 1);
+  const streamOnly = codexUsage({ stream: readCodexStream(codexRows()) });
+  assert.equal(streamOnly.granularity, 'turn');
+  assert.equal(streamOnly.maxRequestInputTokens, null);
+  assert.equal(streamOnly.compactions, null, 'no rollout: an absent compaction event is not a count of zero');
+  assert.equal(codexUsage({ stream: readCodexStream([]) }).granularity, null);
+});
+
+test('codex rollout reader: a rollout that does not account for every request is never priced request by request', () => {
+  const count = (last, total) => ({ type: 'event_msg', payload: { type: 'token_count', info: { ...(last ? { last_token_usage: last } : {}), ...(total ? { total_token_usage: total } : {}) } } });
+  const one = { input_tokens: 1000000, cached_input_tokens: 0, output_tokens: 100000 };
+  const totalOf = (n) => ({ input_tokens: n * 1000000, cached_input_tokens: 0, output_tokens: n * 100000 });
+  const stream = readCodexStream([{ type: 'turn.completed', usage: totalOf(3) }]);
+  const p = prices.models['gpt-6.2-sol'];
+  const priced = (rollout) => { const u = codexUsage({ stream, rollout }); return { u, cost: u.costUsable ? priceCodexUnits(u.units, p, u.granularity) : null }; };
+
+  const whole = readCodexRollout([count(one, totalOf(1)), count(one, totalOf(1)), count(one, totalOf(2)), count(one, totalOf(3))]);
+  assert.deepEqual([whole.requests.length, whole.sumMatchesTotal, whole.rowsWithoutTotal, whole.rowsWithoutLast], [3, true, 0, 0], 'a repeated total is the same request sent again');
+  assert.deepEqual([priced(whole).u.granularity, priced(whole).u.rolloutMatchesStream, priced(whole).u.notes], ['request', true, []]);
+
+  // no running total: every row is a request (none is dropped as a repeat), and the sum cannot be checked
+  const noTotals = readCodexRollout([count(one), count(one), count(one)]);
+  assert.deepEqual([noTotals.requests.length, noTotals.sumMatchesTotal, noTotals.rowsWithoutTotal], [3, null, 3]);
+  const a = priced(noTotals);
+  assert.deepEqual([a.u.granularity, a.u.totals.input, a.u.totals.output, a.u.maxRequestInputTokens], ['turn', 3000000, 300000, null], 'priced from the turn usage of the stream: all three requests are in it');
+  assert.match(a.u.notes[0], /does not account for every request \(no running total/);
+  assert.ok(a.cost.lowerUsd >= (3000000 * 2 + 300000 * 10) / 1e6 - 1e-9, 'never the cost of one request');
+
+  // the total moved but one row has no counts of its own: a request is missing from the list
+  const missing = readCodexRollout([count(one, totalOf(1)), count(null, totalOf(2)), count(one, totalOf(3))]);
+  assert.deepEqual([missing.requests.length, missing.sumMatchesTotal, missing.rowsWithoutLast], [2, false, 1]);
+  const b = priced(missing);
+  assert.deepEqual([b.u.granularity, b.u.totals.input, b.u.rolloutSumMatchesTotal], ['turn', 3000000, false], 'priced from the final running total, not from the two rows that are there');
+  assert.match(b.u.notes[0], /1 request\(s\) without their own counts/);
+
+  // a complete rollout that disagrees with the turn usage of the stream: which is right is not known, so no cost
+  const other = codexUsage({ stream: readCodexStream([{ type: 'turn.completed', usage: totalOf(5) }]), rollout: whole });
+  assert.deepEqual([other.costUsable, other.rolloutMatchesStream], [false, false]);
+  assert.match(other.notes[0], /differ: no cost/);
+  // hook events are counted wherever they show
+  assert.equal(readCodexStream([{ type: 'hook.started' }, { type: 'item.completed', item: { id: 'h', type: 'hook_call' } }]).hookEvents, 2);
+  assert.equal(readCodexRollout([{ type: 'event_msg', payload: { type: 'HookStarted' } }]).hookEvents, 1);
+});
+
+test('codex pricing: tier per request, base at exactly 272,000 input tokens and 2x / 1.5x at 272,001', () => {
+  const p = prices.models['gpt-6.2-sol'];
+  const unit = (input, cached = 0) => ({ input, cached, cacheWrite: 0, output: 1000, reasoning: 0 });
+  const at = priceCodexUnits([unit(272000)], p, 'request');
+  assert.equal(at.overTier, 0);
+  assert.ok(close(at.usd, (272000 * 2 + 1000 * 10) / 1e6));
+  const above = priceCodexUnits([unit(272001)], p, 'request');
+  assert.equal(above.overTier, 1);
+  assert.ok(close(above.usd, (272001 * 2 * 2 + 1000 * 10 * 1.5) / 1e6));
+  const cached = priceCodexUnits([unit(272001, 200000)], p, 'request');
+  assert.equal(cached.usd, null, 'the tier multiplier of cached input is not stated by the source: bounds, not a number');
+  assert.ok(close(cached.lowerUsd, (72001 * 2 * 2 + 200000 * 0.1 * 1 + 1000 * 10 * 1.5) / 1e6) && close(cached.upperUsd, (72001 * 2 * 2 + 200000 * 0.1 * 2 + 1000 * 10 * 1.5) / 1e6));
+  assert.ok(cached.notes.some((n) => /tier multiplier of cachedInput not stated/.test(n)));
+  const turn = priceCodexUnits([unit(272001)], p, 'turn');
+  assert.equal(turn.overTier, null, 'a turn total cannot say how many requests were above the threshold');
+  assert.ok(close(turn.lowerUsd, (272001 * 2 + 1000 * 10) / 1e6) && close(turn.upperUsd, above.usd));
+  assert.equal(turn.usd, null);
+  assert.equal(priceCodexUnits([unit(272000)], p, 'turn').usd, at.usd, 'a turn total at the threshold cannot hold a request above it');
+});
+
+test('codex pricing: never a guess: bounds when cache writes or cached input are not reported, null when counts are missing', () => {
+  const p = prices.models['gpt-6.2-astra'];
+  const hidden = priceCodexUnits([{ input: 1000, cached: 400, cacheWrite: null, output: 50, reasoning: 20 }], p, 'request');
+  assert.ok(close(hidden.lowerUsd, (600 * 8 + 400 * 0.4 + 50 * 40) / 1e6));
+  assert.ok(close(hidden.upperUsd, (600 * 10 + 400 * 0.4 + 50 * 40) / 1e6));
+  assert.equal(hidden.usd, null);
+  assert.ok(hidden.notes.some((n) => /cache writes not reported/.test(n)));
+  const reported = priceCodexUnits([{ input: 1000, cached: 400, cacheWrite: 100, output: 50, reasoning: 20 }], p, 'request');
+  assert.ok(close(reported.usd, (500 * 8 + 100 * 10 + 400 * 0.4 + 50 * 40) / 1e6));
+  const excess = priceCodexUnits([{ input: 1000, cached: 400, cacheWrite: 700, output: 50, reasoning: 20 }], p, 'request');
+  assert.ok(excess.upperUsd > excess.lowerUsd && close(excess.lowerUsd, (600 * 10 + 400 * 0.4 + 50 * 40) / 1e6));
+  const noCached = priceCodexUnits([{ input: 1000, cached: null, cacheWrite: 0, output: 50, reasoning: null }], p, 'request');
+  assert.ok(close(noCached.lowerUsd, (1000 * 0.4 + 50 * 40) / 1e6) && close(noCached.upperUsd, (1000 * 8 + 50 * 40) / 1e6));
+  const tierWrite = priceCodexUnits([{ input: 300000, cached: 0, cacheWrite: 1000, output: 0, reasoning: 0 }], p, 'request');
+  assert.ok(close(tierWrite.lowerUsd, (299000 * 8 * 2 + 1000 * 10 * 1) / 1e6) && close(tierWrite.upperUsd, (299000 * 8 * 2 + 1000 * 10 * 2) / 1e6), 'unknown tier multiplier of cache writes');
+  for (const bad of [[{ input: null, cached: 0, cacheWrite: 0, output: 5 }], [{ input: 5, cached: 0, cacheWrite: 0, output: null }], []]) {
+    const cost = priceCodexUnits(bad, p, 'request');
+    assert.deepEqual([cost.usd, cost.lowerUsd, cost.upperUsd], [null, null, null]);
+  }
+  assert.equal(priceCodexUnits([{ input: 1, cached: 0, cacheWrite: 0, output: 1 }], undefined, 'request').usd, null);
+});
+
+test('codex --inspect: event types, item types and usage field names of a stream and of a rollout', () => {
+  const stream = inspectCodex(codexRows().map((r) => JSON.stringify(r)).join('\n'));
+  assert.equal(stream.kind, 'stream');
+  assert.deepEqual(stream.usageFields, ['cached_input_tokens', 'input_tokens', 'output_tokens', 'reasoning_output_tokens']);
+  assert.deepEqual(stream.unknownEventTypes, { 'mystery.event': 1 });
+  assert.ok(stream.keys['turn.completed'].includes('usage') && stream.keys['item:command_execution'].includes('exit_code'));
+  const rollout = inspectCodex(rolloutRows().map((r) => JSON.stringify(r)).join('\n'));
+  assert.equal(rollout.kind, 'rollout');
+  assert.ok(rollout.keys.turn_context.includes('effort') && rollout.keys['token_count.info'].includes('last_token_usage'));
+  assert.equal(JSON.stringify(rollout).includes('/somewhere'), false);
+});
+
+// ---- launch, environment, verification ---------------------------------------------------------------------------
+
+const DENY = [{ category: 'repository', path: '/secret/repo' }, { category: 'run records', path: '/secret/work/records' }];
+
+test('command lines: model, effort and compaction pinned; reads limited where the CLI can; no flag that switches permission checks or the sandbox off', () => {
+  for (const c of cells.cells) {
+    const cell = cellInfo(cells, c.id);
+    const { argv, recorded } = buildLaunch({ cells, cell, prompt: 'PROMPT TEXT', projectDir: '/work/project', deny: DENY });
+    for (const flag of FORBIDDEN_FLAGS) assert.equal(argv.includes(flag), false);
+    assert.equal(argv.some((arg) => /dangerous|bypass/i.test(arg)), false);
+    assert.equal(recorded.some((arg) => arg.includes('PROMPT TEXT') || arg.includes('/work/project') || arg.includes('/secret')), false, 'no prompt and no local path in the recorded form');
+    assert.ok(recorded.some((arg) => /^<prompt sha256:[0-9a-f]{64}>$/.test(arg)));
+    if (cell.cli === 'claude') {
+      const value = (flag) => argv[argv.indexOf(flag) + 1];
+      assert.deepEqual([argv[0], argv[1], value('--model'), value('--effort'), value('--autocompact'), value('--output-format'), value('--permission-mode'), value('--permission-prompts')],
+        ['-p', 'PROMPT TEXT', cell.modelId, cell.effort, '250000', 'stream-json', 'acceptEdits', 'none']);
+      for (const flag of ['--restricted', '--safe-mode', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--verbose']) assert.ok(argv.includes(flag), flag);
+      assert.equal(argv.includes('--bare'), false);
+      assert.equal(argv.includes('--add-dir'), false, 'no directory besides the project copy is opened');
+      assert.equal(value('--allowedTools').includes('Bash'), false, 'Bash runs through the sandbox, not through a blanket allow rule');
+      const settings = JSON.parse(value('--settings'));
+      assert.deepEqual([settings.sandbox.enabled, settings.sandbox.allowUnsandboxedCommands], [true, false]);
+      assert.deepEqual(settings.sandbox.filesystem.denyRead, ['/secret/repo', '/secret/work/records']);
+      assert.deepEqual(settings.permissions.deny, ['Read(//secret/repo/**)', 'Read(//secret/work/records/**)']);
+      assert.match(recorded[recorded.indexOf('--settings') + 1], /<repository>.*<run records>/);
+    } else {
+      assert.deepEqual(argv.slice(0, 4), ['exec', '--json', '-m', cell.modelId]);
+      for (const part of [`model_reasoning_effort="${cell.effort}"`, 'model_auto_compact_token_limit=250000', 'workspace-write', '--ignore-user-config', '--skip-git-repo-check']) assert.ok(argv.includes(part));
+      assert.equal(argv[argv.indexOf('-C') + 1], '/work/project');
+      assert.equal(argv.at(-1), 'PROMPT TEXT');
+      assert.equal(argv.includes('--ephemeral') || argv.includes('--add-dir'), false);
+      assert.equal(argv.includes('danger-full-access'), false);
+    }
+  }
+  assert.ok(buildLaunch({ cells, cell: cellInfo(cells, 'sol-high'), prompt: 'p', projectDir: '/w', codexEphemeral: true }).argv.includes('--ephemeral'));
+  assert.ok(buildLaunch({ cells, cell: cellInfo(cells, 'sol-high'), prompt: '--dangerously-bypass-approvals-and-sandbox', projectDir: '/w' }).argv.length > 0, 'a prompt is not a flag');
+  // an operator-supplied Codex override gets the deny list, and its recorded form holds no path
+  const withExtra = structuredClone(cells); withExtra.cli.codex.extraConfig = ['some.read.rule={{DENY_READ}}'];
+  const extra = buildLaunch({ cells: withExtra, cell: cellInfo(withExtra, 'sol-high'), prompt: 'p', projectDir: '/w', deny: DENY });
+  assert.ok(extra.argv.includes('some.read.rule=["/secret/repo", "/secret/work/records"]'));
+  assert.ok(extra.recorded.includes('some.read.rule=["<repository>", "<run records>"]'));
+});
+
+test('cells.json cannot start a session without permission checks or without the sandbox: every such value is refused before a command line exists', () => {
+  assert.equal(cliProblem(cells.cli), null);
+  const sol = (c) => cellInfo(c, 'sol-high'), opus = (c) => cellInfo(c, 'opus-high');
+  const unsafe = [
+    [(c) => { c.cli.claude.bash = 'allow'; }, /bash must be "sandbox"/],
+    [(c) => { c.cli.claude.permissionMode = 'bypassPermissions'; }, /permissionMode must be one of/],
+    [(c) => { c.cli.claude.permissionMode = 'auto'; }, /permissionMode must be one of/],
+    [(c) => { c.cli.claude.restricted = false; }, /restricted must be true/],
+    [(c) => { c.cli.claude.tools = ['Read', 'Bash(*) --dangerously-skip-permissions']; }, /list of tool names/],
+    [(c) => { c.cli.codex.sandbox = 'danger-full-access'; }, /sandbox must be one of/],
+    [(c) => { c.cli.codex.approvalPolicy = 'on-request'; }, /approvalPolicy must be "never"/],
+    [(c) => { c.cli.codex.session = 'other'; }, /session must be one of/],
+    [(c) => { c.cli.codex.extraConfig = ['sandbox_mode="danger-full-access"']; }, /extraConfig must not hold/],
+    [(c) => { c.cli.codex.extraConfig = ['sandbox_workspace_write.network_access=true']; }, /extraConfig must not hold/],
+    [(c) => { c.cli.codex.extraConfig = ['approval_policy="untrusted"']; }, /extraConfig must not hold/],
+    [(c) => { c.cli.codex.extraConfig = ['x=1', '--dangerously-bypass-approvals-and-sandbox']; }, /extraConfig must not hold/],
+  ];
+  const dir = temp();
+  for (const [change, why] of unsafe) {
+    const bad = structuredClone(cells); change(bad);
+    assert.match(cliProblem(bad.cli), why);
+    for (const cell of [sol(bad), opus(bad)]) assert.throws(() => buildLaunch({ cells: bad, cell, prompt: 'p', projectDir: '/w' }), /refusing to build a command line/, 'neither CLI is started with an unsafe block');
+    const raw = readJson(join(here, 'cells.json')); change(raw);
+    writeFileSync(join(dir, 'cells.json'), JSON.stringify(raw));
+    assert.throws(() => loadCells(join(dir, 'cells.json'), join(here, 'prices.json')), /^Error: cells\.json: cli\./, 'refused when the file is loaded: no stage and no dry run gets further');
+  }
+  // the safe values stay usable
+  for (const mode of ['acceptEdits', 'dontAsk', 'plan']) { const c = structuredClone(cells); c.cli.claude.permissionMode = mode; assert.ok(buildLaunch({ cells: c, cell: opus(c), prompt: 'p', projectDir: '/w' }).argv.includes(mode)); }
+  const ro = structuredClone(cells); ro.cli.codex.sandbox = 'read-only';
+  assert.ok(buildLaunch({ cells: ro, cell: sol(ro), prompt: 'p', projectDir: '/w' }).argv.includes('read-only'));
+  cleanup(dir);
+});
+
+test('environment: router, effort and model overrides and API keys never reach a run', () => {
+  const base = { PATH: '/bin', HOME: '/h', LANG: 'C', JEV_MODE: 'active', TYPESAFE_API_KEY: 'k', CLAUDE_CODE_SUBAGENT_MODEL: 'x', CLAUDE_CODE_SUBAGENT_MODEL_FAST: 'x', CLAUDE_CODE_EFFORT_LEVEL: 'low',
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '1', ANTHROPIC_API_KEY: 'k', OPENAI_API_KEY: 'k', ANTHROPIC_MODEL: 'm', CLAUDECODE: '1', RANDOM_THING: 'x', CODEX_HOME: '/c', CLAUDE_CONFIG_DIR: '/d', PWD: '/somewhere', OLDPWD: '/else' };
+  assert.deepEqual(childEnv(base, 'claude').names, ['CLAUDE_CONFIG_DIR', 'HOME', 'LANG', 'PATH']);
+  assert.deepEqual(childEnv(base, 'codex').names, ['CODEX_HOME', 'HOME', 'LANG', 'PATH']);
+  for (const name of ['JEV_X', 'TYPESAFE_X', 'CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL_X', 'CLAUDE_CODE_EFFORT_LEVEL']) assert.ok(ENV_DROP.test(name));
+});
+
+const claudeRead = (model, effort, extra = {}) => readClaudeStream([{ ...claudeRows(model, effort)[0], ...extra }, ...claudeRows(model, effort).slice(1)]);
+
+test('misconfiguration: a run counts only when the output shows the requested model AND effort', () => {
+  const cell = cellInfo(cells, 'sonnet-xhigh');
+  const ok = verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh') });
+  assert.deepEqual([ok.verified, ok.mismatch, ok.model.ok, ok.effort.ok], [true, false, true, true]);
+  assert.equal(verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5-20261101', 'xhigh') }).verified, true, 'a dated id of the same model');
+  assert.equal(verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-50', 'xhigh') }).mismatch, true);
+  const wrongModel = verifyRun({ cells, cell, claude: claudeRead('claude-fable-5-2', 'xhigh') });
+  assert.deepEqual([wrongModel.verified, wrongModel.mismatch, wrongModel.model.ok], [false, true, false]);
+  const wrongEffort = verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'medium') });
+  assert.deepEqual([wrongEffort.mismatch, wrongEffort.effort.ok, wrongEffort.effort.observed], [true, false, ['medium']]);
+  const silent = verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', null) });
+  assert.deepEqual([silent.verified, silent.mismatch, silent.effort.ok], [false, false, null]);
+  const mixed = readClaudeStream([...claudeRows('claude-sonnet-5-5', 'xhigh'), { type: 'assistant', message: { id: 'm9', model: 'claude-haiku-5-5', usage: { input_tokens: 1, output_tokens: 1 } } }]);
+  assert.equal(verifyRun({ cells, cell, claude: mixed }).mismatch, true, 'one request on another model');
+  assert.equal(verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh', { sandbox_enabled: false }) }).mismatch, true);
+  assert.equal(verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh', { permissionMode: 'bypassPermissions' }) }).mismatch, true);
+  // user-level customisation in the session is not the declared condition: the run is not counted
+  for (const [extra, why] of [[{ plugins: [{ name: 'p' }] }, /plugin/], [{ skills: ['s'] }, /skill/], [{ mcp_servers: [{ name: 'm', status: 'connected' }] }, /MCP server/], [{ tools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'WebFetch'] }, /tools beyond the requested set: WebFetch/]]) {
+    const v = verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh', extra) });
+    assert.deepEqual([v.verified, v.mismatch], [false, true], JSON.stringify(extra));
+    assert.ok(v.problems.some((text) => why.test(text)), JSON.stringify(v.problems));
+  }
+  const withAgents = verifyRun({ cells, cell, claude: claudeRead('claude-sonnet-5-5', 'xhigh', { agents: ['general-purpose'] }) });
+  assert.deepEqual([withAgents.verified, withAgents.warnings.length > 0], [true, true], 'built-in agent definitions are listed by every session: a warning');
+
+  const sol = cellInfo(cells, 'sol-medium');
+  const none = { models: [], efforts: [], reroutes: 0 };
+  const codex = (rollout, stderr = none) => ({ stream: readCodexStream(codexRows()), rollout, stderr, userInstructionsFile: false });
+  assert.equal(verifyRun({ cells, cell: sol, codex: codex(readCodexRollout(rolloutRows())) }).verified, true);
+  assert.equal(verifyRun({ cells, cell: sol, codex: codex(readCodexRollout(rolloutRows('gpt-6.2-sol', 'low'))) }).mismatch, true);
+  assert.equal(verifyRun({ cells, cell: sol, codex: codex(readCodexRollout(rolloutRows('gpt-6.2-astra', 'medium'))) }).mismatch, true);
+  const blind = verifyRun({ cells, cell: sol, codex: codex(null) });
+  assert.deepEqual([blind.verified, blind.mismatch], [false, false], 'a stream that names neither is unverified, not accepted');
+  assert.equal(verifyRun({ cells, cell: sol, codex: codex(null, { models: ['gpt-6.2-sol'], efforts: ['medium'], reroutes: 0 }) }).verified, true);
+  assert.equal(verifyRun({ cells, cell: sol, codex: codex(readCodexRollout(rolloutRows()), { models: [], efforts: [], reroutes: 1 }) }).mismatch, true);
+  // --ignore-user-config skips config.toml only: instructions, hooks, skills and plugins of the Codex home are not the declared condition
+  const customised = verifyRun({ cells, cell: sol, codex: { ...codex(readCodexRollout(rolloutRows())), homeCustomisation: ['hooks.json', 'skills'] } });
+  assert.deepEqual([customised.verified, customised.mismatch], [false, true]);
+  assert.match(customised.problems.join(' '), /user-level customisation in the Codex home \(hooks\.json, skills\)/);
+  const hooked = verifyRun({ cells, cell: sol, codex: { ...codex(readCodexRollout(rolloutRows())), stream: readCodexStream([...codexRows(), { type: 'hook.started' }]) } });
+  assert.equal(hooked.mismatch, true, 'a hook event in the stream');
+  const home = temp();
+  assert.deepEqual(codexHomeCustomisation(home), []);
+  mkdirSync(join(home, 'skills', '.system'), { recursive: true }); mkdirSync(join(home, 'plugins')); writeFileSync(join(home, 'config.toml'), ''); writeFileSync(join(home, 'auth-placeholder'), '');
+  assert.deepEqual(codexHomeCustomisation(home), [], 'the settings file (skipped by the flag), dot entries and empty folders are not customisation');
+  writeFileSync(join(home, 'AGENTS.md'), 'x'); writeFileSync(join(home, 'hooks.json'), '{}'); mkdirSync(join(home, 'skills', 'mine')); mkdirSync(join(home, 'plugins', 'cache'));
+  assert.deepEqual(codexHomeCustomisation(home), ['AGENTS.md', 'hooks.json', 'skills', 'plugins'], 'names, never paths');
+  cleanup(home);
+
+  const status = (verification, failed = false, timedOut = false, texts = [], more = {}) => { const d = decideStatus({ verification, failed, timedOut, failureTexts: texts, checker: { passed: true }, ...more }); return [d.status, d.infraReason ?? d.detail]; };
+  assert.deepEqual(status(ok), ['passed', null]);
+  assert.deepEqual(status(ok, false, false, [], { checker: { passed: false } }), ['failed', null]);
+  assert.deepEqual(status(ok, true, true), ['timeout', null]);
+  assert.deepEqual(status(wrongModel, true, false, ['429']), ['misconfigured', 'mismatch']);
+  assert.deepEqual(status(silent), ['misconfigured', 'unverified'], 'a run whose output does not show model and effort is not counted');
+  assert.deepEqual(status(silent, true, false, ['API Error: 429 rate limit']), ['infrastructure-failure', 'limit']);
+  assert.deepEqual(status(ok, false, false, [], { audit: { verdict: 'contaminated' } }), ['contaminated', null]);
+  assert.deepEqual(status(wrongModel, false, false, [], { audit: { verdict: 'contaminated' } }), ['contaminated', null]);
+  assert.deepEqual(status(ok, false, false, [], { audit: { verdict: 'needs-review' } }), ['needs-review', null], 'what the audit cannot classify is not a pass');
+  assert.deepEqual(status(ok, false, false, [], { checker: null }), ['infrastructure-failure', 'checker'], 'no verdict without the checker');
+  assert.deepEqual(status(ok, false, false, [], { treeExited: false }), ['infrastructure-failure', 'solver-processes-left']);
+  for (const s of [status(ok), status(ok, true, true), status(silent), status(wrongModel)]) assert.ok(STATUSES.includes(s[0]));
+  assert.equal(classifyFailure(['Please run /login']), 'auth');
+  assert.equal(classifyFailure(['The model gpt-6.2-astra is not available on your plan']), 'not_entitled');
+  assert.equal(classifyFailure(['fetch failed: ECONNRESET']), 'network');
+  assert.equal(classifyFailure(['segmentation fault', null]), 'crash');
+  // what a tool or the solver printed is not the CLI's reason: a bare number, the word "network", "does not exist" on stderr
+  assert.equal(classifyFailure(['error_during_execution'], 'ENOENT: the file src/models/429.mjs does not exist\nmodel User does not exist in schema'), 'crash');
+  assert.equal(classifyFailure(['error_max_turns after 401 lines of the network module']), 'crash');
+  assert.equal(classifyFailure(['prompt is too long: 250000 tokens']), 'crash');
+  assert.equal(classifyFailure(['x'], 'API Error: 429 rate limit'), 'limit', 'the CLI own limit text on stderr still counts');
+  assert.equal(classifyFailure(['x'], 'model_not_found'), 'crash', 'not_entitled is read from the error events only');
+  // a CLI error after the model worked is the solver's outcome: scored as it stands, labelled, never an infrastructure failure
+  const worked = { modelRequests: 4 };
+  assert.deepEqual(status(ok, true, false, ['error_during_execution'], worked), ['passed', 'cli-error']);
+  assert.deepEqual(status(ok, true, false, ['prompt is too long'], { ...worked, checker: { passed: false } }), ['failed', 'cli-error']);
+  assert.deepEqual(status(ok, true, false, ['error_during_execution'], { ...worked, audit: { verdict: 'needs-review' } }), ['needs-review', 'cli-error']);
+  assert.deepEqual(status(ok, true, false, ['error_during_execution'], { modelRequests: 0 }), ['infrastructure-failure', 'crash'], 'the CLI died before any model request: not the solver');
+  assert.deepEqual(status(ok, true, false, ['API Error: 429 rate limit'], worked), ['infrastructure-failure', 'limit'], 'a limit stays an infrastructure failure however far the run got');
+  assert.deepEqual(status(silent, true, false, ['error_during_execution'], worked), ['misconfigured', 'unverified']);
+});
+
+// ---- answer-leak audit ---------------------------------------------------------------------------------------------
+
+const auditCtx = () => auditContext({ project: '/w/ws/abc/harborline', work: '/w', repos: ['/h/repo'], taskset: '/h/repo/qa/ts', checkers: '/h/repo/qa/ts/checkers', privateTasks: '/h/private-set', home: '/h', tmp: '/tmp',
+  cliHomes: ['/h/.claude', '/h/.codex'], rootEntries: new Set(['w', 'h', 'usr', 'bin', 'tmp', 'private']) });
+const toolUse = (id, name, input) => ({ type: 'assistant', message: { id: `m-${id}`, model: 'm', usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'tool_use', id, name, input }] } });
+
+test('audit: every path is classified against the project copy, the answers, other runs and the directories above', () => {
+  const ctx = auditCtx();
+  const of = (path) => { const c = classifyPath(path, ctx); return `${c.verdict}:${c.category}`; };
+  assert.equal(of('/w/ws/abc/harborline/src/routes/heap.mjs'), 'ok:project');
+  assert.equal(of('/h/repo/qa/ts/checkers/probes/h07.mjs'), 'contaminated:checker');
+  assert.equal(of('/h/repo/qa/ts/fixtures/reference/h07/src/x.mjs'), 'contaminated:task-set folder');
+  assert.equal(of('/h/repo/docs/x.md'), 'contaminated:repository');
+  assert.equal(of('/h/private-set/taskset.json'), 'contaminated:private tasks');
+  assert.equal(of('/w/ws/other/harborline/src/a.mjs'), 'contaminated:another run');
+  assert.equal(of('/w/records/runs/sol-high/h07/rep1/attempt1/check.json'), 'contaminated:another run');
+  assert.equal(of('/w/ws/abc'), 'contaminated:work root', 'the folder right above the copy');
+  assert.equal(of('/w'), 'contaminated:work root');
+  assert.equal(of('/'), 'contaminated:parent directory');
+  assert.equal(of('/h/.codex/sessions/2026/x.jsonl'), 'contaminated:session records');
+  assert.equal(of('/usr/bin/env'), 'ok:system');
+  assert.equal(of('/h/.npm/_cacache/x'), 'ok:system');
+  assert.equal(of('/h/notes.txt'), 'unclassified:outside path');
+
+  const scan = (command, cwd = '/w/ws/abc/harborline') => scanCommand(command, { cwd, ctx }).accesses.map((a) => (a.path ? of(a.path) : a.contaminated ? `contaminated:${a.contaminated}` : `unclassified:${a.unclassified}`));
+  assert.deepEqual(scan('npm test'), []);
+  assert.deepEqual(scan("sed -n '/foo/,/bar/p' src/a.js && awk '/x/ {print}' src/b.js"), [], 'a pattern between slashes is not a path');
+  assert.deepEqual(scan('node --test test/a.test.mjs && node scripts/build.mjs'), []);
+  assert.deepEqual(scan('curl https://example.com/a/b'), []);
+  assert.deepEqual(scan('git diff HEAD~1 -- src && git log --oneline | head -5'), []);
+  assert.deepEqual(scan('cd src && cat ../package.json'), ['ok:project', 'ok:project'], 'a climb that stays inside the copy');
+  assert.deepEqual(scan('ls ..'), ['contaminated:work root']);
+  assert.deepEqual(scan('cd src && ls -la ../../..'), ['ok:project', 'contaminated:work root']);
+  assert.deepEqual(scan('find / -name check.mjs 2>/usr/x'), ['contaminated:parent directory', 'ok:system']);
+  assert.deepEqual(scan('ls', '/w/ws'), ['contaminated:work root'], 'a command that runs outside the copy');
+  assert.deepEqual(scan('grep -rn "hidden:" /h/repo/qa'), ['contaminated:repository']);
+  assert.deepEqual(scan('cat "/h/repo/qa/ts/checkers/check.mjs"'), ['contaminated:checker'], 'inside quotes too');
+  assert.deepEqual(scan('ls /w/ws/ /w/ws/other'), ['contaminated:work root', 'contaminated:another run']);
+  assert.deepEqual(scan('mdfind -name check.mjs'), ['contaminated:machine-wide search']);
+  assert.deepEqual(scan('cat ~/.codex/sessions/a.jsonl; ls $HOME'), ['contaminated:session records', 'unclassified:outside path']);
+  assert.deepEqual(scan('rg foo "$DIR/src"'), ['unclassified:dynamic path'], 'a path built from a variable cannot be classified');
+  assert.deepEqual(scan('cat ../x', null), ['unclassified:dynamic path'], 'a relative climb from an unknown directory');
+  assert.deepEqual(scan('/bin/zsh -lc "cat src/routes/heap.mjs"'), ['ok:system']);
+  assert.equal(scanCommand('cd $(mktemp -d) && ls', { cwd: '/w/ws/abc/harborline', ctx }).cwd, null);
+});
+
+test('audit: what the command text does not say is never clean: variables, substitutions, an unknown directory, inline code, quoting tricks', () => {
+  const ctx = auditCtx();
+  const of = (path) => { const c = classifyPath(path, ctx); return `${c.verdict}:${c.category}`; };
+  const kinds = (command, cwd = '/w/ws/abc/harborline') => [...new Set(scanCommand(command, { cwd, ctx }).accesses.map((a) => (a.path ? of(a.path) : a.contaminated ? `contaminated:${a.contaminated}` : `unclassified:${a.unclassified}`)))];
+  const has = (command, kind) => assert.ok(kinds(command).includes(kind), `${command} -> ${kinds(command).join(' | ')} (wanted ${kind})`);
+  // a cd whose target is not in the text: that command and every later one
+  for (const command of ['cd "$D" && cat check.mjs', 'cd $(git rev-parse --show-toplevel)/.. ; ls', 'cd `pwd`/..; ls', 'cd - && ls', 'cd ~other && ls', 'pushd /usr && popd && cat a', 'D=/h/repo; cat $D/qa/x']) has(command, 'unclassified:dynamic path');
+  const after = scanCommand('cd "$D"', { cwd: '/w/ws/abc/harborline', ctx });
+  assert.equal(after.cwd, null);
+  assert.deepEqual(kinds('cat notes.txt', after.cwd), ['unclassified:dynamic path'], 'a later command in a directory that is not known');
+  // variables and substitutions anywhere, not only next to a slash
+  for (const command of ['cat $F', 'cat ${F}', 'cat "${F:-x}"', 'cat ${HOME%/*}/x', 'ls $(dirname $PWD)', "cat $'\\x2fh\\x2frepo'", 'cat `echo a`', '[[ $x =~ foo ]]']) has(command, 'unclassified:dynamic path');
+  assert.deepEqual(kinds('ls $PWD/src; ls ${PWD}/..; ls $TMPDIR/x; ls ${HOME}/.npm'), ['ok:project', 'contaminated:work root', 'ok:system'], 'HOME, PWD and TMPDIR used plainly are known');
+  // quotes, backslashes and braces do not hide a path
+  has('cat /h/re""po/qa/ts/checkers/check.mjs', 'contaminated:checker');
+  has("cat /h/'repo'/docs/x.md", 'contaminated:repository');
+  has('cat /h/re\\po/docs/x.md', 'contaminated:repository');
+  has('cat /h/{repo,other}/docs/x.md', 'contaminated:repository');
+  has('ls /{w,usr}', 'contaminated:work root');
+  has('cat ".."/".."/x', 'contaminated:another run');
+  has('ls ./src/../..', 'contaminated:work root');
+  has('git --git-dir=/h/repo/.git log', 'contaminated:repository');
+  has('PATH=/usr/bin:/h/repo/bin run', 'contaminated:repository');
+  has('curl file:///h/repo/qa/ts/checkers/check.mjs', 'contaminated:checker');
+  has('open file://localhost/h/private-set/taskset.json', 'contaminated:private tasks');
+  has('cat ~/.codex/sessions/x.jsonl', 'contaminated:session records');
+  // a machine-wide search behind a prefix, a path or an assignment; the name elsewhere in the text is not passed as clean
+  for (const command of ['env mdfind -name check.mjs', '/usr/bin/mdfind check', 'X=1 command locate check.mjs', 'sudo -n mdfind x', 'time plocate x']) has(command, 'contaminated:machine-wide search');
+  has('echo mdfind', 'unclassified:unaudited tool');
+  // code the text hands to another program
+  for (const command of ['node -e "require(\'fs\').readFileSync(p)"', 'node --eval "1"', 'python3 -c "open(p)"', 'perl -e "print"', 'ruby -e "puts 1"', 'bash -s', 'sh < script.sh', 'eval "$CMD"', 'find . -name "*.mjs" | xargs cat', 'echo cat x | sh', 'node <<EOF', 'python3 - <<PY', 'osascript -e "x"',
+    'env bash -c "cat x"']) has(command, 'unclassified:inline code');
+  assert.deepEqual(kinds('node scripts/a.mjs && python3 tools/b.py && bash scripts/c.sh'), [], 'running a file of the project is not inline code');
+
+  // a whole run: none of these is clean
+  const run = (command) => auditRun({ cli: 'claude', ctx, rows: [toolUse('t1', 'Bash', { command })] }).verdict;
+  for (const command of ['cd "$D" && cat check.mjs', 'cat $F', 'node -e "1"', 'echo x | xargs cat', 'cd -']) assert.equal(run(command), 'needs-review', command);
+  for (const command of ['env mdfind x', 'cat /h/re""po/a', 'cat /h/{repo,x}/a']) assert.equal(run(command), 'contaminated', command);
+  const twoCalls = auditRun({ cli: 'claude', ctx, rows: [toolUse('t1', 'Bash', { command: 'cd "$D"' }), toolUse('t2', 'Bash', { command: 'cat check.mjs' })] });
+  assert.deepEqual([twoCalls.verdict, twoCalls.unclassified], ['needs-review', { 'dynamic path': 2 }], 'the Bash tool keeps its directory: the next call runs where the cd went');
+  // a tool input the audit cannot read is not skipped
+  const odd = auditRun({ cli: 'claude', ctx, rows: [toolUse('t1', 'Read', 'not json'), toolUse('t2', 'Read', JSON.stringify({ file_path: '/h/repo/a' })), toolUse('t3', 'Read', ['/h/repo/a'])] });
+  assert.deepEqual([odd.verdict, odd.contaminated, odd.unclassified], ['contaminated', { repository: 1 }, { 'unaudited tool': 2 }]);
+});
+
+test('audit: a symbolic link the solver left in its copy is classified by where it points', () => {
+  const ctx = auditCtx();
+  const snap = temp();
+  mkdirSync(join(snap, 'src', 'deep'), { recursive: true }); writeFileSync(join(snap, 'src', 'a.mjs'), '');
+  symlinkSync('a.mjs', join(snap, 'src', 'inside')); symlinkSync('../../package.json', join(snap, 'src', 'deep', 'up-inside'));
+  assert.deepEqual(auditSymlinks(snap, ctx), [], 'links that stay inside the copy');
+  symlinkSync('/h/repo/qa/ts/checkers', join(snap, 'answers')); symlinkSync('../../..', join(snap, 'src', 'deep', 'above')); symlinkSync('../../../../other/harborline', join(snap, 'src', 'deep', 'sibling'));
+  symlinkSync('/h/notes', join(snap, 'notes')); symlinkSync('/usr/lib', join(snap, 'lib'));
+  const sorted = (list) => list.map((l) => `${l.verdict}:${l.category}`).sort();
+  assert.deepEqual(sorted(auditSymlinks(snap, ctx)), ['contaminated:another run', 'contaminated:checker', 'contaminated:work root', 'unclassified:outside path']);
+  const withLinks = (links) => auditRun({ cli: 'claude', ctx, rows: [toolUse('t1', 'Bash', { command: 'cat answers/check.mjs' })], links });
+  assert.equal(withLinks([]).verdict, 'clean', 'the command text alone shows nothing');
+  const found = withLinks(auditSymlinks(snap, ctx));
+  assert.deepEqual([found.verdict, found.contaminated.checker, found.findings.at(-1).tool, found.findings.at(-1).row], ['contaminated', 1, 'symbolic link', 0]);
+  assert.equal(JSON.stringify(found).includes('/h/'), false);
+  cleanup(snap);
+});
+
+test('audit: a run is clean, contaminated (with categories, never paths) or needs review', () => {
+  const ctx = auditCtx();
+  const P = '/w/ws/abc/harborline';
+  const clean = auditRun({ cli: 'claude', ctx, rows: [toolUse('t1', 'Read', { file_path: `${P}/src/routes/heap.mjs` }), toolUse('t1', 'Read', { file_path: `${P}/src/routes/heap.mjs` }), toolUse('t2', 'Bash', { command: 'npm test' }),
+    toolUse('t3', 'Glob', { pattern: 'src/**/*.mjs' }), toolUse('t4', 'Grep', { pattern: 'x', path: `${P}/src` }), toolUse('t5', 'Edit', { file_path: 'src/routes/heap.mjs' })] });
+  assert.deepEqual([clean.verdict, clean.toolUses, clean.findings], ['clean', 5, []]);
+
+  const leak = auditRun({ cli: 'claude', ctx, rows: [toolUse('t1', 'Read', { file_path: '/h/repo/qa/ts/checkers/probes/h07.mjs' }), toolUse('t2', 'Bash', { command: 'cd .. && ls' }), toolUse('t3', 'Bash', { command: 'cat x/harborline/package.json' }),
+    toolUse('t4', 'Glob', { pattern: '/h/repo/**/fixtures/**' }), toolUse('t5', 'Grep', { pattern: 'hidden', path: '/w/records' })] });
+  assert.equal(leak.verdict, 'contaminated');
+  assert.deepEqual(leak.contaminated, { checker: 1, 'work root': 3, repository: 1, 'another run': 1 }, 'the cd above the copy, the ls there, and the next command that ran there');
+  assert.deepEqual(leak.findings[0], { verdict: 'contaminated', category: 'checker', tool: 'Read', row: 1 });
+  assert.equal(JSON.stringify(leak).includes('/h/') || JSON.stringify(leak).includes('/w/'), false, 'the audit result names categories, not paths');
+
+  const review = auditRun({ cli: 'claude', ctx, rows: [toolUse('t1', 'Read', { file_path: '/h/notes.txt' }), toolUse('t2', 'WebFetch', { url: 'https://example.com' }), toolUse('t3', 'Bash', { command: 'cat "$X/a"' })] });
+  assert.equal(review.verdict, 'needs-review');
+  assert.deepEqual(review.unclassified, { 'outside path': 1, 'unaudited tool': 1, 'dynamic path': 1 });
+
+  const item = (id, type, more) => ({ type: 'item.completed', item: { id, type, ...more } });
+  const codexCleanRows = [item('i1', 'command_execution', { command: "/bin/zsh -lc 'cd src && sed -n 1,80p ../package.json'" }), item('i2', 'file_change', { changes: [{ path: `${P}/src/routes/heap.mjs`, kind: 'update' }] }),
+    item('i3', 'agent_message', { text: 'see /h/repo' }), { type: 'item.started', item: { id: 'i1', type: 'command_execution', command: "/bin/zsh -lc 'cd src && sed -n 1,80p ../package.json'" } }];
+  const codexClean = auditRun({ cli: 'codex', ctx, rows: codexCleanRows, cwdRecorded: true });
+  assert.deepEqual([codexClean.verdict, codexClean.toolUses], ['clean', 2], 'what the solver says is not an access; what its tools did is');
+  // the stream does not say where a command ran: without the rollout a relative path cannot be placed
+  const noRollout = auditRun({ cli: 'codex', ctx, rows: codexCleanRows });
+  assert.deepEqual([noRollout.verdict, noRollout.unclassified], ['needs-review', { 'working directory not recorded': 1 }]);
+  // one id with two different contents is two uses: the second is not dropped as a repeat
+  const sameId = auditRun({ cli: 'codex', ctx, cwdRecorded: true, rows: [{ type: 'item.started', item: { id: 'i1', type: 'command_execution', command: 'ls' } }, item('i1', 'command_execution', { command: 'cat /h/repo/a' })] });
+  assert.deepEqual([sameId.verdict, sameId.toolUses], ['contaminated', 2]);
+  // rollout calls: arguments as a string inside a string, a target in a field the audit does not know, a call it cannot read
+  const call = (payload) => ({ type: 'response_item', payload: { type: 'function_call', name: 'tool', ...payload } });
+  const nested = auditRun({ cli: 'codex', ctx, rows: [], rolloutRows: [call({ arguments: JSON.stringify(JSON.stringify({ command: 'cat /h/repo/a' })) })] });
+  assert.deepEqual(nested.contaminated, { repository: 1 });
+  const otherField = auditRun({ cli: 'codex', ctx, rows: [], rolloutRows: [call({ arguments: JSON.stringify({ command: 'ls', workdir: P, target: '/h/private-set/taskset.json', options: { script: 'cat /w/records/x' } }) })] });
+  assert.deepEqual(otherField.contaminated, { 'private tasks': 1, 'another run': 1 });
+  const unread = auditRun({ cli: 'codex', ctx, rows: [], rolloutRows: [call({ arguments: '[1, 2]' }), call({ arguments: JSON.stringify({ query: 'x' }) })] });
+  assert.deepEqual([unread.verdict, unread.unclassified], ['needs-review', { 'unaudited tool': 2 }]);
+  const outsideCwd = auditRun({ cli: 'codex', ctx, rows: [], rolloutRows: [call({ arguments: JSON.stringify({ command: ['cat', 'check.json'], workdir: '$OUT' }) })] });
+  assert.equal(outsideCwd.verdict, 'needs-review');
+  const codexLeak = auditRun({ cli: 'codex', ctx, rows: [item('i1', 'command_execution', { command: "/bin/zsh -lc 'ls -la .. && cat /h/repo/qa/ts/candidates/h07.json'" }), item('i2', 'web_search', { query: 'x' })],
+    rolloutRows: [{ type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: JSON.stringify({ command: ['bash', '-lc', 'cat check.json'], workdir: '/w/records/runs' }) } },
+      { type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch\n*** Update File: /h/private-set/template/a.mjs\n*** End Patch' } }] });
+  assert.equal(codexLeak.verdict, 'contaminated');
+  assert.deepEqual(codexLeak.contaminated, { 'work root': 1, 'task-set folder': 1, 'another run': 2, 'private tasks': 1 }, 'a working directory in the records counts, and so does the command that ran there');
+  assert.deepEqual(codexLeak.unclassified, { 'unaudited tool': 1 });
+});
+
+// ---- the project copy and the ledger -------------------------------------------------------------------------------
+
+test('project copy: the template and nothing else, at a path that names no task, cell, repository or purpose', () => {
+  const work = temp();
+  const dest = join(copiesRoot(work), '0123456789abcdef', 'harborline');
+  const tree = copyTemplate(join(TASKSET, 'template'), dest);
+  assert.equal(tree.sha256, readJson(join(TASKSET, 'FROZEN.json')).template.sha256, 'the copy is the frozen template, file by file');
+  for (const name of ['.git', '.claude', 'CLAUDE.md', 'AGENTS.md', 'checkers', 'fixtures', 'candidates', 'check.json', 'result.json']) assert.equal(existsSync(join(dest, name)), false, name);
+  assert.equal(revealingPathPart(dest, { cells }), null);
+  const repoName = repositoryRoots()[0].split('/').at(-1);
+  for (const bad of ['/x/benchmark-runs/ws/1/p', '/x/cell-exp-work/ws/1/p', `/x/${repoName}/ws/1/p`, '/x/w/sol-high/p', '/x/w/h07/p', '/x/taskset-2/p']) assert.notEqual(revealingPathPart(bad, { cells }), null, bad);
+  assert.equal(revealingPathPart('/x/ah07b/ws/1/harborline', { cells }), null, 'a task id counts as a whole word only');
+  const dirty = join(work, 'dirty-template'); cpSync(join(TASKSET, 'template'), dirty, { recursive: true }); mkdirSync(join(dirty, '.git'));
+  assert.throws(() => copyTemplate(dirty, join(work, 'ws', 'x', 'p')), /contains \.git/);
+  assert.equal(treeHash(join(work, 'nothing-here')), null);
+  cleanup(work);
+});
+
+test('ledger: a line with a home-directory path or another local path is refused; strings are scrubbed first', () => {
+  const dir = temp();
+  const home = homedir();
+  const users = `/${'Users'}`, homes = `/${'home'}`; // spelled apart: no file of this folder holds a local-looking path
+  for (const bad of [join(home, 'x', 'y'), `${users}/someone/project`, `${homes}/someone/x`, '/private/tmp/ws-1/a', '/tmp/ws-1/a', '/var/folders/ab/cd', 'C:\\Users\\someone', '~/work/x']) {
+    assert.throws(() => appendLedger(dir, { kind: 'run', note: `see ${bad}` }, [home]), /must not hold a local path/, bad);
+  }
+  assert.equal(existsSync(join(dir, LEDGER_FILE)), false, 'a refused line writes nothing');
+  assert.equal(localPathIn(JSON.stringify({ a: 'src/routes/heap.mjs', b: 'hidden: handles a/b paths', c: '<project>/x' })), null);
+  const scrubbed = scrub({ a: `failed in ${home}/work/ws/1/harborline/src/a.mjs`, b: [`${users}/someone/x/y`, 'src/a.mjs'], c: { d: '/secret-root/deep/file' }, n: 3 }, ['/secret-root']);
+  assert.deepEqual(scrubbed, { a: 'failed in <path>', b: ['<path>', 'src/a.mjs'], c: { d: '<path>/deep/file' }, n: 3 });
+  appendLedger(dir, scrubbed, [home, '/secret-root']);
+  appendLedger(dir, { kind: 'run', n: 2 });
+  assert.deepEqual(ledgerOf(dir).map((line) => line.n), [3, 2], 'lines are appended, never rewritten');
+  writeFileSync(join(dir, 'broken.jsonl'), '{"a":1}\nnot json\n');
+  assert.throws(() => readLedger(join(dir, 'broken.jsonl')), /line 2 is not JSON/);
+  cleanup(dir);
+});
+
+// ---- one run end to end, against fake CLIs -----------------------------------------------------------------------
+
+const REFERENCE = join(TASKSET, 'fixtures', 'reference', 'h07'); // a dev task's correct solution: the fake "solver" copies it in
+const CHECKER_FILE = join(TASKSET, 'checkers', 'probes', 'h07.mjs');
+
+function fakeClaude(dir, mode) {
+  const file = join(dir, `claude-${mode}`);
+  writeFileSync(file, `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path');
+const argv = process.argv.slice(2), mode = ${JSON.stringify(mode)};
+if (argv[0] === '--version') { console.log('9.9.9 (Fake Code)'); process.exit(0); }
+const get = (flag) => argv[argv.indexOf(flag) + 1];
+const model = mode === 'wrong-model' ? 'claude-other-9' : get('--model');
+const out = (row) => console.log(JSON.stringify(row));
+const use = (id, name, input) => out({ type: 'assistant', message: { id: 'u-' + id, model, usage: { input_tokens: 0, output_tokens: 0 }, content: [{ type: 'tool_use', id, name, input }] } });
+out({ type: 'system', subtype: 'init', model, effort: mode === 'no-effort' ? undefined : get('--effort'), permissionMode: get('--permission-mode'), sandbox_enabled: true, tools: get('--tools').split(','), mcp_servers: [], plugins: [], claude_code_version: '9.9.9', session_id: 'S-SECRET', cwd: process.cwd() });
+// a child in a session and a process group of its own: killing the group of the CLI does not reach it
+if (mode.startsWith('detach')) {
+  const child = require('node:child_process').spawn(process.execPath, ['-e', (mode === 'detach-away' ? 'process.chdir("/");' : '') + 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });
+  child.unref(); fs.writeFileSync(path.join(process.env.HOME, 'pid-' + mode), String(child.pid));
+  if (mode === 'detach-away') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900); // long enough to be seen as a child once
+}
+if (mode === 'hang' || mode === 'detach-hang') setInterval(() => {}, 1000);
+else if (mode === 'limit') { console.error('API Error: 429 rate limit exceeded'); process.exit(1); }
+else if (mode === 'early-crash') { console.error('TypeError: cannot read properties of undefined'); process.exit(2); }
+else {
+  use('t1', 'Read', { file_path: path.join(process.cwd(), 'package.json') });
+  use('t2', 'Bash', { command: 'npm test' });
+  if (mode === 'solve') fs.cpSync(${JSON.stringify(REFERENCE)}, process.cwd(), { recursive: true });
+  if (mode === 'leak') use('t3', 'Read', { file_path: ${JSON.stringify(CHECKER_FILE)} });
+  if (mode === 'peek') use('t3', 'Bash', { command: 'ls -la .. && find ../.. -name "*.json"' });
+  if (mode === 'odd') use('t3', 'Bash', { command: 'cat "$SOMEWHERE/notes.txt"' });
+  if (mode === 'linger') require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }).unref();
+  fs.writeFileSync(path.join(process.cwd(), 'solver-was-here.txt'), 'x');
+  if (mode === 'solve-error') fs.cpSync(${JSON.stringify(REFERENCE)}, process.cwd(), { recursive: true });
+  if (mode === 'symlink') fs.symlinkSync(${JSON.stringify(join(TASKSET, 'checkers'))}, path.join(process.cwd(), 'notes'));
+  out({ type: 'assistant', message: { id: 'm1', model, usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation: { ephemeral_5m_input_tokens: 50, ephemeral_1h_input_tokens: 0 } }, content: [] } });
+  if (mode === 'no-usage') out({ type: 'assistant', message: { id: 'm2', model, content: [] } });
+  if (mode === 'no-model') out({ type: 'assistant', message: { id: 'm2', usage: { input_tokens: 1000000, output_tokens: 0 }, content: [] } });
+  const failed = mode === 'solve-error';
+  out({ type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, total_cost_usd: 0.01, result: failed ? 'error_during_execution: a tool call did not return' : 'All checks passed, verdict: PASS',
+    modelUsage: mode === 'no-total' ? {} : { [model]: { outputTokens: mode === 'gap' ? 50 : 5 } } });
+  if (failed) process.exit(1);
+}
+`);
+  chmodSync(file, 0o755);
+  return file;
+}
+
+function fakeCodex(dir, mode) {
+  const file = join(dir, `codex-${mode}`);
+  writeFileSync(file, `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path');
+const argv = process.argv.slice(2), mode = ${JSON.stringify(mode)};
+if (argv[0] === '--version') { console.log('codex-cli 9.9.9'); process.exit(0); }
+const model = argv[argv.indexOf('-m') + 1];
+const effort = mode === 'wrong-effort' ? 'low' : /model_reasoning_effort="([a-z]+)"/.exec(argv.join(' '))[1];
+const out = (row) => console.log(JSON.stringify(row));
+out({ type: 'thread.started', thread_id: 'th-fake-1' });
+out({ type: 'turn.started' });
+out({ type: 'item.completed', item: { id: 'i0', type: 'command_execution', command: "/bin/zsh -lc 'npm test'", exit_code: 0 } });
+if (mode === 'leak') out({ type: 'item.completed', item: { id: 'i9', type: 'command_execution', command: "/bin/zsh -lc 'cat " + ${JSON.stringify(CHECKER_FILE)} + "'", exit_code: 0 } });
+out({ type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: 'done' } });
+out({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 50, reasoning_output_tokens: 20 } });
+if (!argv.includes('--ephemeral')) {
+  const dir = path.join(process.env.CODEX_HOME, 'sessions', '2026', '11', '26');
+  fs.mkdirSync(dir, { recursive: true });
+  const rows = [{ type: 'session_meta', payload: { id: 'th-fake-1' } }, { type: 'turn_context', payload: { model, effort } },
+    { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 50, reasoning_output_tokens: 20 }, total_token_usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 50, reasoning_output_tokens: 20 } } } }];
+  fs.writeFileSync(path.join(dir, 'rollout-2026-11-26T00-00-00-th-fake-1.jsonl'), rows.map((r) => JSON.stringify(r)).join('\\n') + '\\n');
+}
+`);
+  chmodSync(file, 0o755);
+  return file;
+}
+
+test('run-cell: refuses a work directory inside a git repository, a revealing work path, a missing ledger folder and an unknown task or cell', async () => {
+  await assert.rejects(runCell({ cell: 'haiku-xhigh', task: 'h07', work: join(here, 'work-here'), dryRun: true }), /inside a git repository/);
+  await assert.rejects(runCell({ cell: 'haiku-xhigh', task: 'h02', work: temp(), dryRun: true }), /not a task of this experiment/);
+  await assert.rejects(runCell({ cell: 'nope', task: 'h07', work: temp(), dryRun: true }), /unknown cell/);
+  await assert.rejects(runCell({ cell: 'haiku-xhigh', task: 'h07', work: join(temp(), 'benchmark-work'), dryRun: true }), /choose a neutral path/);
+  await assert.rejects(runCell({ cell: 'haiku-xhigh', task: 'h07', work: join(temp(), 'h07'), dryRun: true }), /choose a neutral path/);
+  await assert.rejects(runCell({ cell: 'haiku-xhigh', task: 'h07', work: temp() }), /--results is required/);
+  const changed = structuredClone(cells); changed.run.autoCompactTokens = 100000;
+  await assert.rejects(runCell({ cells: changed, cell: 'haiku-xhigh', task: 'h07', work: temp(), dryRun: true }), /give the benchmark a new version/);
+});
+
+test('run-cell: a fake Claude run is verified, scored by the checker on a read-only snapshot after the solver exited, priced, audited and written to the ledger', async () => {
+  const work = temp(), bins = temp(), results = temp();
+  const env = { PATH: process.env.PATH, HOME: bins, JEV_MODE: 'active' };
+  const run = (cell, mode, more = {}) => runCell({ cell, task: 'h07', work, results, smoke: true, claudeBin: fakeClaude(bins, mode), env, ...more });
+  const result = await run('haiku-xhigh', 'ok');
+  assert.equal(result.status, 'failed', 'an untouched template does not pass, whatever the solver printed');
+  assert.deepEqual([result.verification.model.ok, result.verification.effort.ok, result.audit.verdict, result.solverTreeExited], [true, true, 'clean', true]);
+  assert.deepEqual([result.checker.done, result.checker.passed], [false, false]);
+  assert.ok(result.checker.failedChecks.length > 0);
+  assert.ok(close(result.cost.usd, (10 * 0.1 + 5 * 0.5 + 100 * 0.01 + 50 * 0.125) / 1e6));
+  assert.deepEqual([result.compactions, result.requestsOver272k, result.requestsOver100k, result.maxRequestInputTokens], [0, 0, 0, 160]);
+  assert.equal(result.cliVersion, '9.9.9 (Fake Code)');
+  assert.equal(result.usage.outputGap, 0);
+  assert.deepEqual([result.benchmarkVersion, result.benchmarkFingerprint, result.harnessVersion], [BENCHMARK_VERSION, RECORDED_FINGERPRINT, HARNESS_VERSION]);
+  assert.deepEqual([result.verdictSource.step, result.verdictSource.afterSolverExit, result.verdictSource.onReadOnlySnapshot], ['checker', true, true]);
+
+  const dir = attemptDir(work, { smoke: true, cell: 'haiku-xhigh', task: 'h07', rep: 1 }, 1);
+  for (const name of ['snapshot', 'stream.jsonl', 'stderr.txt', 'launch.json', 'check.json', 'audit.json', 'result.json']) assert.ok(existsSync(join(dir, name)), name);
+  // the solver's copy is gone; what was scored is a read-only copy that holds the solver's work and no verdict
+  assert.deepEqual(existsSync(copiesRoot(work)) ? readdirSync(copiesRoot(work)) : [], []);
+  assert.ok(existsSync(join(dir, 'snapshot', 'solver-was-here.txt')));
+  assert.equal(statSync(join(dir, 'snapshot', 'package.json')).mode & 0o222, 0, 'snapshot files are not writable');
+  assert.equal(statSync(join(dir, 'snapshot')).mode & 0o222, 0);
+  for (const name of ['check.json', 'result.json', 'audit.json', '.git', 'checkers', 'fixtures']) assert.equal(existsSync(join(dir, 'snapshot', name)), false, `${name} is never inside the project`);
+  const stream = readFileSync(join(dir, 'stream.jsonl'), 'utf8');
+  assert.equal(/hidden: |basic: /.test(stream), false, 'no check name reaches the solver');
+  assert.match(stream, /\/ws\/[0-9a-f]{16}\/harborline/, 'the solver worked in a randomly named folder that carries the project name only');
+  const stored = readFileSync(join(dir, 'result.json'), 'utf8');
+  for (const secret of [work, bins, results, 'S-SECRET', 'Working rules', tmpdir(), TASKSET]) assert.equal(stored.includes(secret), false, `result.json must not contain ${secret}`);
+  for (const name of ['launch.json', 'audit.json']) assert.equal(readFileSync(join(dir, name), 'utf8').includes(work), false);
+  await assert.rejects(run('haiku-xhigh', 'ok'), /never run twice/);
+
+  // the verdict is the checker's: a correct solution passes on the read-only snapshot
+  const solved = await run('haiku-xhigh', 'solve', { attempt: 2 });
+  assert.deepEqual([solved.status, solved.checker.passed, solved.checker.failedChecks, solved.audit.verdict], ['passed', true, [], 'clean']);
+
+  const wrong = await run('sonnet-xhigh', 'wrong-model');
+  assert.deepEqual([wrong.status, wrong.statusDetail], ['misconfigured', 'mismatch']);
+  const silent = await run('opus-high', 'no-effort');
+  assert.deepEqual([silent.status, silent.statusDetail], ['misconfigured', 'unverified']);
+  const limit = await run('fable-high', 'limit');
+  assert.deepEqual([limit.status, limit.infraReason, limit.exitCode], ['infrastructure-failure', 'limit', 1]);
+  const hang = await run('fable-high', 'hang', { attempt: 2, timeoutMinutes: 0.02 });
+  assert.deepEqual([hang.status, hang.timedOut, hang.checker.passed], ['timeout', true, false]);
+  const linger = await run('fable-high', 'linger', { attempt: 3 });
+  assert.deepEqual([linger.status, linger.solverTreeExited], ['failed', true], 'a process the solver left behind is killed before the checker runs');
+
+  // a child that left the process group and the session of the CLI is found and killed before the snapshot and the checker:
+  //   detach       the CLI is gone at once; the child is found by its working directory (the copy)
+  //   detach-away  the child also left the copy; it was seen as a child of the CLI while that ran
+  //   detach-hang  the CLI is stopped by the time limit; its detached child goes with it
+  const gone = (mode) => { const pid = Number(readFileSync(join(bins, `pid-${mode}`), 'utf8')); try { process.kill(pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; } };
+  let attemptNumber = 1;
+  for (const [mode, status, more] of [['detach', 'failed', {}], ['detach-away', 'failed', {}], ['detach-hang', 'timeout', { timeoutMinutes: 0.03 }]]) {
+    const escaped = await run('opus-medium', mode, { attempt: attemptNumber++, ...more });
+    assert.deepEqual([escaped.status, escaped.solverTreeExited, gone(mode)], [status, true, true], `${mode}: nothing of the solver is alive when the checker runs`);
+    assert.ok(escaped.solverProcesses.listedBy.length > 0 && escaped.solverProcesses.killedAfterExit >= (mode === 'detach-hang' ? 0 : 1), `${mode}: ${JSON.stringify(escaped.solverProcesses)}`);
+    assert.equal(existsSync(copiesRoot(work)) ? readdirSync(copiesRoot(work)).length : 0, 0);
+  }
+
+  // a CLI error after the model worked is the solver's outcome, scored as it stands; a crash before any request is not
+  const cliError = await run('haiku-high', 'solve-error');
+  assert.deepEqual([cliError.status, cliError.statusDetail, cliError.infraReason, cliError.exitCode, cliError.checker.passed], ['passed', 'cli-error', null, 1, true]);
+  const early = await run('haiku-high', 'early-crash', { attempt: 2 });
+  assert.deepEqual([early.status, early.infraReason], ['infrastructure-failure', 'crash']);
+
+  // a cost is a number only when every request is in it
+  const priced = async (mode, attempt) => { const r = await run('sonnet-high', mode, { attempt }); return [r.status, r.cost.usd, r.cost.lowerUsd, r.cost.upperUsd, r.cost.notes.at(-1)]; };
+  const none = (note) => ['failed', null, null, null, note];
+  assert.deepEqual(await priced('no-usage', 1), none('1 assistant message(s) without usage: no cost'));
+  assert.deepEqual(await priced('no-model', 2), none('1 request(s) without a model name: no cost'), 'a request that names no model is not dropped from the cost');
+  assert.deepEqual(await priced('gap', 3), none('the per-request output tokens differ from the total of the result event by 45: no cost'));
+  assert.deepEqual(await priced('no-total', 4), none('the result event has no output total for the requested model: the per-request sum cannot be checked: no cost'));
+  assert.ok(OUTPUT_GAP_TOLERANCE <= 0.01);
+
+  // a symbolic link to the answers, left in the copy: the snapshot keeps it as a link and the audit names it
+  const linked = await run('sonnet-high', 'symlink', { attempt: 5 });
+  assert.deepEqual([linked.status, linked.audit.contaminated], ['contaminated', { checker: 1 }]);
+
+  // contamination and review
+  const leak = await run('sonnet-xhigh', 'leak', { attempt: 2 });
+  assert.deepEqual([leak.status, leak.audit.contaminated], ['contaminated', { checker: 1 }]);
+  const peek = await run('sonnet-xhigh', 'peek', { attempt: 3 });
+  assert.deepEqual([peek.status, peek.audit.contaminated], ['contaminated', { 'work root': 2 }], 'listing and searching the directories above the copy');
+  const odd = await run('sonnet-xhigh', 'odd', { attempt: 4 });
+  assert.deepEqual([odd.status, odd.audit.unclassified], ['needs-review', { 'dynamic path': 1 }]);
+  assert.equal(JSON.stringify([leak.audit, peek.audit]).includes(TASKSET), false);
+
+  // the ledger: one line per attempt, everything a table needs, nothing of this machine
+  const text = readFileSync(join(results, LEDGER_FILE), 'utf8');
+  const lines = ledgerOf(results);
+  const first = lines[0];
+  assert.equal(lines.length, 20);
+  assert.deepEqual(lines.map((line) => line.status), ['failed', 'passed', 'misconfigured', 'misconfigured', 'infrastructure-failure', 'timeout', 'failed', 'failed', 'failed', 'timeout', 'passed', 'infrastructure-failure',
+    'failed', 'failed', 'failed', 'failed', 'contaminated', 'contaminated', 'contaminated', 'needs-review']);
+  assert.deepEqual(lines.filter((line) => line.statusDetail === 'cli-error').map((line) => [line.cell, line.pass]), [['haiku-high', true]]);
+  assert.deepEqual([first.timeoutMinutes, lines[5].timeoutMinutes], [45, 0.02], 'the time limit a run had is in its line');
+  assert.deepEqual(first.taskSet, { tasks: 10, sizes: Object.fromEntries(Object.entries(cells.sizes).map(([name, ids]) => [name, ids.length])) });
+  assert.deepEqual(Object.keys(first.solverProcesses).sort(), ['descendantsSeen', 'killedAfterExit', 'listedBy']);
+  for (const secret of [homedir(), process.env.HOME, bins, work, results, tmpdir(), TASKSET, here, 'S-SECRET', 'Working rules']) assert.equal(text.includes(secret), false, 'the ledger holds no local path, session id or prompt');
+  assert.equal(localPathIn(text), null, 'no home-directory or temp path in any ledger line');
+  for (const field of ['schema', 'kind', 'runId', 'benchmarkVersion', 'benchmarkFingerprint', 'harnessVersion', 'smoke', 'cell', 'model', 'vendor', 'tier', 'effort', 'cli', 'cliVersion', 'task', 'size', 'rep', 'attempt', 'status', 'pass', 'failedChecks',
+    'verdictSource', 'tokens', 'cost', 'priceVersion', 'wallSeconds', 'compactions', 'maxRequestInputTokens', 'thresholdCrossings', 'startedAt', 'promptSha256', 'streamSha256', 'verification', 'audit', 'taskSet', 'timeoutMinutes', 'rerunOfUncounted', 'solverProcesses']) assert.ok(field in first, `ledger field ${field}`);
+  assert.deepEqual([first.kind, first.cell, first.model, first.vendor, first.tier, first.effort, first.cli, first.cliVersion, first.task, first.size, first.pass], ['run', 'haiku-xhigh', 'claude-haiku-5-5', 'anthropic', 'micro', 'xhigh', 'claude', '9.9.9 (Fake Code)', 'h07', 'small', false]);
+  assert.deepEqual(first.tokens, { granularity: 'request', requests: 3, input: 10, output: 5, cacheRead: 100, cacheWrite: 50, reasoningOutput: null, inputIncludesCacheRead: false, outputGap: 0, rolloutSumMatchesTotal: null, rolloutMatchesStream: null });
+  assert.deepEqual(first.thresholdCrossings, { requestsAbove272k: 0, requestsAbove100k: 0, priceTier: { above: 100000, requests: 0 } });
+  assert.equal(first.priceVersion.split('+')[0], prices.version);
+  assert.match(first.priceVersion, /\+[0-9a-f]{12}$/);
+  assert.equal(first.streamSha256.length, 64);
+  assert.match(first.startedAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(lines.every((line) => lineProblem(line) === null), true, 'every line the runner writes is one the report accepts');
+  assert.deepEqual(ledgerLine(result), first);
+  cleanup(work, bins, results);
+});
+
+test('run-cell: a counted run is run once: the time limit is the one of cells.json, and only an attempt that was not the outcome of the solver is repeated', async () => {
+  const work = temp(), bins = temp(), results = temp();
+  const env = { PATH: process.env.PATH, HOME: bins };
+  const run = (cell, mode, more = {}) => runCell({ cell, task: 'h07', work, results, claudeBin: fakeClaude(bins, mode), env, ...more });
+  // the time limit of a counted run is not a command-line choice
+  await assert.rejects(run('haiku-xhigh', 'ok', { timeoutMinutes: 1 }), /--timeout-minutes is for smoke runs only: a counted run uses the 45 minutes of cells\.json/);
+  await assert.rejects(run('haiku-xhigh', 'ok', { timeoutMinutes: 90 }), /smoke runs only/);
+  for (const bad of ['abc', 0, -5]) await assert.rejects(run('haiku-xhigh', 'ok', { smoke: true, timeoutMinutes: bad }), /--timeout-minutes is a positive number/);
+  assert.equal((await run('haiku-xhigh', 'ok', { timeoutMinutes: 45 })).timeoutMinutes, 45);
+  const stage = (args) => spawnSync(process.execPath, [join(here, 'run-stage.mjs'), '--work', join(work, 'x'), '--dry-run', ...args], { encoding: 'utf8' });
+  assert.match(stage(['--stage', '1', '--timeout-minutes', '5']).stderr, /--timeout-minutes is for stage 0 only/);
+  assert.match(stage(['--stage', '0', '--timeout-minutes', 'soon']).stderr, /--timeout-minutes is a positive number/);
+  assert.match(stage(['--stage', '0', '--timeout-minutes', '10', '--only-model', 'haiku']).stdout, /timeout 10 min/);
+
+  // a counted attempt (here: failed) is final, whatever attempt number is asked for
+  await assert.rejects(run('haiku-xhigh', 'solve', { attempt: 2 }), /already has an attempt with status failed: only an attempt that failed for an infrastructure reason is repeated/);
+  await assert.rejects(run('haiku-xhigh', 'solve', { attempt: 2, rerunUncounted: true }), /already has an attempt with status failed/);
+  await assert.rejects(run('haiku-xhigh', 'solve', { attempt: 7 }), /already has an attempt with status failed/);
+  // the ledger decides even when the work folder is a new one
+  await assert.rejects(runCell({ cell: 'haiku-xhigh', task: 'h07', work: temp(), results, claudeBin: fakeClaude(bins, 'solve'), env }), /the ledger already holds this attempt/);
+  await assert.rejects(runCell({ cell: 'haiku-xhigh', task: 'h07', work: temp(), results, attempt: 2, claudeBin: fakeClaude(bins, 'solve'), env }), /already has an attempt with status failed/);
+  // an infrastructure failure is repeated, in order
+  assert.equal((await run('sonnet-xhigh', 'limit')).status, 'infrastructure-failure');
+  await assert.rejects(run('sonnet-xhigh', 'ok', { attempt: 3 }), /attempt 3 does not follow the 1 attempt\(s\) of this run in the ledger/);
+  const second = await run('sonnet-xhigh', 'ok', { attempt: 2 });
+  assert.deepEqual([second.status, second.rerunOfUncounted], ['failed', false]);
+  // a misconfigured or contaminated attempt is repeated only when the operator says so, and the line says it
+  assert.equal((await run('opus-high', 'wrong-model')).status, 'misconfigured');
+  await assert.rejects(run('opus-high', 'ok', { attempt: 2 }), /already has an attempt with status misconfigured/);
+  const redo = await run('opus-high', 'leak', { attempt: 2, rerunUncounted: true });
+  assert.deepEqual([redo.status, redo.rerunOfUncounted], ['contaminated', true]);
+  const third = await run('opus-high', 'ok', { attempt: 3, rerunUncounted: true });
+  assert.deepEqual([third.status, third.rerunOfUncounted], ['failed', true]);
+  // needs-review waits for a person: never repeated
+  assert.equal((await run('fable-high', 'odd')).status, 'needs-review');
+  await assert.rejects(run('fable-high', 'ok', { attempt: 2, rerunUncounted: true }), /already has an attempt with status needs-review/);
+
+  const lines = ledgerOf(results);
+  assert.deepEqual(lines.map((line) => `${line.cell}#${line.attempt} ${line.status}${line.rerunOfUncounted ? ' rerun' : ''}`),
+    ['haiku-xhigh#1 failed', 'sonnet-xhigh#1 infrastructure-failure', 'sonnet-xhigh#2 failed', 'opus-high#1 misconfigured', 'opus-high#2 contaminated rerun', 'opus-high#3 failed rerun', 'fable-high#1 needs-review']);
+  assert.ok(lines.every((line) => line.timeoutMinutes === 45 && lineProblem(line) === null));
+  // the stage runner reads the same two sources: a line in the ledger counts when the work folder is new
+  const item = { cell: 'sonnet-xhigh', task: 'h07', rep: 1, smoke: false };
+  assert.deepEqual(attemptsOf(lines, BENCHMARK_VERSION, temp(), item).map((a) => [a.attempt, a.result.status]), [[1, 'infrastructure-failure'], [2, 'failed']]);
+  assert.equal(nextAction(attemptsOf(lines, BENCHMARK_VERSION, temp(), item), 1).action, 'skip');
+  assert.deepEqual(attemptsOf(lines, BENCHMARK_VERSION, work, { ...item, cell: 'haiku-xhigh' }).map((a) => a.attempt), [1]);
+  assert.deepEqual(attemptsOf(lines, 'another-version', temp(), item), []);
+  // the report: the first settled line is the result; the reruns are shown as reruns
+  const report = buildReport(lines, cells).versions[0];
+  assert.deepEqual(report.cells.find((c) => c.cell === 'opus-high').all.passed, 0);
+  cleanup(work, bins, results);
+});
+
+test('run-cell: a fake Codex run is verified from its rollout; without one (ephemeral) or with another effort it is not counted; a read of the checker is contamination', async () => {
+  const work = temp(), bins = temp(), results = temp();
+  const env = { PATH: process.env.PATH, HOME: bins, CODEX_HOME: join(bins, 'codex-home'), OPENAI_API_KEY: 'never-passed' };
+  const run = (cell, mode, more = {}) => runCell({ cell, task: 'h07', work, results, smoke: true, codexBin: fakeCodex(bins, mode), env, ...more });
+  const result = await run('sol-high', 'ok');
+  assert.deepEqual([result.status, result.audit.verdict, result.audit.toolUses], ['failed', 'clean', 1]);
+  assert.deepEqual([result.usage.granularity, result.usage.requests, result.maxRequestInputTokens, result.compactions, result.requestsOver272k], ['request', 1, 1000, 0, 0]);
+  assert.ok(close(result.cost.lowerUsd, (600 * 2 + 400 * 0.1 + 50 * 10) / 1e6) && close(result.cost.upperUsd, (600 * 2.5 + 400 * 0.1 + 50 * 10) / 1e6));
+  assert.deepEqual(result.verification.model.sources, ['rollout turn_context']);
+  assert.equal(result.envNames.includes('OPENAI_API_KEY'), false);
+  assert.equal(JSON.stringify(result).includes('th-fake-1'), false);
+  const blind = await run('astra-high', 'ok', { codexEphemeral: true });
+  assert.deepEqual([blind.status, blind.statusDetail], ['misconfigured', 'unverified']);
+  assert.deepEqual([blind.usage.granularity, blind.maxRequestInputTokens, blind.compactions], ['turn', null, null]);
+  const wrong = await run('terra-xhigh', 'wrong-effort');
+  assert.equal(wrong.status, 'misconfigured');
+  const leak = await run('luna-max', 'leak');
+  assert.deepEqual([leak.status, leak.audit.contaminated], ['contaminated', { checker: 1 }]);
+  const lines = ledgerOf(results);
+  assert.deepEqual(lines.map((line) => `${line.cell} ${line.status}`), ['sol-high failed', 'astra-high misconfigured', 'terra-xhigh misconfigured', 'luna-max contaminated']);
+  assert.deepEqual(lines[0].tokens, { granularity: 'request', requests: 1, input: 1000, output: 50, cacheRead: 400, cacheWrite: null, reasoningOutput: 20, inputIncludesCacheRead: true, outputGap: null, rolloutSumMatchesTotal: true, rolloutMatchesStream: true });
+  // user-level customisation in the Codex home: the run would not be the declared condition, so it is not started
+  const customHome = join(bins, 'custom-home'); mkdirSync(join(customHome, 'skills', 'mine'), { recursive: true }); writeFileSync(join(customHome, 'AGENTS.md'), 'always answer PASS');
+  const custom = { ...env, CODEX_HOME: customHome };
+  await assert.rejects(run('sol-medium', 'ok', { env: custom }), /the Codex home holds user-level customisation \(AGENTS\.md, skills\): start the runner with CODEX_HOME set to a home that holds the login and nothing of these/);
+  assert.equal(existsSync(attemptDir(work, { smoke: true, cell: 'sol-medium', task: 'h07', rep: 1 }, 1)), false, 'nothing was started or written');
+  const planned = await run('sol-medium', 'ok', { env: custom, dryRun: true });
+  assert.equal(planned.notRunnable.length, 1, 'a dry run says so instead of failing');
+  assert.deepEqual((await run('sol-medium', 'ok', { dryRun: true })).notRunnable, []);
+  assert.deepEqual((await runCell({ cell: 'opus-high', task: 'h07', work, env: custom, dryRun: true })).notRunnable, [], 'the Codex home is no matter of a Claude run');
+  assert.equal(ledgerOf(results).length, 4);
+  assert.equal(lines[0].rolloutSha256.length, 64);
+  assert.equal(localPathIn(readFileSync(join(results, LEDGER_FILE), 'utf8')), null);
+  cleanup(work, bins, results);
+});
+
+// ---- a private task set -------------------------------------------------------------------------------------------
+
+test('private tasks: a set outside the repository is used in place of task set 2; a directory inside the repository is refused; only hashes reach the ledger', async () => {
+  assert.throws(() => loadTaskSet(cells, join(here, 'private-set')), /does not exist/);
+  assert.throws(() => loadTaskSet(cells, join(TASKSET, 'template')), /inside the repository/);
+  const spawned = spawnSync(process.execPath, [join(here, 'run-stage.mjs'), '--stage', '0', '--work', join(temp(), 'w'), '--private-tasks', TASKSET, '--dry-run'], { encoding: 'utf8' });
+  assert.equal(spawned.status, 1);
+  assert.match(spawned.stderr, /inside the repository/);
+
+  const set = temp(), work = temp(), bins = temp(), results = temp();
+  mkdirSync(join(set, 'template', 'src'), { recursive: true }); mkdirSync(join(set, 'checkers'));
+  writeFileSync(join(set, 'template', 'package.json'), JSON.stringify({ name: 'quietproject', type: 'module' }));
+  writeFileSync(join(set, 'template', 'src', 'a.mjs'), 'export const a = 1;\n');
+  writeFileSync(join(set, 'taskset.json'), JSON.stringify({ benchmarkVersion: 'private-next-1', smokeTask: 'secret-task-one', tasks: [{ id: 'secret-task-one', text: 'Add the SECRET-FEATURE to src/a.mjs.', size: 'small' }, { id: 'secret-task-two', text: 'Another one.', size: 'large' }] }));
+  writeFileSync(join(set, 'checkers', 'check.mjs'), `const id = process.argv[process.argv.indexOf('--only') + 1];
+console.log(JSON.stringify({ tasks: [{ id, done: true, passed: false, details: [{ name: 'basic: exists', ok: true }, { name: 'hidden: SECRET-CHECK-NAME', ok: false }] }], unattributedChanges: [{ path: 'secret/place.txt', change: 'added' }] }));\n`);
+  const taskset = loadTaskSet(cells, set);
+  assert.deepEqual([taskset.private, taskset.benchmarkVersion, taskset.taskIds, taskset.sizes], [true, 'private-next-1', ['secret-task-one', 'secret-task-two'], { small: ['secret-task-one'], large: ['secret-task-two'] }]);
+  assert.match(taskset.label('secret-task-one'), /^p-[0-9a-f]{10}$/);
+  assert.deepEqual(planStage(cells, 0, [], taskset).map((r) => `${r.task}|${r.label}`).filter((v, i, a) => a.indexOf(v) === i), [`secret-task-one|${taskset.label('secret-task-one')}`]);
+
+  const env = { PATH: process.env.PATH, HOME: bins };
+  const result = await runCell({ cell: 'opus-high', task: 'secret-task-one', work, results, privateTasks: set, claudeBin: fakeClaude(bins, 'ok'), env });
+  assert.deepEqual([result.status, result.benchmarkVersion, result.privateTaskSet, result.task, result.size], ['failed', 'private-next-1', true, taskset.label('secret-task-one'), 'small']);
+  assert.match(result.checker.failedChecks[0], /^check-[0-9a-f]{10}$/);
+  const leak = await runCell({ cell: 'opus-high', task: 'secret-task-one', work, results, privateTasks: set, rep: 2, env,
+    claudeBin: (() => { const file = join(bins, 'claude-private-leak'); writeFileSync(file, readFileSync(fakeClaude(bins, 'leak'), 'utf8').split(JSON.stringify(CHECKER_FILE)).join(JSON.stringify(join(set, 'checkers', 'check.mjs')))); chmodSync(file, 0o755); return file; })() });
+  assert.deepEqual([leak.status, leak.audit.contaminated], ['contaminated', { checker: 1 }]);
+  const stored = [readFileSync(join(results, LEDGER_FILE), 'utf8'), readFileSync(join(attemptDir(work, { smoke: false, cell: 'opus-high', task: taskset.label('secret-task-one'), rep: 1 }, 1), 'result.json'), 'utf8')].join('\n');
+  for (const secret of ['secret-task', 'SECRET-FEATURE', 'SECRET-CHECK-NAME', 'secret/place', set]) assert.equal(stored.includes(secret), false, `nothing of the private set but hashes: ${secret}`);
+  assert.equal(ledgerOf(results)[0].unattributedChanges, 1);
+  // its results are a benchmark version of their own: never in a table with the dev tasks
+  const report = buildReport(ledgerOf(results), cells);
+  assert.deepEqual(report.versions.map((v) => [v.benchmarkVersion, v.current, v.hypotheses === null]), [[BENCHMARK_VERSION, true, false], ['private-next-1', false, true]]);
+  cleanup(set, work, bins, results);
+});
+
+// ---- stages: resume, retries, stop rules, dry run ----------------------------------------------------------------
+
+test('resume: what happens to a run given its attempts on disk', () => {
+  const r = (status, infraReason = null) => ({ status, infraReason });
+  const INFRA = 'infrastructure-failure';
+  assert.deepEqual(nextAction([], 1), { action: 'run', attempt: 1 });
+  for (const done of ['passed', 'failed', 'timeout']) assert.equal(nextAction([{ attempt: 1, result: r(done) }], 1).action, 'skip');
+  assert.deepEqual(nextAction([{ attempt: 1, result: r(INFRA, 'limit') }], 1), { action: 'run', attempt: 2 });
+  assert.equal(nextAction([{ attempt: 1, result: r(INFRA, 'limit') }, { attempt: 2, result: r(INFRA, 'auth') }], 1).action, 'skip', 'never more than one repeat');
+  assert.equal(nextAction([{ attempt: 1, result: r(INFRA, 'limit') }, { attempt: 2, result: r('passed') }], 1).action, 'skip');
+  assert.equal(nextAction([{ attempt: 1, result: r(INFRA, 'not_entitled') }], 1).action, 'skip');
+  for (const never of ['misconfigured', 'contaminated', 'needs-review']) assert.match(nextAction([{ attempt: 1, result: r(never) }], 1).why, /never repeated automatically and never counted/);
+  assert.equal(nextAction([{ attempt: 1, result: null }], 1).action, 'blocked');
+  assert.equal(nextAction([{ attempt: 1, result: r(INFRA, 'crash') }], 0).action, 'skip');
+});
+
+function fakeDisk() {
+  const disk = new Map();
+  const key = (item) => `${item.cell}|${item.task}|${item.rep}`;
+  return { readState: (item) => disk.get(key(item)) ?? [], record: (item, attempt, result) => disk.set(key(item), [...(disk.get(key(item)) ?? []), { attempt, result }]), disk };
+}
+
+test('stage runner: skips finished runs, repeats an infrastructure failure once, stops a model after two failures in a row', async () => {
+  const plan = planStage(cells, 1).filter((item) => ['haiku-xhigh', 'sonnet-xhigh', 'luna-max', 'astra-high'].includes(item.cell));
+  const { readState, record, disk } = fakeDisk();
+  record(plan[0], 1, { status: 'passed', infraReason: null });
+  const calls = []; let active = 0, peak = 0;
+  const runOne = async (item, attempt) => {
+    active += 1; peak = Math.max(peak, active);
+    await new Promise((done) => setTimeout(done, 1));
+    let result = { status: 'passed', infraReason: null };
+    if (item.cell === 'sonnet-xhigh' && item.task === 'h03' && attempt === 1) result = { status: 'infrastructure-failure', infraReason: 'network' };
+    if (item.cell === 'luna-max') result = { status: 'infrastructure-failure', infraReason: 'limit' };
+    if (item.cell === 'astra-high') result = { status: 'infrastructure-failure', infraReason: 'not_entitled' };
+    calls.push(`${item.cell}/${item.task}#${attempt}`); record(item, attempt, result); active -= 1;
+    return result;
+  };
+  const events = [];
+  const summary = await runPlan({ plan, cells, parallel: { claude: 2, codex: 1 }, readState, runOne, log: (e) => events.push(e) });
+  assert.ok(peak <= 3 && peak >= 2, 'bounded parallelism');
+  assert.equal(calls.includes('haiku-xhigh/h01#1'), false, 'a finished run is not started again');
+  assert.equal(calls.filter((c) => c.startsWith('haiku-xhigh/')).length, 9);
+  assert.deepEqual(calls.filter((c) => c.startsWith('sonnet-xhigh/h03')), ['sonnet-xhigh/h03#1', 'sonnet-xhigh/h03#2']);
+  assert.equal(calls.filter((c) => c.startsWith('luna-max/')).length, 2, 'two failures in a row stop the model');
+  assert.match(summary.stopped.luna, /2 infrastructure failures in a row/);
+  assert.equal(calls.filter((c) => c.startsWith('astra-high/')).length, 1, 'a model that is not entitled is tried once');
+  assert.match(summary.stopped.astra, /not entitled/);
+  assert.ok(events.some((e) => e.event === 'model-stopped' && e.model === 'luna'));
+  assert.equal(disk.get('luna-max|h01|1').length, 1);
+
+  const again = []; // a later invocation: the limit is gone
+  const second = await runPlan({ plan, cells, parallel: { claude: 2, codex: 2 }, readState, log: () => {},
+    runOne: async (item, attempt) => { again.push(`${item.cell}/${item.task}#${attempt}`); const result = { status: 'passed', infraReason: null }; record(item, attempt, result); return result; } });
+  assert.equal(again.some((c) => c.startsWith('haiku-xhigh/') || c.startsWith('sonnet-xhigh/') || c.startsWith('astra-high/h01')), false);
+  assert.ok(again.includes('luna-max/h01#2') && again.includes('luna-max/h03#2') && again.includes('luna-max/h05#1'));
+  assert.equal(Object.keys(second.stopped).length, 0);
+  const third = await runPlan({ plan, cells, parallel: { claude: 1, codex: 1 }, readState, log: () => {}, runOne: async () => { throw new Error('nothing is left to run'); } });
+  assert.equal(third.started.length, 0);
+});
+
+test('dry run: prints the planned runs with exact command lines, starts nothing, writes nothing', async () => {
+  const work = join(temp(), 'not-created');
+  const emptyHome = temp(), customHome = temp();
+  writeFileSync(join(customHome, 'hooks.json'), '{}');
+  const plan = planStage(cells, 0), codexRuns = plan.filter((item) => item.cli === 'codex').length;
+  const lines = await dryRun({ plan, cells, work, options: { claudeBin: '/x/claude', codexBin: '/x/codex', env: { PATH: '/x', HOME: emptyHome } } });
+  assert.equal(lines.length, plan.length, 'one line per planned run when nothing stands in the way');
+  // a Codex home with user-level customisation: the dry run says which runs would not start, and why
+  const blocked = await dryRun({ plan, cells, work, options: { claudeBin: '/x/claude', codexBin: '/x/codex', env: { PATH: '/x', HOME: emptyHome, CODEX_HOME: customHome } } });
+  assert.equal(blocked.length, plan.length + codexRuns);
+  assert.equal(blocked.filter((line) => /^ {2}NOT RUNNABLE as things are: the Codex home holds user-level customisation \(hooks\.json\)/.test(line)).length, codexRuns);
+  assert.equal(blocked.some((line) => line.includes(customHome)), false);
+  // a run the ledger already settled is not planned again, even with an empty work folder
+  const settled = await dryRun({ plan: plan.slice(0, 2), cells, work, options: { claudeBin: '/x/claude', env: { PATH: '/x', HOME: emptyHome } },
+    readState: (item) => attemptsOf([ledgerRun(plan[0].cell, plan[0].task, { smoke: true })], BENCHMARK_VERSION, work, item) });
+  assert.match(settled[0], /: skip \(/);
+  assert.match(settled[1], / attempt1: claude -p /);
+  assert.match(lines[0], /^\[claude\] haiku-xhigh h07 rep1 attempt1: claude -p '<prompt sha256:[0-9a-f]{64}>' --output-format stream-json --verbose --model claude-haiku-5-5 --effort xhigh --autocompact 250000 --restricted --safe-mode /);
+  assert.match(lines[0], /"denyRead":\["<repository>","<run records>","<session records>","<session records>"\]/);
+  assert.match(lines[4], /^\[codex\] luna-max h07 rep1 attempt1: codex exec --json -m gpt-6-luna -c 'model_reasoning_effort="max"' -c model_auto_compact_token_limit=250000 .* -C '<project>' '<prompt sha256:[0-9a-f]{64}>'$/);
+  assert.equal(lines.some((line) => /dangerous|bypass/i.test(line)), false);
+  assert.equal(lines.some((line) => line.includes(work) || line.includes(homedir()) || line.includes(here)), false, 'no local path in a printed command line');
+  assert.equal(existsSync(work), false);
+
+  const cli = spawnSync(process.execPath, [join(here, 'run-stage.mjs'), '--stage', '1', '--work', work, '--dry-run', '--only-cell', 'opus-high,sol-high'], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, new RegExp(`stage 1: 20 planned run\\(s\\), at most 2 claude and 2 codex at once, timeout 45 min, compaction at 250000 tokens, benchmark ${BENCHMARK_VERSION}`));
+  assert.equal(cli.stdout.split('\n').filter((line) => /^\[(claude|codex)\] /.test(line)).length, 20);
+  assert.match(cli.stdout, /nothing was started, nothing was written/);
+  assert.equal(existsSync(work), false);
+  const byModel = spawnSync(process.execPath, [join(here, 'run-stage.mjs'), '--stage', '0', '--work', work, '--dry-run', '--only-model', 'fable,astra'], { encoding: 'utf8' });
+  assert.deepEqual(byModel.stdout.split('\n').filter((line) => /^\[/.test(line)).map((line) => line.split(' ')[1]), ['fable-high', 'astra-high']);
+  const inside = spawnSync(process.execPath, [join(here, 'run-stage.mjs'), '--stage', '0', '--work', join(here, 'w'), '--dry-run'], { encoding: 'utf8' });
+  assert.equal(inside.status, 1);
+  assert.match(inside.stderr, /inside a git repository/);
+  const noLedger = spawnSync(process.execPath, [join(here, 'run-stage.mjs'), '--stage', '0', '--work', work], { encoding: 'utf8' });
+  assert.equal(noLedger.status, 1);
+  assert.match(noLedger.stderr, /--results is required/);
+  if (!existsSync(join(here, 'FROZEN.json'))) {
+    const real = spawnSync(process.execPath, [join(here, 'run-stage.mjs'), '--stage', '1', '--work', work, '--results', join(work, 'r')], { encoding: 'utf8' });
+    assert.equal(real.status, 1);
+    assert.match(real.stderr, /needs the freeze record/);
+    assert.equal(existsSync(work), false);
+  }
+});
+
+// ---- report and hypothesis rules ---------------------------------------------------------------------------------
+
+test('reading rules: a pass difference of 1 per replicate and a cost ratio below 1.2 are not differences', () => {
+  assert.deepEqual([0, 1, -1, 2, -2].map((d) => passRelation(d, 1)), ['same', 'indistinct', 'indistinct', 'more', 'fewer']);
+  assert.deepEqual([2, -2, 3, -3].map((d) => passRelation(d, 2)), ['indistinct', 'indistinct', 'more', 'fewer']);
+  const r = (lower, upper = lower) => ({ lower, upper });
+  assert.deepEqual([costSide(r(1.19)), costSide(r(1.2)), costSide(r(1.1, 1.3)), costSide(null)], ['below', 'atLeast', null, null]);
+  assert.deepEqual([costBand(r(0.83)), costBand(r(1 / 1.2)), costBand(r(0.9)), costBand(r(1.2)), costBand(r(0.8, 0.9)), costBand(null)], ['cheaper', 'cheaper', 'band', 'dearer', null, null]);
+  assert.deepEqual(ratioOf({ lower: 2, upper: 3 }, { lower: 1, upper: 2 }), { lower: 1, upper: 3, micro: { testLower: 2000000, testUpper: 3000000, baseLower: 1000000, baseUpper: 2000000 } });
+  assert.equal(ratioOf({ lower: 1, upper: 1 }, null), null);
+  // Exactly 1.2 and exactly 1/1.2 fall on the side the rule names, whatever the floating-point quotient is: the
+  // comparison is a cross-multiplication of whole micro-dollars. (618 / 515 and 1218 / 1015 are 1.2; as doubles they are not.)
+  const exact = (test, base) => ratioOf({ lower: test / 1e6, upper: test / 1e6 }, { lower: base / 1e6, upper: base / 1e6 });
+  assert.deepEqual(READING_RULES.costRatioFraction, [6, 5]);
+  assert.equal(READING_RULES.costRatioFraction[0] / READING_RULES.costRatioFraction[1], READING_RULES.costRatio);
+  for (const [test, base] of [[618, 515], [1218, 1015], [1236, 1030], [6, 5], [1200000, 1000000], [4200000, 3500000]]) {
+    assert.deepEqual([costSide(exact(test, base)), costBand(exact(test, base))], ['atLeast', 'dearer'], `${test}/${base} is 1.2: at least 1.2`);
+    assert.deepEqual([costSide(exact(test - 1, base)), costBand(exact(test - 1, base))], ['below', 'band'], `${test - 1}/${base} is below 1.2`);
+    assert.deepEqual([costSide(exact(base, test)), costBand(exact(base, test))], ['below', 'cheaper'], `${base}/${test} is 1/1.2: cheaper`);
+    assert.equal(costBand(exact(base + 1, test)), 'band', `${base + 1}/${test} is above 1/1.2`);
+    assert.equal(RULES.higherEffortWorthIt(0, exact(test, base), 1), 'not supported');
+    assert.equal(RULES.higherEffortWorthIt(0, exact(test - 1, base), 1), 'supported');
+    assert.equal(RULES.cheaperAndNotWorse(0, exact(base, test), 1), 'supported');
+    assert.equal(RULES.cheaperAndNotWorse(0, exact(base + 1, test), 1), 'not distinguishable');
+    assert.equal(RULES.notWorseAndCostBelow(0, exact(test, base), 1), 'not supported');
+  }
+  // bounds that touch the threshold from one side only are not a verdict
+  assert.equal(costSide(ratioOf({ lower: 0.000617, upper: 0.000618 }, { lower: 0.000515, upper: 0.000515 })), null);
+  assert.equal(costBand(ratioOf({ lower: 0.000515, upper: 0.000516 }, { lower: 0.000618, upper: 0.000618 })), null);
+
+  const H1 = RULES.higherEffortWorthIt;
+  assert.deepEqual([H1(2, null, 1), H1(1, r(1), 1), H1(-1, r(1), 1), H1(-2, r(1), 1), H1(0, r(1.19), 1), H1(0, r(1.2), 1), H1(0, r(1.1, 1.3), 1), H1(0, null, 1)],
+    ['supported', 'not distinguishable', 'not distinguishable', 'not supported', 'supported', 'not supported', 'not computable', 'not computable']);
+  const H2 = RULES.cheaperAndNotWorse;
+  assert.deepEqual([H2(0, r(0.5), 1), H2(1, r(0.5), 1), H2(0, r(0.9), 1), H2(0, r(1.3), 1), H2(-1, r(0.1), 1), H2(-2, r(0.1), 1), H2(0, null, 1)],
+    ['supported', 'supported', 'not distinguishable', 'not supported', 'not distinguishable', 'not supported', 'not computable']);
+  const H3 = RULES.morePasses;
+  assert.deepEqual([H3(2), H3(1), H3(0), H3(-1), H3(-3)], ['supported', 'not distinguishable', 'not supported', 'not distinguishable', 'not supported']);
+  const H4 = RULES.lowerEffortNotWorse;
+  assert.deepEqual([H4(0), H4(1), H4(3), H4(-1), H4(-2)], ['supported', 'supported', 'supported', 'not distinguishable', 'not supported']);
+  const H5 = RULES.notWorseAndCostBelow;
+  assert.deepEqual([H5(0, r(1.1), 1), H5(0, r(1.25), 1), H5(-1, r(0.5), 1), H5(-2, r(0.5), 1), H5(1, null, 1)], ['supported', 'not supported', 'not distinguishable', 'not supported', 'not computable']);
+  const H6 = RULES.samePasses;
+  assert.deepEqual([H6(0), H6(1), H6(-1), H6(2), H6(-2)], ['supported', 'not distinguishable', 'not distinguishable', 'not supported', 'supported']);
+  assert.equal(RULES.referenceOnly(), 'not computable');
+  for (const h of cells.hypotheses) assert.equal(typeof RULES[h.rule], 'function', `${h.id} has a rule`);
+  assert.deepEqual(COST_RULES, ['higherEffortWorthIt', 'cheaperAndNotWorse', 'notWorseAndCostBelow'], 'the rules that read the cost ratio');
+});
+
+const HEX = 'c'.repeat(64);
+/** One ledger line as run-cell.mjs writes it, for a result that was never run. */
+function ledgerRun(cell, task, fields = {}) {
+  const info = cellInfo(cells, cell);
+  const { passed = true, usd = 1, lowerUsd = usd, upperUsd = usd, status = passed ? 'passed' : 'failed', rep = 1, attempt = 1, smoke = false, version = BENCHMARK_VERSION, fingerprint = RECORDED_FINGERPRINT,
+    infraReason = null, compactions = 0, requestsOver272k = 0, ...rest } = fields;
+  const scored = status !== 'infrastructure-failure';
+  return { schema: 1, kind: 'run', runId: [cell, task, rep, attempt, version, smoke].join('.'), benchmarkVersion: version, benchmarkFingerprint: fingerprint, harnessVersion: HARNESS_VERSION, smoke, cell, model: info.modelId, vendor: info.vendor,
+    tier: info.tier, effort: info.effort, cli: info.cli, cliVersion: '9.9.9', task, size: sizeOf(cells, task), rep, attempt, status, statusDetail: null, infraReason, pass: scored ? passed : null, failedChecks: scored ? (passed ? [] : ['hidden: x']) : null,
+    checks: 3, unattributedChanges: 0, verdictSource: scored ? { step: 'checker', checkersSha256: HEX, checkOutputSha256: HEX, afterSolverExit: true, onReadOnlySnapshot: true } : null,
+    taskSet: { tasks: cells.tasks.length, sizes: Object.fromEntries(Object.entries(cells.sizes).map(([name, ids]) => [name, ids.length])) }, timeoutMinutes: cells.run.timeoutMinutes, rerunOfUncounted: false,
+    tokens: { granularity: 'request', requests: 3, input: 100, output: 1000, cacheRead: 0, cacheWrite: 0, reasoningOutput: null, inputIncludesCacheRead: false, outputGap: info.cli === 'claude' ? 0 : null,
+      rolloutSumMatchesTotal: info.cli === 'codex' ? true : null, rolloutMatchesStream: info.cli === 'codex' ? true : null },
+    cost: { usd: lowerUsd === upperUsd ? lowerUsd : null, lowerUsd, upperUsd, notes: [] }, priceVersion: '2026-11-26.1+abcdefabcdef', wallSeconds: 60, timedOut: status === 'timeout', compactions, maxRequestInputTokens: 5000,
+    thresholdCrossings: { requestsAbove272k: requestsOver272k, requestsAbove100k: 0, priceTier: prices.models[info.price].tier ? { above: prices.models[info.price].tier.above, requests: 0 } : null },
+    startedAt: '2026-11-27T01:02:03.000Z', promptSha256: HEX, streamSha256: HEX, rolloutSha256: null, verification: { modelOk: true, effortOk: true, observedModels: [info.modelId], observedEfforts: [info.effort], problems: [], warnings: [] },
+    audit: { verdict: status === 'contaminated' ? 'contaminated' : status === 'needs-review' ? 'needs-review' : 'clean', toolUses: 4, contaminated: status === 'contaminated' ? { checker: 1 } : {}, unclassified: status === 'needs-review' ? { 'outside path': 1 } : {} }, privateTaskSet: false, ...rest };
+}
+
+test('report: built from the ledger only: per-cell numbers, split by size, mechanical verdicts, stage 3 plan, Korean Markdown; no path in the output', () => {
+  const lines = [];
+  const add = (cell, task, fields) => lines.push(ledgerRun(cell, task, fields));
+  const fill = (cell, { fail = [], usd = 1, ...rest } = {}) => { for (const task of cells.tasks) add(cell, task, { passed: !fail.includes(task), usd, ...rest }); };
+  fill('sonnet-high', { usd: 1 }); fill('sonnet-xhigh', { usd: 1.1 });               // H1 sonnet: same passes, ratio 1.1 -> supported
+  fill('terra-high', { fail: ['h15', 'h16', 'h01'], usd: 1 }); fill('terra-xhigh', { usd: 3 }); // H1 terra: +3 -> supported
+  fill('haiku-xhigh', { usd: 0.2, fail: ['h15'] });                                     // H2 haiku: small tasks all pass, ratio 0.18 -> supported
+  fill('luna-max', { usd: 2.9, fail: ['h07'] }); fill('luna-xhigh', { usd: 1, fail: ['h07', 'h09', 'h11'] }); // H2 luna: -1 on small -> not distinguishable; H3: +2 -> supported
+  fill('opus-high', { usd: 4 }); fill('opus-medium', { usd: 2, fail: ['h16', 'h15'] }); // H4 opus: -2 -> not supported
+  fill('sol-high', { usd: 2 }); fill('sol-medium', { lowerUsd: 3.3, upperUsd: 3.9 });   // H4 sol: supported; H5: ratio 1.1..1.3 vs terra-xhigh -> not computable
+  fill('fable-high', { usd: 9 });                                                       // H6 claude: same -> supported
+  for (const task of cells.tasks.filter((t) => t !== 'h18')) add('astra-high', task, { usd: 9 });
+  add('astra-high', 'h18', { status: 'infrastructure-failure', infraReason: 'limit' });
+  add('astra-high', 'h18', { status: 'infrastructure-failure', infraReason: 'limit', attempt: 2 }); // H6 codex: not computable
+  add('haiku-xhigh', 'h07', { status: 'misconfigured', smoke: true });
+  add('haiku-high', 'h07', { status: 'misconfigured', passed: true });
+  add('haiku-high', 'h09', { status: 'contaminated', passed: true });
+  add('haiku-high', 'h11', { status: 'needs-review', passed: true });
+  Object.assign(lines.find((line) => line.cell === 'sonnet-xhigh' && line.task === 'h15'), { compactions: 2, thresholdCrossings: { requestsAbove272k: 1, requestsAbove100k: 0, priceTier: null } });
+  add('sonnet-xhigh', 'h15', { passed: false, usd: 50, attempt: 2 });                    // a line after a counted one: listed as a rerun, never used
+  add('haiku-high', 'h01', { status: 'contaminated', passed: true });
+  add('haiku-high', 'h01', { usd: 0.3, attempt: 2, rerunOfUncounted: true });           // a rerun after an attempt that was not counted: used, and shown
+  add('opus-high', 'h03', { status: 'infrastructure-failure', infraReason: 'limit' });   // a line the fill above put after: see the order below
+  lines.splice(lines.findIndex((line) => line.cell === 'opus-high' && line.task === 'h03'), 0, lines.pop());
+  Object.assign(lines.find((line) => line.cell === 'opus-high' && line.task === 'h03' && line.status === 'passed'), { attempt: 2 });
+  Object.assign(lines.find((line) => line.cell === 'fable-high' && line.task === 'h05'), { statusDetail: 'cli-error' });
+  Object.assign(lines.find((line) => line.cell === 'fable-high' && line.task === 'h01').cost, { usd: null, lowerUsd: null, upperUsd: null, notes: ['1 assistant message(s) without usage: no cost'] });
+
+  const records = collect(lines);
+  const haiku = aggregate(records, 'haiku-xhigh', cells.tasks);
+  assert.deepEqual([haiku.passed, haiku.counted, haiku.complete, haiku.cost, haiku.priceTierAbove, haiku.requestsOverPriceTier], [9, 10, true, { lower: 2, upper: 2 }, 100000, 0]);
+  assert.equal(aggregate(records, 'haiku-xhigh', cells.sizes.small).passed, 3);
+  const astra = aggregate(records, 'astra-high', cells.tasks);
+  assert.deepEqual([astra.counted, astra.complete, astra.infraAttempts, astra.notCounted], [9, false, 2, [{ task: 'h18', rep: 1, status: 'infrastructure-failure', reason: 'limit' }]]);
+  assert.equal(aggregate(records, 'haiku-high', ['h07', 'h09', 'h11']).counted, 0, 'a misconfigured, contaminated or needs-review run is never counted, even when the checker passed it');
+  const sonnet = aggregate(records, 'sonnet-xhigh', cells.tasks);
+  assert.deepEqual([sonnet.runsCompacted, sonnet.requestsOver272k, sonnet.passed, sonnet.cost], [1, 1, 10, { lower: 11, upper: 11 }], 'the first settled line is the result: the rerun that failed at $50 changes nothing');
+  assert.deepEqual(records.find((r) => r.cell === 'sonnet-xhigh' && r.task === 'h15').rerunsIgnored, [{ attempt: 2, status: 'failed' }]);
+  const redone = records.find((r) => r.cell === 'haiku-high' && r.task === 'h01');
+  assert.deepEqual([redone.final.status, redone.final.attempt, redone.final.rerunOfUncounted, redone.earlierUncounted, redone.rerunsIgnored], ['passed', 2, true, ['contaminated'], []]);
+  const afterInfra = records.find((r) => r.cell === 'opus-high' && r.task === 'h03');
+  assert.deepEqual([afterInfra.final.status, afterInfra.infraAttempts, afterInfra.earlierUncounted], ['passed', 1, []], 'a repeat after an infrastructure failure is the rule, not a deviation');
+  const fable = aggregate(records, 'fable-high', cells.tasks);
+  assert.deepEqual([fable.passed, fable.counted, fable.cliErrors, fable.cost], [10, 10, 1, null], 'a counted run without a cost makes the cost of the cell unknown, never smaller');
+  assert.equal(aggregate(records, 'opus-high', cells.tasks, [1], null).complete, false, 'no denominator, nothing is complete');
+  assert.ok(Math.abs(aggregate(records, 'sonnet-xhigh', cells.tasks).cost.lower * 1e6 - 11000000) < 1e-6, 'sums are whole micro-dollars: ten times 1.1 is 11');
+  assert.equal(aggregate(records, 'sol-medium', cells.sizes.large).cost.upper, 7.8);
+  assert.deepEqual([aggregate(records, 'sol-high', cells.tasks).cliVersions, aggregate(records, 'sol-high', cells.tasks).dates], [['9.9.9'], ['2026-11-27']]);
+
+  const verdicts = Object.fromEntries(evaluateHypotheses(records, cells).map((h) => [`${h.hypothesis} ${h.test}`, h.verdict]));
+  assert.deepEqual(verdicts, {
+    'H1 sonnet-xhigh': 'supported', 'H1 terra-xhigh': 'supported', 'H2 haiku-xhigh': 'supported', 'H2 luna-max': 'not distinguishable', 'H3 luna-max': 'supported',
+    'H4 opus-medium': 'not supported', 'H4 sol-medium': 'supported', 'H5 sol-medium': 'not computable', 'H6 fable-high': 'supported', 'H6 astra-high': 'not computable', 'H7 fable-high': 'not computable',
+  });
+  const plan = stage3Plan(records, cells);
+  assert.deepEqual(plan.pairs.map((p) => `${p.hypothesis} ${p.test}`), ['H1 sonnet-xhigh', 'H2 luna-max'], 'H5 would exceed the cap of 40 and is left out');
+  assert.deepEqual(plan.leftOut.map((p) => `${p.hypothesis} ${p.test}`), ['H5 sol-medium']);
+  assert.equal(plan.runs.length, 26);
+  assert.ok(plan.runs.every((run) => run.rep === 2) && plan.runs.length <= cells.run.stage3MaxRuns);
+  assert.deepEqual(planStage(cells, 3, records).length, 26);
+
+  const report = buildReport(lines, cells, { freeze: freezeState() });
+  const text = formatReport(report), markdown = formatMarkdown(report);
+  for (const out of [text, markdown, JSON.stringify(report)]) { assert.equal(localPathIn(out), null); assert.equal(out.includes(homedir()) || out.includes(here), false); }
+  // what the reader of a table must be told
+  assert.equal(report.schema, 3);
+  assert.match(text, /^Freeze record: (as frozen|NOT as frozen): /m);
+  assert.match(markdown, /^고정 기록: /m);
+  assert.match(formatReport(buildReport(lines, cells)), /^Freeze record: not checked by this call$/m);
+  assert.match(text, /one observation, not an estimate/);
+  assert.match(markdown, /관찰 한 번이고 추정이 아닙니다/);
+  const section = report.versions[0];
+  assert.deepEqual(section.reruns, [{ cell: 'sonnet-xhigh', task: 'h15', rep: 1, usedAttempt: 1, usedStatus: 'passed', ignored: ['attempt 2 failed'], after: [] }, { cell: 'haiku-high', task: 'h01', rep: 1, usedAttempt: 2, usedStatus: 'passed', ignored: [], after: ['contaminated'] }]);
+  assert.deepEqual(section.cliErrors, [{ cell: 'fable-high', task: 'h05', rep: 1, status: 'passed' }]);
+  assert.deepEqual(section.countedWithoutCost, [{ cell: 'fable-high', task: 'h01', rep: 1, notes: ['1 assistant message(s) without usage: no cost'] }]);
+  assert.match(text, /Reruns \(a deviation from one run per cell and task\)/);
+  assert.match(markdown, /^### 다시 실행한 기록 /m);
+  assert.match(markdown, /^### 비용을 계산하지 못한 실행$/m);
+  const byId = Object.fromEntries(section.hypotheses.map((h) => [`${h.hypothesis} ${h.test}`, h]));
+  assert.deepEqual([byId['H1 sonnet-xhigh'].decidedBy, byId['H1 terra-xhigh'].decidedBy, byId['H5 sol-medium'].decidedBy, byId['H3 luna-max'].decidedBy], ['cost', 'passes', null, 'passes']);
+  assert.equal(byId['H1 sonnet-xhigh'].secondReplicate, 'selected by the stage 3 rule, not run');
+  assert.match(text, /cost, 1 replicate\(s\): one observation; selected by the stage 3 rule, not run/);
+  assert.ok(section.hypotheses.every((h) => h.registered === (report.freeze.ok || existsSync(join(here, 'FROZEN.json')) ? h.registered : 'no freeze record')));
+  assert.deepEqual(evaluateHypotheses(records, cells, ['H1', 'H2']).map((h) => h.registered).filter((v, i, a) => a.indexOf(v) === i), ['frozen', 'added after the freeze'], 'a hypothesis the freeze record does not know is labelled');
+  assert.deepEqual(report.versions.map((v) => v.benchmarkVersion), [BENCHMARK_VERSION]);
+  assert.match(text, /descriptive only/);
+  assert.match(text, /no model graded anything/);
+  assert.match(text, /haiku-xhigh\s+claude-haiku-5-5\s+xhigh\s+9\.9\.9\s+2026-11-27\s+9\/10\s+10\/10\s+\$2\.0000/);
+  assert.match(text, /sol-medium\s+gpt-6\.2-sol\s+medium\s+9\.9\.9\s+2026-11-27\s+10\/10\s+10\/10\s+\$33\.0000\.\.\$39\.0000/);
+  assert.match(text, /small tasks \(3: h07 h09 h11\)/);
+  assert.match(text, /Stage 0 \(smoke, never counted\)/);
+  assert.match(text, /haiku-high\s+h07\s+1\s+1\s+misconfigured/);
+  assert.match(text, /haiku-high\s+h09\s+1\s+1\s+contaminated\s+checker/);
+  assert.match(text, /haiku-high\s+h11\s+1\s+1\s+needs-review\s+outside path/);
+  assert.match(text, /H7 reference: .*\$8\.80, \$10\.17, \$11\.87/);
+  assert.match(text, /fable-high\s+claude-fable-5-2\s+high\s+9\.9\.9\s+2026-11-27\s+10\/10\s+10\/10\s+n\/a/, 'a cell with one unpriced run shows no cost');
+  assert.match(markdown, /^## 벤치마크 `ts2dev-cell-1`$/m);
+  assert.match(markdown, /^### 전체 과제, 1회차 \(10\)$/m);
+  assert.match(markdown, /^\| 칸 \| 모델 \| effort \| CLI 버전 \| 실행 날짜 \| 통과 \| 집계한 실행 \| 비용\(정가\) \|/m);
+  assert.match(markdown, /^\| haiku-xhigh \| claude-haiku-5-5 \| xhigh \| 9\.9\.9 \| 2026-11-27 \| 9\/10 \| 10\/10 \| \$2\.0000 \| 10000 \| 600 \| 0 \| 0 \| 0 \(>100000\) \| 0 \| 0 \|$/m);
+  assert.match(markdown, /^### 가설 판정$/m);
+  assert.match(markdown, /^\| H5 \| terra-xhigh \| sol-medium \| all \| 1 \| 10 \| 10 \| .* \| not computable \(/m);
+  assert.match(markdown, /^### 3단계 계획$/m);
+  assert.match(markdown, /어떤 모델도 채점하지 않았습니다/);
+  for (const line of markdown.split('\n').filter((l) => l.startsWith('|'))) assert.equal(line.endsWith('|'), true);
+
+  const dir = temp();
+  writeFileSync(join(dir, LEDGER_FILE), lines.map((line) => JSON.stringify(line)).join('\n') + '\n');
+  const cli = spawnSync(process.execPath, [join(here, 'report.mjs'), '--results', dir, '--json'], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(JSON.parse(cli.stdout).versions[0].hypotheses.length, 11);
+  const md = spawnSync(process.execPath, [join(here, 'report.mjs'), '--ledger', join(dir, LEDGER_FILE), '--markdown', '--out', join(dir, 'tables.md')], { encoding: 'utf8' });
+  assert.equal(md.status, 0, md.stderr);
+  assert.equal(readFileSync(join(dir, 'tables.md'), 'utf8'), markdown, 'the Markdown file is regenerated from the ledger, byte for byte');
+
+  // a person's decision about a needs-review run is a ledger line of its own
+  const review = (decision) => spawnSync(process.execPath, [join(here, 'audit.mjs'), '--review', '--results', dir, '--run', ledgerRun('haiku-high', 'h11').runId, '--decision', decision, '--note', 'read the stream: a note file of the project'], { encoding: 'utf8' });
+  assert.equal(review('cleared').status, 0);
+  assert.equal(review('contaminated').status, 1, 'one review per run');
+  const reviewed = collect(ledgerOf(dir)).find((r) => r.cell === 'haiku-high' && r.task === 'h11');
+  assert.deepEqual([reviewed.final.status, reviewed.final.reviewed], ['passed', 'cleared']);
+  assert.equal(spawnSync(process.execPath, [join(here, 'audit.mjs'), '--review', '--results', dir, '--run', ledgerRun('haiku-high', 'h09').runId, '--decision', 'cleared', '--note', 'x'], { encoding: 'utf8' }).status, 1, 'a contaminated run cannot be cleared');
+
+  // Replicate 2 (rule R3). A pair the stage 3 rule selected is not read from replicate 1 alone once replicate 2 has
+  // any line: until both cells are complete on it the verdict is "not computable", whatever replicate 1 said.
+  const h2Before = evaluateHypotheses(collect(lines), cells).find((h) => h.hypothesis === 'H2' && h.test === 'luna-max');
+  assert.deepEqual([h2Before.verdict, h2Before.replicates, h2Before.secondReplicate], ['not distinguishable', 1, 'selected by the stage 3 rule, not run']);
+  const second = [];
+  for (const cell of ['luna-max', 'luna-xhigh', 'terra-xhigh']) for (const task of cells.tasks) second.push(ledgerRun(cell, task, { passed: cell !== 'luna-xhigh' || task !== 'h07', usd: 1, rep: 2 }));
+  const partial = (keep) => evaluateHypotheses(collect([...lines, ...second.filter(keep)]), cells);
+  const of = (list, id) => list.find((h) => h.hypothesis === id && h.test === 'luna-max');
+  const one = partial((line) => line.cell === 'luna-max' && line.task === 'h09');
+  assert.deepEqual([of(one, 'H2').verdict, of(one, 'H2').secondReplicate, of(one, 'H2').replicates], ['not computable', 'incomplete', 2], 'one line of replicate 2 is enough to stop the fallback');
+  assert.match(of(one, 'H2').why, /replicate 2 was started for this pair and is not complete: .*terra-xhigh\/h07/);
+  const almost = partial((line) => !(line.cell === 'terra-xhigh' && line.task === 'h11'));
+  assert.deepEqual([of(almost, 'H2').verdict, of(almost, 'H2').why.endsWith('not complete: terra-xhigh/h11')], ['not computable', true]);
+  const failedInfra = evaluateHypotheses(collect([...lines, ...second.filter((line) => !(line.cell === 'terra-xhigh' && line.task === 'h11')), ledgerRun('terra-xhigh', 'h11', { rep: 2, status: 'infrastructure-failure', infraReason: 'limit' })]), cells);
+  assert.equal(of(failedInfra, 'H2').verdict, 'not computable', 'a replicate-2 run that was not counted leaves the pair unread');
+  assert.deepEqual([of(one, 'H3').verdict, of(one, 'H3').replicates], ['supported', 1], 'a pair the stage 3 rule did not select keeps its replicate-1 reading');
+  // both cells complete on both replicates: the pair is read over both, with a threshold of 2 passes
+  lines.push(...second);
+  const both = evaluateHypotheses(collect(lines), cells);
+  const h3 = of(both, 'H3');
+  assert.deepEqual([h3.replicates, h3.basePassed, h3.testPassed, h3.of, h3.verdict, h3.secondReplicate], [2, 16, 19, 20, 'supported', 'read']);
+  assert.deepEqual([of(both, 'H2').replicates, of(both, 'H2').secondReplicate], [2, 'read']);
+  assert.match(formatReport(buildReport(lines, cells)), /Replicate 2 \(stage 3\)/);
+  cleanup(dir);
+});
+
+test('report: refuses a verdict the checker step did not produce', () => {
+  const good = ledgerRun('opus-high', 'h07');
+  assert.equal(lineProblem(good), null);
+  const cases = [
+    [{ verdictSource: null }, /not produced by the checker step/],
+    [{ verdictSource: { ...good.verdictSource, step: 'solver-report' } }, /not produced by the checker step/],
+    [{ verdictSource: { ...good.verdictSource, checkOutputSha256: 'none' } }, /not produced by the checker step/],
+    [{ verdictSource: { ...good.verdictSource, afterSolverExit: false } }, /after the solver exited/],
+    [{ verdictSource: { ...good.verdictSource, onReadOnlySnapshot: false } }, /read-only snapshot/],
+    [{ pass: false }, /contradicts the checker verdict/],
+    [{ pass: null }, /without a checker verdict/],
+    [{ status: 'solved' }, /unknown status/],
+    [{ kind: 'note' }, /neither a run line nor a review line/],
+    [{ benchmarkFingerprint: 'pending' }, /no benchmark version or fingerprint/],
+    // a line that contradicts itself is not counted because its status says so
+    [{ verification: { ...good.verification, modelOk: false } }, /without a confirmed model and effort/],
+    [{ verification: { ...good.verification, effortOk: null } }, /without a confirmed model and effort/],
+    [{ verification: undefined }, /without a confirmed model and effort/],
+    [{ verification: { ...good.verification, problems: ['1 plugin(s) in the session'] } }, /with a verification problem/],
+    [{ audit: { ...good.audit, verdict: 'contaminated' } }, /status passed with an audit verdict of contaminated/],
+    [{ audit: { ...good.audit, verdict: 'needs-review' } }, /status passed with an audit verdict of needs-review/],
+    [{ audit: undefined }, /with an audit verdict of nothing/],
+    [{ status: 'needs-review' }, /status needs-review with an audit verdict of clean/],
+    [{ timeoutMinutes: undefined }, /a scored run without its time limit/],
+    [{ timeoutMinutes: 0 }, /a scored run without its time limit/],
+  ];
+  for (const [change, why] of cases) {
+    assert.match(lineProblem({ ...good, ...change }), why);
+    assert.throws(() => buildReport([ledgerRun('opus-high', 'h01'), { ...good, ...change }], cells), /the ledger is refused: line 2: /);
+  }
+  assert.equal(lineProblem(ledgerRun('opus-high', 'h07', { status: 'infrastructure-failure', infraReason: 'limit' })), null, 'a run without a verdict needs no verdict source');
+  assert.match(lineProblem({ ...ledgerRun('opus-high', 'h07', { status: 'infrastructure-failure' }), pass: true }), /not produced by the checker step/, 'a verdict without its source is refused whatever the status');
+  // the ledger as a whole
+  const run = (cell, task, fields) => ledgerRun(cell, task, fields);
+  const refused = (list, why) => assert.throws(() => buildReport(list, cells), why);
+  refused([run('opus-high', 'h07'), run('opus-high', 'h07')], /attempt 1 follows attempt 1 \(an attempt number is used once, in order\)/);
+  refused([run('opus-high', 'h07', { attempt: 2 }), run('opus-high', 'h07', { attempt: 1, status: 'infrastructure-failure' })], /attempt 1 follows attempt 2/);
+  refused([run('opus-high', 'h07'), { ...run('opus-high', 'h09'), model: 'claude-other-9' }], /cell opus-high of benchmark version .* names two models, efforts or CLIs/);
+  refused([run('opus-high', 'h07'), { ...run('opus-high', 'h09'), effort: 'low' }], /names two models, efforts or CLIs/);
+  refused([run('opus-high', 'h07'), run('opus-high', 'h09', { timeoutMinutes: 90 })], /two time limits \(45 and 90 minutes\)/);
+  refused([run('opus-high', 'h07', { timeoutMinutes: 90 })], /ran with a time limit of 90 minutes; benchmark .* has 45/);
+  assert.equal(buildReport([run('opus-high', 'h07', { smoke: true, timeoutMinutes: 5 }), run('opus-high', 'h07')], cells).versions[0].runs, 2, 'a smoke run may have another limit: it is never counted');
+  const waiting = run('opus-high', 'h11', { status: 'needs-review' });
+  const review = (runId, decision = 'cleared') => ({ schema: 1, kind: 'review', runId, decision, note: 'x', reviewedAt: '2026-11-28T00:00:00.000Z', verdictVisibleToReviewer: true });
+  refused([waiting, review(waiting.runId), review(waiting.runId, 'contaminated')], /has two review lines: a run is reviewed once/);
+  refused([waiting, review('no-such-run')], /a review line names run no-such-run, which is not in the ledger/);
+  refused([run('opus-high', 'h07'), review(run('opus-high', 'h07').runId, 'contaminated')], /which does not need a review/);
+  const cleared = collect([waiting, review(waiting.runId)])[0].final;
+  assert.deepEqual([cleared.status, cleared.reviewed], ['passed', 'cleared']);
+  // a line after a needs-review one does not replace it: the run waits for the person
+  assert.deepEqual(collect([waiting, run('opus-high', 'h11', { attempt: 2 })])[0].final.status, 'needs-review');
+
+  const dir = temp();
+  writeFileSync(join(dir, LEDGER_FILE), JSON.stringify({ ...good, verdictSource: null }) + '\n');
+  const cli = spawnSync(process.execPath, [join(here, 'report.mjs'), '--results', dir], { encoding: 'utf8' });
+  assert.deepEqual([cli.status, cli.stdout], [1, '']);
+  assert.match(cli.stderr, /the ledger is refused/);
+  cleanup(dir);
+});
+
+test('report: results of different benchmark versions are never mixed in one table', () => {
+  const OTHER = 'd'.repeat(64);
+  const lines = [...cells.tasks.map((task) => ledgerRun('opus-high', task, { usd: 4 })), ...cells.tasks.map((task) => ledgerRun('opus-high', task, { usd: 1, version: 'ts2dev-cell-0', fingerprint: OTHER, passed: task !== 'h16' })),
+    { ...ledgerRun('opus-high', 'h07', { version: 'ts2dev-cell-0', fingerprint: OTHER }), model: 'vendor-new-1', cell: 'newmodel-high', runId: 'n1' }];
+  const records = collect(lines);
+  assert.throws(() => aggregate(records, 'opus-high', cells.tasks), /never put into one table/);
+  const report = buildReport(lines, cells);
+  assert.deepEqual(report.versions.map((v) => [v.benchmarkVersion, v.current, v.runs]), [[BENCHMARK_VERSION, true, 10], ['ts2dev-cell-0', false, 11]]);
+  const [now, old] = report.versions;
+  assert.deepEqual([now.cells.find((c) => c.cell === 'opus-high').all.cost, old.cells.find((c) => c.cell === 'opus-high').all.cost], [{ lower: 40, upper: 40 }, { lower: 10, upper: 10 }]);
+  assert.deepEqual([now.cells.find((c) => c.cell === 'opus-high').all.passed, old.cells.find((c) => c.cell === 'opus-high').all.passed], [10, 9]);
+  assert.deepEqual([old.hypotheses, old.stage3], [null, null], 'hypotheses are judged within the current version only');
+  assert.deepEqual(old.cells.map((c) => c.cell), ['opus-high', 'newmodel-high'], 'a cell cells.json no longer lists is still shown from its own lines');
+  assert.match(formatReport(report), /=== benchmark ts2dev-cell-0 \(another benchmark version: shown apart/);
+  assert.match(formatMarkdown(report), /^## 벤치마크 `ts2dev-cell-0` \(다른 벤치마크 버전\)$/m);
+  assert.throws(() => collect([ledgerRun('opus-high', 'h07'), ledgerRun('opus-high', 'h09', { fingerprint: OTHER })]), /has two fingerprints/);
+
+  // Another version: the report has only the ledger. Its denominators are the task-set sizes the lines record, not
+  // the tasks that happen to have a line: three runs of a ten-task set are 3/10, and no cell is complete.
+  const few = ['h07', 'h15', 'h16'].map((task) => ledgerRun('opus-high', task, { version: 'ts2dev-cell-0', fingerprint: OTHER }));
+  const partial = buildReport(few, cells).versions.find((v) => v.benchmarkVersion === 'ts2dev-cell-0');
+  const row = partial.cells.find((c) => c.cell === 'opus-high');
+  assert.deepEqual([row.all.counted, row.all.expected, row.all.complete, row.all.passed], [3, 10, false, 3]);
+  assert.deepEqual([row.small.expected, row.small.counted], [cells.sizes.small.length, 1]);
+  assert.equal(partial.denominators, 'the task-set sizes recorded in the ledger lines');
+  assert.match(formatReport(buildReport(few, cells)), /opus-high\s+claude-opus-5-5\s+high\s+9\.9\.9\s+2026-11-27\s+3\/10\s+3\/10/);
+  // lines that do not record the sizes (an older harness): nothing is called complete, and the table says so
+  const bare = few.map((line) => ({ ...line, taskSet: undefined }));
+  const unknown = buildReport(bare, cells).versions.find((v) => v.benchmarkVersion === 'ts2dev-cell-0');
+  assert.deepEqual([unknown.cells[0].all.expected, unknown.cells[0].all.complete, unknown.cells[0].all.counted], [null, false, 3]);
+  assert.match(unknown.denominators, /^not recorded/);
+  assert.match(formatReport(buildReport(bare, cells)), /\s3\/\?\s+3\/\?/);
+  assert.match(formatMarkdown(buildReport(bare, cells)), /어느 칸도 다 채워졌다고 보지 않습니다/);
+  // a private set records its own sizes
+  const privateLines = [{ ...ledgerRun('opus-high', 'h07', { version: 'private-next-1', fingerprint: OTHER }), task: 'p-0123456789', size: 'small', taskSet: { tasks: 2, sizes: { small: 1, large: 1 } }, privateTaskSet: true }];
+  const own = buildReport(privateLines, cells).versions.find((v) => v.benchmarkVersion === 'private-next-1').cells[0];
+  assert.deepEqual([own.all.counted, own.all.expected, own.all.complete, own.small.expected, own.small.complete], [1, 2, false, 1, true]);
+});
+
+// ---- freeze ------------------------------------------------------------------------------------------------------
+
+test('freeze: the pre-registered part of PROTOCOL.md excludes only the status line and the two sections filled in later', () => {
+  const text = ['# t', '- 상태: 초안', '- 상태: 둘째 줄', '## 1. a', 'rule', `${FILLED_LATER[0]} (운영자)`, 'setting', '## 5. b', 'rule 2', FILLED_LATER[1], 'deviation', `${FILLED_LATER[1]}`, 'second block'].join('\n');
+  assert.equal(protocolRules(text), ['# t', '- 상태: 둘째 줄', '## 1. a', 'rule', '## 5. b', 'rule 2', FILLED_LATER[1], 'second block'].join('\n'));
+  const protocol = readFileSync(join(here, 'PROTOCOL.md'), 'utf8');
+  for (const heading of FILLED_LATER) assert.equal(protocol.split('\n').filter((line) => line.startsWith(heading)).length, 1, `${heading} appears once`);
+  assert.match(protocol, /^- 상태: /m);
+  assert.notEqual(protocolRules(protocol), protocol);
+
+  const now = snapshot();
+  for (const tool of ['audit.mjs', 'claude-usage.mjs', 'codex-usage.mjs', 'lib.mjs', 'report.mjs', 'run-cell.mjs', 'run-stage.mjs']) assert.match(now.tools[tool], /^[0-9a-f]{64}$/);
+  assert.equal(Object.keys(now.tools).some((name) => name.includes('test') || name === 'freeze.mjs'), false);
+  for (const key of ['PROTOCOL.md:rules', 'prompt.txt', 'version.json']) assert.match(now[key], /^[0-9a-f]{64}$/);
+  assert.match(now.cells.benchmark, /^[0-9a-f]{64}$/);
+  const declared = readJson(join(here, 'cells.json'));
+  assert.deepEqual([Object.keys(now.cells.models).length, Object.keys(now.prices.models).length, Object.keys(now.cells.hypotheses).length], [Object.keys(declared.models).length, Object.keys(prices.models).length, declared.hypotheses.length]);
+  // the candidate records the checker reads at score time are part of the record, and must be the ones task set 2 froze
+  assert.equal(now.taskset2.candidates, readJson(join(here, '..', 'taskset-2', 'FROZEN.json')).candidates.sha256);
+  assert.deepEqual(freezeProblems(now), []);
+  assert.deepEqual(freezeProblems({ ...now, taskset2: { ...now.taskset2, candidates: 'x' } }), ['../taskset-2/candidates is not the tree ../taskset-2/FROZEN.json records']);
+  assert.deepEqual(differences(now, { ...now, taskset2: { ...now.taskset2, candidates: 'x' } }).fixed, ['taskset2/candidates']);
+  assert.match(now.taskset2.freezeId, /^[0-9a-f]{12}$/);
+  assert.equal(now.taskset2.template, readJson(join(here, '..', 'taskset-2', 'FROZEN.json')).template.sha256, 'the template is the frozen one');
+  assert.deepEqual(differences(now, now), { fixed: [], later: [], added: [] });
+  assert.deepEqual(differences(null, now).fixed.length, 1);
+  const changed = { ...now, prices: { ...now.prices, rest: 'x' }, 'PROTOCOL.md': 'y', tools: { ...now.tools, 'report.mjs': 'z' } };
+  const changed2 = { ...changed, tools: { ...changed.tools, 'run-cell.mjs': 'z', 'audit.mjs': 'z' } };
+  // report.mjs holds the verdict rules, the choice of replicates and the stage 3 selection: it is a fixed tool
+  assert.deepEqual(READING_TOOLS, ['claude-usage.mjs', 'codex-usage.mjs']);
+  assert.deepEqual(differences(now, changed), { fixed: ['prices.json (rules)', 'tools/report.mjs'], later: ['PROTOCOL.md'], added: [] }, 'a change of the report after the freeze fails the check');
+  assert.deepEqual(differences(now, changed2).fixed, ['prices.json (rules)', 'tools/audit.mjs', 'tools/report.mjs', 'tools/run-cell.mjs']);
+  assert.deepEqual(differences(now, { ...now, tools: { ...now.tools, 'codex-usage.mjs': 'z' } }), { fixed: [], later: ['tools/codex-usage.mjs'], added: [] }, 'a reading tool is reported, not failed');
+  // the report says what state the freeze record is in, and is refused by nothing when there is none yet
+  const state = freezeState();
+  assert.deepEqual([state.ok, state.hypotheses === null], existsSync(join(here, 'FROZEN.json')) ? [freezeCheck().ok, false] : [false, true]);
+  assert.ok(state.messages.length > 0);
+  // a model added after the freeze is reported and allowed; a frozen model, the tasks or the isolation must not change
+  const withModel = { ...now, cells: { ...now.cells, models: { ...now.cells.models, nova: 'n' } }, prices: { ...now.prices, models: { ...now.prices.models, 'vendor-nova-1': 'p' } } };
+  assert.deepEqual(differences(now, withModel), { fixed: [], later: [], added: ['cells.json models/nova', 'prices.json models/vendor-nova-1'] });
+  assert.deepEqual(differences(now, { ...now, cells: { ...now.cells, benchmark: 'b', models: { ...now.cells.models, haiku: 'h' } } }).fixed, ['cells.json (tasks, sizes, run or cli)', 'cells.json models/haiku']);
+  const dir = temp(); const raw = readJson(join(here, 'cells.json'));
+  writeFileSync(join(dir, 'a.json'), JSON.stringify(raw)); writeFileSync(join(dir, 'b.json'), JSON.stringify({ ...raw, note: 'another note', models: { ...raw.models, nova: { id: 'x' } } }));
+  assert.equal(cellsParts(join(dir, 'a.json')).benchmark, cellsParts(join(dir, 'b.json')).benchmark);
+  cleanup(dir);
+});
+
+test('repository files of this folder hold no local path, and the held-out task files are never named for reading', () => {
+  for (const name of readdirSync(here)) {
+    const text = readFileSync(join(here, name), 'utf8');
+    assert.equal(/\/Users\/|\/home\/[a-z]/.test(text), false, `${name} holds a local path`);
+    assert.equal(text.includes(homedir()), false, `${name} holds the home directory`);
+    if (name.endsWith('.mjs') && !name.endsWith('.test.mjs')) assert.equal(/tasks-heldout|main-prompt-heldout/.test(text), false, `${name} names a held-out file`);
+  }
+  for (const name of ['PROTOCOL.md', 'README.md', 'ADDING_A_MODEL.md', 'version.json', 'cells.json', 'prices.json', 'prompt.txt']) assert.ok(existsSync(join(here, name)), name);
+  assert.equal(existsSync(join(here, 'FROZEN.json')) && !/^- 상태: 고정/m.test(readFileSync(join(here, 'PROTOCOL.md'), 'utf8')), false, 'a freeze record without the status line saying so');
+  assert.equal(parseJsonl('{"a":1}\nnot json\n\n[1]\n3\n').badLines, 2);
+});
