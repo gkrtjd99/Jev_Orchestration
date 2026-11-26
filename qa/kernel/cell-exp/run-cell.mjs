@@ -126,7 +126,12 @@ export function verifyRun({ cells, cell, claude = null, codex = null }) {
     const extraTools = (init?.tools ?? []).filter((tool) => !c.tools.includes(tool));
     if (extraTools.length) problems.push(`tools beyond the requested set: ${extraTools.map((tool) => String(tool).slice(0, 40)).slice(0, 12).join(', ')}`);
     if (init?.mcpServers) problems.push(`${init.mcpServers} MCP server(s) in the session`);
-    if (init?.plugins) problems.push(`${init.plugins} plugin(s) in the session`);
+    // --safe-mode keeps the plugins built into the CLI ('claude --help'); they are declared in cells.json. Any other plugin is user-level.
+    const builtin = c.builtinPlugins ?? [], pluginNames = init?.pluginNames ?? null;
+    const extraPlugins = pluginNames ? pluginNames.filter((name) => !builtin.includes(name)) : [];
+    if (extraPlugins.length) problems.push(`plugin(s) beyond the declared built-in set: ${extraPlugins.slice(0, 12).join(', ')}`);
+    else if (init?.plugins && !pluginNames) problems.push(`${init.plugins} plugin(s) in the session`);
+    else if (init?.plugins) warnings.push(`${init.plugins} built-in plugin(s) in the session`);
     if (init?.skills) problems.push(`${init.skills} skill(s) in the session`);
     // Agent definitions cannot be started without the sub-agent tool (not in the tool list); a sub-agent message is a problem above.
     if (init?.agents) warnings.push(`${init.agents} agent definition(s) listed by the session`);

@@ -24,7 +24,8 @@
       "permissionMode": "acceptEdits",
       "settingSources": "local",
       "restricted": true,
-      "denyRead": true
+      "denyRead": true,
+      "builtinPlugins": ["cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy", "cc-plugin-plugin-authoring", "cc-plugin-easel"]
     },
     "codex": {
       "sandbox": "workspace-write",

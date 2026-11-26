@@ -33,6 +33,7 @@ export function readClaudeStream(rows) {
         sandboxEnabled: typeof row.sandbox_enabled === 'boolean' ? row.sandbox_enabled : null, version: row.claude_code_version ?? null,
         apiKeySource: row.apiKeySource ?? null, tools: Array.isArray(row.tools) ? row.tools : null,
         mcpServers: Array.isArray(row.mcp_servers) ? row.mcp_servers.length : null, plugins: Array.isArray(row.plugins) ? row.plugins.length : null,
+        pluginNames: Array.isArray(row.plugins) ? row.plugins.map((p) => String(typeof p === 'string' ? p : p?.name ?? '?').slice(0, 60)) : null,
         agents: Array.isArray(row.agents) ? row.agents.length : null, skills: Array.isArray(row.skills) ? row.skills.length : null,
         fastMode: row.fast_mode_state ?? null,
       };
