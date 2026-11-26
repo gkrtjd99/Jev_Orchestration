@@ -75,7 +75,14 @@ L의 후보는 light `xhigh`와 light `max` 둘이고 stub은 첫 후보만 고�
 | 채점기 | `../taskset-2/checkers/check.mjs` (해시는 `../taskset-2/FROZEN.json`) |
 | 가격 | `prices.json` (정가, 출처와 확인 날짜 포함) |
 | 기준 registry | `../routing-exp/base-registry.json` (light = `sonnet`, standard·strategic = `opus`) |
-| 제품 커밋, 데스크톱 버전, Main 모델·effort | 실행 세션이 기입 |
+| 제품(`orchestration/`) | 트리 `78107ae0d32e`, 버전 3.2.0. R은 이 트리에서, L은 이 트리의 패치된 사본에서 일회용 홈에 설치 |
+| 실험 자료 커밋 | `9277a37` (`freeze.mjs --check --strict` 통과: prices.json `1cc830828714`, session-prompt.txt `27f4ee82818e`, 과제 세트 2 `d2223e39cd4f`) |
+| 데스크톱 환경 | Agent SDK `0.3.330`(준비한 세션의 환경 변수 기준. 실제 값은 기록에서 확인) |
+| Main 모델·effort | 시작하는 세션의 값을 상속: `claude-fable-5-2`, 앞선 세션들에서 관측된 effort는 `medium`. 실제 값은 실행 뒤 기록에서 확인 |
+| 설치 확인(`make-arm-config.mjs --verify`) | R: `ok: true`, hook runtime은 저장소의 제품, 프로필 파일 27개. L: `ok: true`, hook runtime은 패치된 사본, 프로필 파일 9개 |
+| 설치된 `.env`의 이름 | `TYPESAFE_API_KEY`, `JEV_ALLOW_EGRESS=true`, `JEV_MODE=active`, `JEV_SKILLS_MODE=off`, `JEV_SUPERVISOR_MODE=off`, `JEV_EVALUATION_CONTEXT=desktop-auto-v1`. `JEV_MODEL` 줄은 없음(제품 기본값). 키는 앱이 물려받는 환경의 것이 쓰임(`keyFromEnvironment: true`) |
+| `preflight.mjs` | 프로필 27개를 사용자 수준 agents 폴더에 복사한 뒤 `ok: true`, 문제 0건, 덮어쓰는 환경 변수 0개 |
+| 세션 시작 | N, R, L 순서로 잇달아 시작. 실제 시각은 기록의 첫 행에서 읽어 결과에 적음 |
 | 사용자 수준 `~/.claude/agents`의 `jev4_*` 파일 | arm R의 집합(소유자 승인 뒤 복사, 실험 뒤 제거) |
 
 ## 4. 세션 시작 글
