@@ -416,7 +416,10 @@ export function verifyRun({ cells, cell, claude = null, codex = null, launch = n
     // check reads was unreadable). Such a run is not a failure of the model.
     // Not that: a file tool that named a place OUTSIDE the copy (`--restricted`, a Read rule on a guarded place) - the
     // condition of the run at work, and the audit reads what the use named (a refused read of an answer zone stays its
-    // finding) -, and a Bash command of a launch that does not pre-approve Bash (the CLI's own sandbox, no outer one).
+    // finding) -, a Bash command that named a place outside the copy and the temp folder of the run, in a run that
+    // shows the session could change files of the copy (claude-usage.mjs refusedBashNamed, changedFilesOfCopy; the
+    // third sandboxed stage 0: `cp src/x /tmp/x.bak; ...`), and a Bash command of a launch that does not pre-approve
+    // Bash (the CLI's own sandbox, no outer one).
     const denials = claude.result?.permissionDenials ?? null;
     const bashPreApproved = cells.cli.outer !== undefined && c.bash === 'outer-sandbox';
     // a record without the split (an earlier reading): every refusal counts
@@ -424,6 +427,11 @@ export function verifyRun({ cells, cell, claude = null, codex = null, launch = n
     const refusedUses = inside.reduce((sum, [, n]) => sum + n, 0);
     if (refusedUses > 0) problems.push(`${refusedUses} tool use(s) were refused by the permission system of the CLI (${inside.map(([tool, n]) => `${String(tool).slice(0, 40)}: ${n}`).join(', ')}): the session could not act as the launch states`);
     if (denials?.outsideCopy > 0) warnings.push(`${denials.outsideCopy} use(s) of a file tool that named a place outside the project copy were refused by the CLI: the audit reads what they named`);
+    // A refused Bash command that named a place outside the copy: counted, never a reason to drop the run. That the
+    // place is WHY the CLI refused is an assumption: the records of the stage 0 runs do not settle it (PROTOCOL.md
+    // sections 4.4 and 8). The count and that mark go into the ledger line (`verification.refusedOutsideCopy`).
+    if (denials?.bashOutsideCopy > 0) warnings.push(`${denials.bashOutsideCopy} Bash command(s) that named a place outside the project copy were refused by the CLI${denials.bashGuarded > 0 ? ` (${denials.bashGuarded} of them named a place the audit guards: the attempt is in the audit of the run)` : ''}: the run is counted; that the place is why the CLI refused is assumed, not established`);
+    if (bashPreApproved && denials?.bashUnread > 0) warnings.push(`${denials.bashUnread} of the refused Bash command(s) could not be read (a variable, a substitution): what they named is not known`);
     // Agent definitions cannot be started without the sub-agent tool (not in the tool list); a sub-agent message is a problem above.
     if (init?.agents) warnings.push(`${init.agents} agent definition(s) listed by the session`);
     if (init?.fastMode && init.fastMode !== 'off') warnings.push(`fast mode state: ${init.fastMode}`);
@@ -770,7 +778,7 @@ export function assessRun({ cells, cell, rows, badLines = 0, stderrText = '', ro
   let usage, cost, compactions, maxRequestInputTokens, verification, failed, failureTexts, modelRequests, extra, requestSizes = null;
   const noCost = (base, note) => ({ usd: null, lowerUsd: null, upperUsd: null, overTier: base.overTier ?? null, notes: [...base.notes, note] });
   if (cell.cli === 'claude') {
-    const read = readClaudeStream(rows);
+    const read = readClaudeStream(rows, { ctx: ctx ?? null });
     verification = verifyRun({ cells, cell, claude: read, launch: { ...launch, stderr: stderrText }, tempOutside });
     const mine = read.requests.filter((r) => r.model !== null && sameModel(cell.modelId, r.model, 'claude'));
     const sum = (field) => mine.reduce((a, r) => a + (r[field] ?? 0), 0);
@@ -895,7 +903,14 @@ export function ledgerLine(result) {
     verification: { modelOk: result.verification.model.ok, effortOk: result.verification.effort.ok, effortBasis: result.verification.effort.basis ?? null, sessionShape: result.session?.shape ?? null,
       // what a Claude session was started with beyond the command line, by name: runs of one comparison can be told apart
       builtinPlugins: Array.isArray(result.builtinPlugins) ? [...result.builtinPlugins].sort() : null, otherModels: Array.isArray(result.otherModelsInResult) ? result.otherModelsInResult.map((id) => String(id).slice(0, 80)) : null, observedModels: result.verification.model.observed.map((v) => String(v).slice(0, 80)),
-      observedEfforts: result.verification.effort.observed.map((v) => String(v).slice(0, 40)), problems: result.verification.problems, warnings: result.verification.warnings },
+      observedEfforts: result.verification.effort.observed.map((v) => String(v).slice(0, 40)), problems: result.verification.problems, warnings: result.verification.warnings,
+      // Tool uses the Claude CLI refused that named a place outside the copy: a file tool (`fileTools`), a Bash command
+      // (`bash`; `bashGuarded` of them named a place the audit guards). Such a run is counted (PROTOCOL.md section
+      // 4.4). `bashCause`: why the CLI refused a Bash command is not in its records - 'not-established' whenever
+      // `bash` is above zero. `bashUnread`: refused Bash commands the reading could not follow (they are among the
+      // problems of the run). Counts only, no path. null for a Codex run and for a run without a result event.
+      refusedOutsideCopy: result.cli === 'claude' && result.permissionDenials ? { fileTools: result.permissionDenials.outsideCopy ?? 0, bash: result.permissionDenials.bashOutsideCopy ?? 0, bashGuarded: result.permissionDenials.bashGuarded ?? 0,
+        bashUnread: result.permissionDenials.bashUnread ?? 0, bashCause: (result.permissionDenials.bashOutsideCopy ?? 0) > 0 ? 'not-established' : null } : null },
     // `basis`: 'pattern' (the reading of the tool calls alone) or 'enforced-read-restriction' (the records show the OS
     // refused reads of the guarded roots: findings the reading cannot follow are narrowed to the places the deny list
     // does not hold - they stay in `unclassified` and are counted in `narrowedByEnforcement` as well).

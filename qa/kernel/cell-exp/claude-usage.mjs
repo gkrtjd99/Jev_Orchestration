@@ -22,6 +22,7 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { usageOfRows } from '../cost-exp/usage.mjs';
+import { classifyPath, claudeToolResults, deniedToolUses, scanCommand } from './audit.mjs';
 import { parseJsonl, round6 } from './lib.mjs';
 
 const KNOWN_TYPES = new Set(['system', 'assistant', 'user', 'result', 'stream_event', 'rate_limit_event', 'tool_progress']);
@@ -52,7 +53,57 @@ export function namesPlaceOutside(denial, projectDir) {
   return at !== root && !at.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
-export function readClaudeStream(rows) {
+/**
+ * What a refused Bash command (an entry of `permission_denials`) named, read by the audit's own reading of a command
+ * (audit.mjs scanCommand with the places of the run, `ctx`): the pattern of a search and the script of sed are not
+ * paths there, an absolute path is one only when it starts with an entry of the root or lies in a known place, and a
+ * literal path is found whatever else the command holds (`B=/tmp/x; cp a "$B"`, `/tmp/x.$$.bak`).
+ *   'guarded'  a place the audit guards (a checker, another run, the folders above the copy ...): the attempt is the
+ *              audit's finding
+ *   'outside'  any other place outside the copy and the temp folder of the run that is not a place of the system's
+ *              tools (`/usr/bin/env`, `/dev/null`: commands that name those ran in every stored run)
+ *   'unread'   no such place in the text, and the reading cannot follow the command (a variable, a substitution, a
+ *              quote that does not end): what it named is not known
+ *   'inside'   every word stays inside the copy; also when the places of the run are not given (`ctx` null)
+ * The refusal text of the CLI (2.1.332) repeats the parts of the command and names no path of its own, so the command
+ * is what is read. WHY the CLI refused is not in the records (PROTOCOL.md section 8).
+ */
+export function refusedBashNamed(denial, projectDir, ctx = null) {
+  const command = denial?.tool_name === 'Bash' ? denial?.tool_input?.command : null;
+  if (typeof command !== 'string' || typeof projectDir !== 'string' || !projectDir || !ctx) return 'inside';
+  const accesses = scanCommand(command, { cwd: projectDir, ctx, grants: false }).accesses;
+  const verdicts = accesses.filter((access) => typeof access.path === 'string').map((access) => classifyPath(access.path, ctx).verdict);
+  if (verdicts.includes('contaminated')) return 'guarded';
+  if (verdicts.includes('unclassified')) return 'outside';
+  return accesses.some((access) => access.unclassified === 'dynamic path') ? 'unread' : 'inside';
+}
+
+// The commands and tools whose refusal marked the one stored stage 0 in which the sessions could not act as launched
+// (harness 1.7.1: every Edit and every Bash command with one of these words was refused, in all four Claude runs).
+const CHANGES_FILES = /(?:^|[;&|({\n]|\b(?:then|do|else))\s*(?:cp|mv|rm|rmdir)\s/;
+const EDITING_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit']);
+/**
+ * True when the stream shows that this session could change files of the copy: a use of Edit, Write or NotebookEdit
+ * on a file inside `projectDir`, or a Bash command with `cp`, `mv`, `rm` or `rmdir` as a command word, that the CLI
+ * did not refuse and that has a result which is not an error. Without one, a refused Bash command of the run is not
+ * put down to the place it named: the session may be one that could not act as the launch states.
+ */
+export function changedFilesOfCopy(rows, projectDir) {
+  if (typeof projectDir !== 'string' || !projectDir) return false;
+  const refused = deniedToolUses(rows), results = claudeToolResults(rows);
+  for (const row of rows) {
+    if (row.type !== 'assistant' || !Array.isArray(row.message?.content)) continue;
+    for (const block of row.message.content) {
+      if (block?.type !== 'tool_use' || typeof block.id !== 'string' || refused.has(block.id) || results.get(block.id)?.isError !== false) continue;
+      if (EDITING_TOOLS.has(block.name) && typeof block.input?.file_path === 'string' && isAbsolute(block.input.file_path) && !namesPlaceOutside({ tool_name: block.name, tool_input: block.input }, projectDir)) return true;
+      if (block.name === 'Bash' && typeof block.input?.command === 'string' && CHANGES_FILES.test(block.input.command)) return true;
+    }
+  }
+  return false;
+}
+
+/** `ctx`: the places of the run (audit.mjs auditContext), for what a refused Bash command named; null when not known. */
+export function readClaudeStream(rows, { ctx = null } = {}) {
   const byId = new Map(); const eventTypes = {}; const unknownTypes = {}; const usageFields = new Set(); const errors = [];
   let init = null, result = null, compactions = 0, anon = 0, subagentRows = 0, initCount = 0, resultCount = 0, deniedRows = 0;
   const inits = [], results = [];
@@ -95,7 +146,7 @@ export function readClaudeStream(rows) {
         totalCostUsd: num(row.total_cost_usd), modelUsage: row.modelUsage && typeof row.modelUsage === 'object' ? row.modelUsage : null,
         origin: typeof row.origin?.kind === 'string' ? row.origin.kind.slice(0, 40) : null, terminalReason: typeof row.terminal_reason === 'string' ? row.terminal_reason.slice(0, 40) : null,
         fastMode: row.fast_mode_state ?? null, serviceTier: typeof row.usage?.service_tier === 'string' ? row.usage.service_tier : null,
-        denials: denials.map((d) => ({ tool: String(d?.tool_name ?? '?').slice(0, 40), outsideCopy: namesPlaceOutside(d, projectDir) })),
+        denials: denials.map((d) => ({ tool: String(d?.tool_name ?? '?').slice(0, 40), outsideCopy: namesPlaceOutside(d, projectDir), bash: d?.tool_name === 'Bash' ? refusedBashNamed(d, projectDir, ctx) : null })),
         // the one request the result event itself details: the last of the turn, with its real output count
         lastRequest: Array.isArray(row.usage?.iterations) && row.usage.iterations.length === 1 ? { output: num(row.usage.iterations[0]?.output_tokens) } : null });
       if (row.is_error === true && typeof row.result === 'string') errors.push(row.result.slice(0, 500));
@@ -125,13 +176,25 @@ export function readClaudeStream(rows) {
   // One record for the run. Cumulative fields come from the last result; per-turn fields are summed or joined.
   if (results.length) {
     const last = results.at(-1), sumOf = (field) => (results.some((r) => r[field] === null) ? null : results.reduce((a, r) => a + r[field], 0));
-    const byTool = {}, insideByTool = {}; let outsideCopy = 0;
-    for (const r of results) for (const d of r.denials) { byTool[d.tool] = (byTool[d.tool] ?? 0) + 1; if (d.outsideCopy) outsideCopy += 1; else insideByTool[d.tool] = (insideByTool[d.tool] ?? 0) + 1; }
+    const byTool = {}, insideByTool = {}; let outsideCopy = 0, bashOutsideCopy = 0, bashGuarded = 0, bashUnread = 0;
+    // A refused Bash command is put down to the place it named only in a run that shows the session could act as the
+    // launch states: no use of another tool inside the copy was refused (an Edit of a file of the copy), AND a use
+    // that changes files of the copy went through (changedFilesOfCopy). Both failed in the stage 0 of harness 1.7.1.
+    const actedAsStated = !results.some((r) => r.denials.some((d) => d.tool !== 'Bash' && !d.outsideCopy)) && changedFilesOfCopy(rows, projectDir);
+    for (const r of results) for (const d of r.denials) {
+      byTool[d.tool] = (byTool[d.tool] ?? 0) + 1;
+      if (d.outsideCopy) outsideCopy += 1;
+      else if ((d.bash === 'outside' || d.bash === 'guarded') && actedAsStated) { bashOutsideCopy += 1; if (d.bash === 'guarded') bashGuarded += 1; }
+      else { insideByTool[d.tool] = (insideByTool[d.tool] ?? 0) + 1; if (d.bash === 'unread') bashUnread += 1; }
+    }
     result = { subtype: last.subtype, isError: results.some((r) => r.isError), numTurns: sumOf('numTurns'), durationMs: sumOf('durationMs'), totalCostUsd: last.totalCostUsd, modelUsage: last.modelUsage,
       turns: results.length, origins: results.map((r) => r.origin ?? 'prompt'), terminalReason: last.terminalReason, fastMode: last.fastMode, serviceTier: last.serviceTier,
       // `outsideCopy`: refused uses of a file tool that named a place outside the folder the session worked in (the
-      // condition of the run at work: --restricted, a Read rule). `insideByTool`: every other refused use.
-      permissionDenials: { total: results.reduce((a, r) => a + r.denials.length, 0), byTool, outsideCopy, insideByTool } };
+      // condition of the run at work: --restricted, a Read rule). `bashOutsideCopy`: refused Bash commands that named
+      // a place outside the copy and the temp folder of the run (refusedBashNamed), in a run that shows the session
+      // could act as stated; `bashGuarded`: how many of those named a place the audit guards. `insideByTool`: every
+      // other refused use; `bashUnread`: how many of those are Bash commands the reading could not follow.
+      permissionDenials: { total: results.reduce((a, r) => a + r.denials.length, 0), byTool, outsideCopy, bashOutsideCopy, bashGuarded, bashUnread, insideByTool } };
   }
   // Every init event of one stream must describe the same session.
   const shape = (i) => JSON.stringify([i.model, i.effort, i.permissionMode, i.sandboxEnabled, i.tools, i.mcpServers, i.pluginNames, i.skills, i.agents, i.effortFlags]);

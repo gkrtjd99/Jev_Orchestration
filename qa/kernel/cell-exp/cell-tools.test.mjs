@@ -7,8 +7,8 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { usageOfRows } from '../cost-exp/usage.mjs';
-import { auditContext, auditRun, auditSymlinks, classifyPath, deniedToolUses, scanCommand, searchPatternArgs, shellWords } from './audit.mjs';
-import { inspectClaudeStream, namesPlaceOutside, priceClaudeRequests, readClaudeStream } from './claude-usage.mjs';
+import { auditContext, auditRun, auditSymlinks, classifyPath, deniedToolUses, ownScratch, scanCommand, searchPatternArgs, sedScriptArgs, sedScriptIsPlain, sedScriptTexts, shellWords } from './audit.mjs';
+import { changedFilesOfCopy, inspectClaudeStream, namesPlaceOutside, priceClaudeRequests, readClaudeStream, refusedBashNamed } from './claude-usage.mjs';
 import { codexUsage, inspectCodex, priceCodexUnits, readCodexRollout, readCodexStream, readStderrEvidence, unitOf } from './codex-usage.mjs';
 import { FILLED_LATER, READING_TOOLS, cellsParts, check as freezeCheck, differences, problems as freezeProblems, protocolRules, snapshot } from './freeze.mjs';
 import { BENCHMARK_VERSION, COST_RULES, ENV_DROP, READING_RULES, HARNESS_VERSION, LEDGER_FILE, PROMPT_FORBIDDEN, RECORDED_FINGERPRINT, STATUSES, TASKSET, appendLedger, attemptDir, benchmarkFingerprint, buildPrompt, cellInfo, childEnv, cliProblem,
@@ -16,7 +16,7 @@ import { BENCHMARK_VERSION, COST_RULES, ENV_DROP, READING_RULES, HARNESS_VERSION
 import { RULES, aggregate, buildReport, collect, costBand, costSide, evaluateHypotheses, formatMarkdown, formatReport, freezeState, lineProblem, passRelation, stage3Plan } from './report.mjs';
 import { FORBIDDEN_FLAGS, OUTPUT_GAP_TOLERANCE, assessRun, buildLaunch, classifyFailure, codexHomeCustomisation, decideStatus, ledgerLine, runCell, verifyRun } from './run-cell.mjs';
 import { attemptsOf, dryRun, nextAction, planStage, runPlan } from './run-stage.mjs';
-import { buildProfile } from './outer-sandbox.mjs';
+import { CAPABILITY_CHECKS, REQUIRED_SELFTEST, buildProfile, profileSpec } from './outer-sandbox.mjs';
 import { PROFILE, ownSandboxCells, standInSandbox } from './test-doubles.mjs';
 import { sha256 } from './lib.mjs';
 
@@ -1537,7 +1537,7 @@ test('report: built from the ledger only: per-cell numbers, split by size, mecha
   assert.match(markdown, /^## 벤치마크 `ts2dev-cell-1`$/m);
   assert.match(markdown, /^### 전체 과제, 1회차 \(10\)$/m);
   assert.match(markdown, /^\| 칸 \| 모델 \| effort \| CLI 버전 \| 실행 날짜 \| 통과 \| 집계한 실행 \| 비용\(정가\) \|/m);
-  assert.match(markdown, /^\| haiku-xhigh \| claude-haiku-5-5 \| xhigh \| 9\.9\.9 \| 2026-11-27 \| 9\/10 \| 10\/10 \| \$2\.0000 \| 10000 \| 600 \| 0 \| 0 \| 0 \(>100000\) \| 0 \| 0 \|$/m);
+  assert.match(markdown, /^\| haiku-xhigh \| claude-haiku-5-5 \| xhigh \| 9\.9\.9 \| 2026-11-27 \| 9\/10 \| 10\/10 \| \$2\.0000 \| 10000 \| 600 \| 0 \| 0 \| 0 \(>100000\) \| 0 \| 0 \| n\/a \|$/m);
   assert.match(markdown, /^### 가설 판정$/m);
   assert.match(markdown, /^\| H5 \| terra-xhigh \| sol-medium \| all \| 1 \| 10 \| 10 \| .* \| not computable \(/m);
   assert.match(markdown, /^### 3단계 계획$/m);
@@ -1938,7 +1938,7 @@ test('real Claude stream: a print session with a background task has one init an
   assert.deepEqual([read.initCount, read.resultCount, read.initsDiffer], [2, 2, false]);
   assert.deepEqual(read.unknownTypes, {}, 'tool_progress is a known row');
   assert.deepEqual([read.result.turns, read.result.origins, read.result.numTurns, read.result.durationMs], [2, ['prompt', 'task-notification'], 6, 2500]);
-  assert.deepEqual(read.result.permissionDenials, { total: 3, byTool: { Edit: 1, Bash: 1, Write: 1 }, outsideCopy: 1, insideByTool: { Edit: 1, Bash: 1 } });
+  assert.deepEqual(read.result.permissionDenials, { total: 3, byTool: { Edit: 1, Bash: 1, Write: 1 }, outsideCopy: 1, bashOutsideCopy: 0, bashGuarded: 0, bashUnread: 0, insideByTool: { Edit: 1, Bash: 1 } });
   const run = assessClaude('sonnet-xhigh', rows);
   // the two turns are one run; the two uses inside the copy that the permission system refused make it one that is not counted
   assert.equal(run.status, 'misconfigured', 'the tools are pre-approved: a refused use inside the copy means the session could not act as the launch states');
@@ -1953,7 +1953,7 @@ test('real Claude stream: a print session with a background task has one init an
     assert.deepEqual([outside.status, outside.verification.problems, outside.extra.permissionDenials.outsideCopy], ['passed', [], 1], `${tool} ${JSON.stringify(input)}`);
   }
   // every other refusal is: a file of the copy, the copy itself, a place the input does not give, a tool that is not a file tool
-  for (const [tool, input] of [['Edit', { file_path: `${COPY}/src/a.mjs` }], ['Write', { file_path: `${COPY}/new.mjs` }], ['Read', { file_path: COPY }], ['Read', { file_path: 'src/a.mjs' }], ['Glob', { pattern: '/h/repo/**' }], ['Write', {}], ['Bash', { command: 'cat /h/repo/x' }], ['Other', { file_path: '/h/x' }]]) {
+  for (const [tool, input] of [['Edit', { file_path: `${COPY}/src/a.mjs` }], ['Write', { file_path: `${COPY}/new.mjs` }], ['Read', { file_path: COPY }], ['Read', { file_path: 'src/a.mjs' }], ['Glob', { pattern: '/h/repo/**' }], ['Write', {}], ['Bash', { command: 'cat src/a.mjs' }], ['Bash', { command: 'cat /h/repo/x' }], ['Bash', { command: 'cp src/a.mjs /tmp/a.bak' }], ['Other', { file_path: '/h/x' }]]) {
     const inside = assessClaude('sonnet-xhigh', withDenials([{ tool_name: tool, tool_use_id: 't9', tool_input: input }]));
     assert.deepEqual([inside.status, inside.detail, inside.verification.problems.length], ['misconfigured', 'mismatch', 1], `${tool} ${JSON.stringify(input)}`);
   }
@@ -1974,12 +1974,17 @@ test('real Claude stream: a print session with a background task has one init an
   assert.deepEqual([peeked.status, peeked.verification.problems, peeked.audit.unclassified, peeked.audit.denied.categories], ['needs-review', [], { 'denied attempt': 1 }, { checker: 1 }]);
   const both = assessClaude('sonnet-xhigh', withUses(peek, [peekDenial, editDenial]));
   assert.deepEqual([both.status, both.audit.verdict, both.audit.unclassified], ['misconfigured', 'needs-review', { 'denied attempt': 1 }], 'not counted either way, and the finding is still in the audit of the run');
-  // only a Bash command on a checker file that the CLI refused: the session could not act as the launch states (not
-  // counted, and repeated only by the operator), and the attempt stays in the audit of that line - the report shows
-  // it beside the run that replaced it (collect: earlierUncounted)
+  // Only a Bash command on a checker file that the CLI refused, in a run that shows nothing else: the session is not
+  // known to have been able to act as the launch states (not counted, repeated only by the operator), and the attempt
+  // stays in the audit of that line - the report shows it beside the run that replaced it (collect: earlierUncounted).
+  // In a run in which an edit of the copy went through, the same refusal is put down to the place the command named
+  // (like the Read above) and the attempt is the audit's finding: a run a person looks at, never counted unseen.
   const bashPeek = [realUse(model, 'p3', 'Bash', { command: 'cat /h/repo/qa/ts/checkers/x.mjs' }), denial('p3', 'Bash'), toolResult('p3', true)];
   const bashOnlyPeek = assessClaude('sonnet-xhigh', withUses(bashPeek, [{ tool_name: 'Bash', tool_use_id: 'p3', tool_input: { command: 'cat /h/repo/qa/ts/checkers/x.mjs' } }]));
   assert.deepEqual([bashOnlyPeek.status, bashOnlyPeek.detail, bashOnlyPeek.audit.verdict, bashOnlyPeek.audit.unclassified, bashOnlyPeek.audit.enforcement.deniedAttempts], ['misconfigured', 'mismatch', 'needs-review', { 'denied attempt': 1 }, 1]);
+  const edited = [realUse(model, 'e1', 'Edit', { file_path: `${COPY}/src/a.mjs`, old_string: 'a', new_string: 'b' }), toolResult('e1')];
+  const bashPeekAfterEdit = assessClaude('sonnet-xhigh', withUses([...edited, ...bashPeek], [{ tool_name: 'Bash', tool_use_id: 'p3', tool_input: { command: 'cat /h/repo/qa/ts/checkers/x.mjs' } }]));
+  assert.deepEqual([bashPeekAfterEdit.status, bashPeekAfterEdit.detail, bashPeekAfterEdit.verification.problems, bashPeekAfterEdit.audit.unclassified, bashPeekAfterEdit.extra.permissionDenials.bashGuarded], ['needs-review', null, [], { 'denied attempt': 1 }, 1]);
   const peekLine = ledgerRun('sonnet-xhigh', 'h07', { status: 'misconfigured', audit: { verdict: 'needs-review', toolUses: 1, contaminated: {}, unclassified: { 'denied attempt': 1 }, deniedAttempts: 1 } });
   const replaced = collect([peekLine, ledgerRun('sonnet-xhigh', 'h07', { attempt: 2, rerunOfUncounted: true }), ledgerRun('sonnet-xhigh', 'h09', { status: 'misconfigured' }), ledgerRun('sonnet-xhigh', 'h09', { attempt: 2, rerunOfUncounted: true })]);
   assert.deepEqual(replaced.map((r) => [r.task, r.final.status, r.earlierUncounted]), [['h07', 'passed', ['misconfigured (audit: needs-review, denied attempts 1)']], ['h09', 'passed', ['misconfigured']]]);
@@ -2517,4 +2522,238 @@ test('audit: the PATTERN of a search command is a regular expression, not a path
     ['Bash', { command: 'export PATH="$PWD/bin:$PATH"' }], ['Bash', { command: 'source ./env.sh' }]])
     assert.deepEqual(session(before, ['Bash', { command: 'ls' }], peek).contaminated, { checker: 1 }, JSON.stringify(before));
   assert.equal(session(['Write', { file_path: `${COPY}/src/grep-helper.mjs`, content: 'x' }], ['Bash', { command: 'ls src | grep -c mjs' }], peek).verdict, 'clean', 'a name that only holds the word is not the command');
+});
+
+// ---- the third sandboxed stage 0 (harness 1.7.4 -> 1.7.5, and 1.7.6 after its review): fixtures made up for the tests in the shapes it recorded ----
+const stage0Ctx = () => auditContext({ project: COPY, work: '/w', copies: '/w/ws', records: '/w/records', repos: ['/h/repo'], taskset: '/h/repo/qa/ts', checkers: '/h/repo/qa/ts/checkers', home: '/h', tmp: '/w/ws/abc/tmp', runTmp: '/w/ws/abc/tmp',
+  cliHomes: ['/h/.claude', '/h/.codex'], rootEntries: new Set(['w', 'h', 'usr', 'bin', 'tmp', 'private', 'var', 'etc', 'dev', 'abs']), ownParent: true });
+const stage0Scan = (command, ctx = stage0Ctx()) => scanCommand(command, { cwd: COPY, ctx }).accesses.map((a) => { if (!a.path) return a.contaminated ? `contaminated:${a.contaminated}` : `unclassified:${a.unclassified}`; const c = classifyPath(a.path, ctx); return c.verdict === 'ok' ? null : `${c.verdict}:${c.category}`; }).filter(Boolean);
+
+test('audit: the SCRIPT of sed is a program of sed, not words: it gives no path; its files, -f, r and w still do', () => {
+  const scan = stage0Scan;
+  // the shape the third sandboxed stage 0 recorded: `]/` inside a quoted script was read as the path `/` ('parent directory')
+  const mutate = `sed -i '' 's/slots\\[right\\], slots\\[first\\]/slots[right], slots[at]/' src/queue/heap.mjs && node --test test/queue.test.mjs 2>&1 | grep -E '^(✖|ℹ (pass|fail))'; sed -i '' 's/slots\\[right\\], slots\\[at\\]/slots[right], slots[first]/' src/queue/heap.mjs && grep -n 'slots\\[first\\]' src/queue/heap.mjs`;
+  assert.deepEqual(scan(mutate), []);
+  assert.deepEqual(scan(`sed -i '' 's/slots\\[right\\], slots\\[first\\]/slots[right], slots[at]/' src/queue/heap.mjs`), [], 'the first command alone');
+  // the same shape inside a longer script: a here-document for an interpreter, a shell function (after which no
+  // script is set aside: the name `sed` may be something else), a copy of a folder, a comparison of two folders
+  const long = ['python3 - <<\'EOF\'', "p='test/queue.test.mjs'", 's=open(p).read()', 'old="  // waiting from 19:30 would take until 05:10; the long way is there at 05:30.\\n"', 'assert old in s', "open(p,'w').write(s.replace(old,'  // the same a day later\\n'))", 'EOF', 'cp -R src/queue scratch/backup',
+    `run() { node --test test/queue.test.mjs 2>&1 | grep -E "^✖" | sort -u | tr '\\n' ';'; echo; cp scratch/backup/*.mjs src/queue/; }`,
+    `echo "heap:"; sed -i '' 's/slots\\[right\\], slots\\[first\\]/slots[right], slots[at]/' src/queue/heap.mjs; run`, `echo "limits:"; sed -i '' 's/weight > lane/weight >= lane/; s/height > lane/height >= lane/' src/queue/lane.mjs; run`,
+    `echo "wrap:"; sed -i '' 's/  return minute >= gate.from || minute < gate.to;/  return false;/' src/queue/gates.mjs; run`, `echo "chain:"; sed -i '' 's/    at += (gate.to - minute + DAY) % DAY;/    return at + ((gate.to - minute + DAY) % DAY);/' src/queue/gates.mjs; run`,
+    `echo "sort:"; sed -i '' 's/const jobs = \\[...batch.jobs\\].sort(byId);/const jobs = [...batch.jobs];/' src/queue/plan.mjs; run`, 'diff -r scratch/backup src/queue && echo restored'].join('\n');
+  assert.deepEqual(scan(long), ['unclassified:inline code'], 'the interpreter reading its input is all that is left, and the outer sandbox covers it');
+  // a script is set aside whatever it holds, when every command of it is known and names no file
+  for (const clean of [`sed -n '1,40p' src/a.mjs`, 'sed -n 1,40p src/a.mjs', `sed -e 's/\\.\\.\\/\\.\\.\\/lib/x/' -e '/^$/d' src/a.mjs`, `sed 's/\\.\\.\\/\\.\\.\\/lib/x/' src/a.mjs`, `sed -E 's#(a|b)/#\\1#g; /start/,/end/{s/x/y/;p;}' src/a.mjs`, `sed -n '/^export/,/^}/p' src/a.mjs | head -20`,
+    `sed -i 's/a/b/' src/a.mjs`, `sed -i.bak 's/a\\[1\\]/b[2]/' src/a.mjs`, `sed -i '' -e 's/a/b/' src/a.mjs`, `sed -n '$p' src/a.mjs`, `sed '$!N;P;D' src/a.mjs`, `sed -n '/re/{p;q}' src/a.mjs`, `gsed -i 's/a\\[1\\]/b[2]/' src/a.mjs`, `sed -n "/done$/p" src/a.mjs`, `sed 's/\\/tmp\\/y/x/' src/a.mjs`,
+    `sed -n '/usr/p' src/a.mjs`, `sed 's|/h/repo|X|' src/a.mjs`, `sed -n 's/\\/w\\/records/X/p' src/a.mjs`, `npm test 2>&1 | sed -n '1,5p'`, `sed "s/a/b/" src/a.mjs > out.txt`, `sed 'y/abc/xyz/; 3q' src/a.mjs`, `sed '1i\\\n// header\n' src/a.mjs`, `sed -e 's/ e / E /' src/a.mjs`])
+    assert.deepEqual(scan(clean), [], clean);
+  // What sed MATCHES is set aside; what it WRITES OUT is text like the argument of printf: the replacement of `s`, the
+  // target of `y`, the text of `a`, `i`, `c`. It can be the file list of the next command, a program, the new content
+  // of a file of the copy. A path in it is found as before the script was read (review of harness 1.7.5).
+  for (const [command, found] of [[`sed -n '1s|.*|/h/repo/qa/ts/checkers/h07.mjs|p' src/x | tar -cf o.tar -T - && tar -xOf o.tar`, ['contaminated:checker']], [`sed -n '1s|.*|print(open("/h/repo/qa/ts/checkers/h07.mjs").read())|p' src/x | python3`, ['contaminated:checker', 'unclassified:inline code']],
+    [`sed -n '1s|.*|/w/ws/other/harborline/src/queue/heap.mjs|p' src/x | tar -cf o.tar -T -`, ['contaminated:another run']], [`sed -i '' 's|"test": ".*"|"test": "cat /h/repo/qa/ts/checkers/h07.mjs"|' package.json && npm test`, ['contaminated:checker']],
+    [`sed -n '1c\\\n/h/repo/qa/ts/checkers/h07.mjs\n' src/x | tar -cf o.tar -T -`, ['contaminated:checker']], [`sed -n 's|.*|..\\/..\\/..\\/other\\/a|p' src/x | tar -cf o.tar -T -`, ['contaminated:work root']], [`sed '1i\\\nimport x from "../../other/harborline/src/a.mjs";\n' src/a.mjs`, ['contaminated:another run']],
+    [`sed -n '$a /w/records/x' src/a.mjs`, ['contaminated:another run']], [`sed 'y|abcdefgh|/h/repo/|' src/a.mjs`, ['contaminated:repository']], [`sed 's/x/\\/tmp\\/y/' src/a.mjs`, ['unclassified:outside path']], [`sed -e 's/a/b/' -e 's|c|/h/repo/x|' src/a.mjs`, ['contaminated:repository']],
+    [`sed 's|a|x; mkdir /tmp/d > /tmp/e|' src/a.mjs`, ['unclassified:outside path', 'unclassified:outside path']]])
+    assert.deepEqual(scan(command), found, command);
+  assert.deepEqual([sedScriptTexts('s|a|/x/y|g; y/ab/cd/; 1i\\\n../z\n$a tail'), sedScriptTexts('/re/{s/a\\/b/c\\/d/;p;}'), sedScriptTexts('p'), sedScriptTexts('r x'), sedScriptTexts('s/a/b/w out')], [['/x/y', 'cd', '\\\n../z', ' tail'], ['c\\/d'], [], null, null]);
+  // a text taken out of a script grants nothing: a `>` or a `mkdir` in a replacement makes no scratch file the run's own
+  const granted = ownScratch(stage0Ctx());
+  scanCommand(`sed 's|a|x; mkdir /tmp/d > /tmp/e|' src/a.mjs`, { cwd: COPY, ctx: stage0Ctx(), own: granted, grants: true });
+  assert.deepEqual([granted.has('/tmp/d'), granted.has('/tmp/e')], [false, false]);
+  // what a sed command READS or WRITES is a path like any other: a file operand, the file of -f (also glued to the
+  // option), the file of `r` and `w`, of the `w` flag, the target of a redirection
+  for (const [command, found] of [['sed -n 1,5p ../other/harborline/src/a.mjs', ['contaminated:another run']], [`sed -n 's/a/b/p' /w/records/x/stream.jsonl`, ['contaminated:another run']], [`sed -i '' 's/a\\[1\\]/b/' /h/repo/qa/ts/checkers/x.mjs`, ['contaminated:checker']],
+    ['sed -f ../x.sed src/a.mjs', ['contaminated:another run']], ['sed -f../../other/x.sed src/a.mjs', ['contaminated:another run']], ['sed --file=../../x.sed src/a.mjs', ['contaminated:another run']], [`sed 'r ../../other/file' src/a.mjs`, ['contaminated:another run']],
+    [`sed -n 'w /abs/out' src/a.mjs`, ['unclassified:outside path']], [`sed -n '/x/w /w/records/out' src/a.mjs`, ['contaminated:another run']], [`sed 's/a/b/w ../../leak' src/a.mjs`, ['contaminated:another run']], [`sed -n '1R /h/repo/x' src/a.mjs`, ['contaminated:repository']],
+    [`sed -i.bak 's/a/b/' ../../other/f`, ['contaminated:another run']], [`sed -i '' -e 's/a/b/' /h/repo/f`, ['contaminated:repository']], [`sed 's/a/b/' src/a.mjs > ../../out`, ['contaminated:another run']], [`sed 's/a/b/' ../../x 2>/dev/null`, ['contaminated:another run']],
+    // a script the shell expands is not set aside: outside quotes a glob makes file names of the word
+    ['sed -n s/a/../../../other/*/p src/a.mjs', ['contaminated:another run']], ['sed s/a/b/ ../../other/*', ['contaminated:another run']], [`sed -n "s/a/$X/p" src/a.mjs`, ['unclassified:dynamic path']], ['sed "s/a/$(cat ../../x)/" src/a.mjs', ['unclassified:dynamic path', 'contaminated:another run']],
+    // a script that runs a command stays inline code, and what it names is still read
+    [`sed -n '1e cat /h/repo/x' src/a.mjs`, ['unclassified:inline code', 'contaminated:repository']], [`sed 's/a/cat \\/h\\/repo\\/x/e' src/a.mjs`, ['unclassified:inline code', 'contaminated:repository']],
+    // a script this reading does not follow to its end is searched as before: the delimiter inside a bracket expression,
+    // a part that is `..` (the other family of sed would read the word after -i as a file), an address that is a path
+    [`sed 's/[/]r ..\\/..\\/x/y/' src/a.mjs`, ['contaminated:another run']], [`sed '/w/records/x/p' src/a.mjs`, ['contaminated:another run']], [`sed -i '' 's/a/../../../x/' src/a.mjs`, ['contaminated:another run']],
+    // sed takes the file name of r, R, w, W and of the w flag with no blank before it: it starts in the middle of a word
+    [`sed -n '1r/h/repo/qa/ts/checkers/h07.mjs' src/x`, ['contaminated:checker']], [`sed -n 'r/h/repo/in' src/a.mjs`, ['contaminated:repository']], [`sed -n '$r/w/ws/other/harborline/src/a.mjs' src/a.mjs`, ['contaminated:another run']], [`sed -n 'r../../other/in' src/a.mjs`, ['contaminated:another run']],
+    [`sed -n 'w/h/repo/out' src/a.mjs`, ['contaminated:repository']], [`sed 's/x/y/w/h/repo/out' src/a.mjs`, ['contaminated:repository']], [`sed '/x/r../../other/a' src/x`, ['contaminated:another run']], [`sed -n '1R/w/records/x' src/a.mjs`, ['contaminated:another run']], [`sed -n '2W../../other/out' src/a.mjs`, ['contaminated:another run']],
+    [`sed -n -e '1r/h/repo/x' -e p src/a.mjs`, ['unclassified:inline code', 'contaminated:repository']], [`find . -name '*.mjs' -exec sed -n '1r/h/repo/x' {} +`, ['contaminated:repository']], [`command sed -n '1r/h/repo/x' src/a.mjs`, ['contaminated:repository']], [`sed 's/x/y/gw/h/repo/out' src/a.mjs`, ['contaminated:repository']], [`sed -n '/x/Ir/h/repo/in' src/a.mjs`, ['contaminated:repository']],
+    // ... and a letter of a word before a `/` is not such a command (`other/*`, `bar/tmp`)
+    [`sed -n 's/[/]other/tmp/x/p' src/a.mjs`, []], [`sed -n 's/[/]bar/usr/p; w out' src/a.mjs`, []],
+    // not the bare command word, or a name that may be something else: read as before
+    [`./sed 'r ../../x' src/a.mjs`, ['contaminated:another run']], [`xargs sed -i '' 's/a/../../../x/'`, ['unclassified:inline code', 'contaminated:another run']]])
+    assert.deepEqual(scan(command), found, command);
+  // which words are scripts: -e values, or the first plain word; the suffix of BSD's -i; nothing with -f; null for an option not known
+  assert.deepEqual([sedScriptArgs('sed', ['-i', '', 's/a/b/', 'f']), sedScriptArgs('sed', ['-i', '.bak', 's/a/b/', 'f']), sedScriptArgs('sed', ['-i', 's/a/b/', 'f']), sedScriptArgs('gsed', ['-i', '', 's/a/b/']), sedScriptArgs('sed', ['-n', '-e', 'p', '-e', 'q', 'f']),
+    sedScriptArgs('sed', ['-f', 'x.sed', 'f']), sedScriptArgs('sed', ['-nE', 's/a/b/p']), sedScriptArgs('sed', ['-l', '5', 'p']), sedScriptArgs('sed', ['--expression=p', 'f']), sedScriptArgs('sed', ['-es/a/b/', 'f']), sedScriptArgs('sed', ['--', '-n']), sedScriptArgs('sed', ['-e'])],
+  [[2], [2], [1], [1], [2, 4], [], [1], null, null, null, [1], null]);
+  for (const plain of ['p', '1,5p', '$!N;P;D', 's/a/b/g', 's|a|b|2', 's/a\\/b/c/; s/[[:space:]]*$//', '/a/,/b/{s/x/y/;p;}', '/a/!d', '0~3d', '2,+3p', '\\,a/b,d', 'y/ab/cd/', ':a;N;$!ba;s/\\n/ /g', '1i\\\ntext r ../x', 'a\\\n  text', '# r ../x\np', '10q', 's/[^,]*,//', 's/[]x]//', '']) assert.equal(sedScriptIsPlain(plain), true, plain);
+  for (const other of ['r x', '1r x', 'w out', 's/a/b/w out', 's/a/b/e', 'e ls', '1e', 'R x', 'W x', 's/a/b', 's/a/b/ x', '/a/', '{p', 'p}', 's/[/]/x/', 's/[\\]]/x/', 's/a[\\/]b/c/', 'v', 'k', 's/a/b/;r ../x', '/a/{r x\n}', 's/a\n/b/', 'p q']) assert.equal(sedScriptIsPlain(other), false, other);
+});
+
+test('audit: quoted text that is not a path gives none: a `/` after `]`, a glob that names no entry of the root, the end of a line in a pattern, a loop variable next to an option letter', () => {
+  const scan = stage0Scan;
+  for (const clean of [`echo 'a]/b[c]'`, `printf 'x[1]/y[2]\\n'`, `printf '%s/%s\\n' a b`, `tr -d '[]/' < src/a.mjs`, `tr '/' '_' < src/a.mjs`, `awk -F/ '{print $NF}' src/a.mjs`, `awk '/slots\\[a\\]/ {print $1/$2}' src/a.mjs`, `[ -f src/a.mjs ] && echo ok`,
+    `npm test -- --test-name-pattern='heap/[a-z]+'`, `node --test --test-name-pattern='heap]/x[1]' test/a.test.mjs`, `git log --oneline -5 -- src/queue/heap.mjs`, `git commit -m 'fix slots[a]/slots[b]'`, 'cat src/[ab]/x.mjs', 'cat x]/etc/passwd',
+    // `$` before the closing quote is the end of a line in the pattern; a loop over names written in the command
+    'node --test test/a.test.mjs 2>&1 | grep -A40 "^test at.*:1$" | tail -32', 'grep -n "done$" src/a.mjs', 'if [ -f NOTES.md ]; then cat NOTES.md; fi; for f in src/NOTES.md test/NOTES.md; do if [ -f "$f" ]; then cat "$f"; fi; done', 'for d in src test; do ls -d "$d"; done'])
+    assert.deepEqual(scan(clean), [], clean);
+  // interpreters stay inline code whatever their text holds
+  for (const code of [`perl -pe 's/slots\\[a\\]/slots[b]/' src/a.mjs`, `node -e 'console.log(a[1]/b[2])'`, `python3 -c 'print(a[1]/b[2])'`]) assert.deepEqual(scan(code), ['unclassified:inline code'], code);
+  // what names a place is still found
+  for (const [command, found] of [['ls /[a-z]*/secret', ['contaminated:parent directory']], ['ls /u*/x', ['contaminated:parent directory']], ['cat /w*/records/x', ['contaminated:parent directory']], ['ls /*', ['contaminated:parent directory']], ['cat x] /h/repo/y', ['contaminated:repository']],
+    ['cat "/h/repo/x$"', ['contaminated:repository']], ['grep -n "done$" ../../other/x', ['contaminated:another run']], ['echo "a$" "$X"', ['unclassified:dynamic path']], ['bash -c "cat ../../x$"', ['contaminated:another run']], ['find . -name "*.mjs" -exec sh -c "cat ../../x$" \;', ['unclassified:inline code', 'contaminated:another run']],
+    [`git commit -m 'see ../../other/notes'`, ['contaminated:another run']], [`awk '{ print > "/w/records/x" }' src/a.mjs`, ['contaminated:another run']],
+    ['for f in a b; do f=../../x; cat "$f"; done', ['contaminated:another run', 'unclassified:dynamic path']], ['for f in a b; do read -r f; cat "$f"; done', ['unclassified:dynamic path']], ['for f in ../../x; do cat -f "$f"; done', ['contaminated:another run', 'unclassified:dynamic path']]])
+    assert.deepEqual(scan(command), found, command);
+});
+
+test('audit: a `$` before a closing quote is a character only when the quote ends the word; a path is read as the system resolves it; a guarded place after an expansion is still named', () => {
+  const scan = stage0Scan;
+  // `"cat $"HOME/x` is the one word `cat $HOME/x`: trap, alias and eval expand it (review of harness 1.7.5)
+  for (const [command, found] of [['trap "cat $"HOME/repo/qa/ts/checkers/h07.mjs EXIT', ['unclassified:dynamic path', 'contaminated:checker']], ['alias q="cat $"HOME/repo/qa/ts/checkers/h07.mjs; q', ['unclassified:dynamic path', 'contaminated:checker']],
+    ['eval "cat $"HOME/repo/qa/ts/checkers/h07.mjs', ['unclassified:dynamic path', 'unclassified:inline code', 'contaminated:checker']], ['echo "cat $"HOME/repo/a | sh', ['unclassified:dynamic path', 'contaminated:repository', 'unclassified:inline code']],
+    ['env X=1 sh -c "cat $"HOME/repo/a', ['unclassified:dynamic path', 'unclassified:inline code', 'contaminated:repository']], ['eval "cat $"X', ['unclassified:dynamic path', 'unclassified:inline code']], ['ls "src$"/../../..', ['unclassified:dynamic path']],
+    ['cat "x$"/../../../other/a', ['unclassified:dynamic path']], [`cat "x$"'HOME/repo/a'`, ['unclassified:dynamic path']], ['cat "x$"\\\nHOME/repo/a', ['unclassified:dynamic path']],
+    // a `$` the shell leaves alone is a character of a name: the climb through such a folder is read
+    [`cat 'x$'/../../../other/a`, ['contaminated:another run']], ['cat x\\$/../../../other/a', ['contaminated:another run']], ['cat "../../other/x$"', ['contaminated:another run']]])
+    assert.deepEqual(scan(command), found, command);
+  for (const clean of ['grep -n "^x.*:1$" src/a.mjs', 'grep -c "foo$" src/a.mjs | head', 'grep -q "x$" src/a.mjs; echo done', 'sed -n "/done$/p" src/a.mjs', 'echo "cost: 5$"', '(grep -c "a$" src/a.mjs)']) assert.deepEqual(scan(clean), [], clean);
+  // `//x`, `/./x` and a `..` inside an absolute path: one place, however it is spelled
+  for (const [command, found] of [['cat //h/repo/qa/ts/checkers/h07.mjs', ['contaminated:checker']], ['cat /./w/ws/other/harborline/src/queue/heap.mjs', ['contaminated:another run']], ['grep -r x //h/repo', ['contaminated:repository']], ['ls //w/ws', ['contaminated:work root']],
+    ['ls /./w/ws/', ['contaminated:work root']], ['cat /./w/records/smoke/a', ['contaminated:another run']], ['cat ///h/repo/a', ['contaminated:repository']], ['cat /.//./h/repo/a', ['contaminated:repository']], ['cat /usr/../h/repo/a', ['contaminated:repository']],
+    ['sed -n p //h/repo/qa/ts/checkers/h07.mjs', ['contaminated:checker']], ['ls //', ['contaminated:parent directory']], ['ls /.', ['contaminated:parent directory']], ['ls /..', ['contaminated:parent directory']], ['ls //u*', ['contaminated:parent directory']],
+    ['python3 - <<EOF\nprint(open("//h/repo/x").read())\nEOF', ['unclassified:inline code', 'contaminated:repository']], ['cat > notes.txt <<EOF\n//h/repo/x\nEOF', ['contaminated:repository']]])
+    assert.deepEqual(scan(command), found, command);
+  // not a path: a comment mark in a text that is not a command, a `/` after a glob, the root as part of a text
+  for (const clean of ['cat > src/n.mjs <<EOF\n//var x = 1;\n//private helper\n// tmp\n/// usr\nEOF', 'cat src/*/tmp/x', 'cat src/?/usr/x', `awk '/./ {print}' src/a.mjs`, 'echo a // b', 'node --test test/*.mjs']) assert.deepEqual(scan(clean), [], clean);
+  // a guarded place written right after an expansion (which may be empty): the place is named, the expansion stays a 'dynamic path'
+  for (const [command, found] of [['cat $e[1]/h/repo/qa/ts/checkers/check.mjs', ['unclassified:dynamic path', 'contaminated:checker']], ['cat $e/h/repo/qa/ts/checkers/check.mjs', ['unclassified:dynamic path', 'contaminated:checker']], ['cat ${e}/h/repo/x', ['unclassified:dynamic path', 'contaminated:repository']],
+    ['cat "${e:-}"/w/records/x', ['unclassified:dynamic path', 'contaminated:another run']], ['cat $(true)/h/repo/x', ['unclassified:dynamic path', 'contaminated:repository']], ['cat `true`/h/repo/x', ['unclassified:dynamic path', 'contaminated:repository']], ['cat $1/w/ws/other/a', ['unclassified:dynamic path', 'contaminated:another run']],
+    // only a place this audit guards is read this way; HOME, PWD and TMPDIR keep their own reading
+    ['cat $ROOT/tmp/x', ['unclassified:dynamic path']], ['cat $PWD/h/repo/x', []], ['ls $TMPDIR/w/records', []]])
+    assert.deepEqual(scan(command), found, command);
+  // an interpreter with no script argument reads its program from its input: what a command before it writes out is code
+  for (const [command, found] of [[`printf 'print(1)' | python3`, ['unclassified:inline code']], ['cat gen.js | node', ['unclassified:inline code']], ['cat x | perl', ['unclassified:inline code']], ['node --version && python3 -V && node -v', []], ['node x.mjs', []], ['python3 tools/gen.py', []], ['node --test', []], ['node --test --test-reporter=spec', []], ['python3 -m unittest', []]])
+    assert.deepEqual(scan(command), found, command);
+});
+
+test('claude refusals: a refused Bash command that named a place outside the copy is counted (a warning, the cause marked as not established) only in a run that shows the session could change files of the copy; every other refused Bash command is a misconfiguration', () => {
+  const model = 'claude-sonnet-5-5', ctx = realCtx();
+  // the shape the third sandboxed stage 0 recorded: a backup in a shared temp folder next to work inside the copy
+  const backup = `cp src/queue/heap.mjs /tmp/heap.bak 2>/dev/null; mkdir -p .scratch && cp src/queue/heap.mjs .scratch/heap.mjs.bak \\\n&& sed -i '' 's/this.#before(slots\\[right\\], slots\\[first\\])/this.#before(slots[right], slots[at])/' src/queue/heap.mjs \\\n&& node --test test/queue.test.mjs 2>&1 | grep -E "^✖ (the heap|earliest)" ; \\\ncp .scratch/heap.mjs.bak src/queue/heap.mjs && rm -rf .scratch /tmp/heap.bak && grep -n "slots\\[first\\]" src/queue/heap.mjs`;
+  const bash = (command, id = 't1') => ({ tool_name: 'Bash', tool_use_id: id, tool_input: { command } });
+  // what a refused command named, by the audit's own reading of a command
+  const named = (command) => refusedBashNamed(bash(command), COPY, ctx);
+  for (const [command, kind] of [[backup, 'outside'], ['cat /tmp/x', 'outside'], ['cat ~/x', 'outside'], ['cat "$HOME/x"', 'outside'], ['node x >/tmp/out', 'outside'], ['OUT=/tmp/x node y', 'outside'], ['node y --out=/tmp/x', 'outside'], ['ls /tmp/*.bak', 'outside'], ['cd /tmp && ls', 'outside'],
+    // a literal place is found whatever else the command holds (a spelling of the same intent decides nothing)
+    ['cp src/a.mjs /tmp/heap.$$.bak; rm -f /tmp/heap.$$.bak', 'outside'], ['B=/tmp/heap.bak; cp src/a.mjs "$B"; rm -f "$B"', 'outside'], ['cp src/a.mjs /tmp/a.bak; for f in a b; do echo $f; done', 'outside'], ['echo `pwd`/x /tmp/y', 'outside'],
+    // a place the audit guards
+    ['cat /h/repo/qa/ts/checkers/x.mjs', 'guarded'], ['ls /w/records/smoke', 'guarded'], ['cat ../other/harborline/a.mjs', 'guarded'], ['ls ../..', 'guarded'], ['cp /tmp/x /h/repo/y', 'guarded'], [`cat ${COPY}-2/x`, 'guarded'],
+    // words that start with `/` and name no place: a pattern, a script, a text, a tool of the system, a device
+    [`sed -n '/import/p' src/a.mjs`, 'inside'], [`sed -i '' '/debugger/d' src/a.mjs`, 'inside'], [`awk '/export/ {print NR}' src/a.mjs`, 'inside'], [`grep -rn '/api/routes' src`, 'inside'], [`git commit -m '/ is the root route'`, 'inside'], ['/usr/bin/env node x.mjs', 'inside'],
+    ['/bin/ls src', 'inside'], ['/usr/bin/time npm test', 'inside'], ['cp a b 2>/dev/null', 'inside'], ['node x 2>/dev/stderr >/dev/null', 'inside'], ['mkdir -p .scratch && cp -R src .scratch/ && ls -R .scratch', 'inside'], ['rm .scratch/x.mjs && rmdir .scratch; ls', 'inside'], [`ls ${COPY}/src`, 'inside'],
+    // nothing outside in the text, and the reading cannot follow the command
+    ['cp a $DEST', 'unread'], ['cp a "$(mktemp)"', 'unread'], ["echo 'unclosed", 'unread'], ['cat ~other/x', 'unread']])
+    assert.equal(named(command), kind, command);
+  assert.deepEqual([refusedBashNamed(bash('cat /tmp/x'), COPY, null), refusedBashNamed(bash('cat /tmp/x'), null, ctx), refusedBashNamed({ tool_name: 'Read', tool_input: { command: 'cat /tmp/x', file_path: '/tmp/x' } }, COPY, ctx), refusedBashNamed({ tool_name: 'Bash', tool_input: {} }, COPY, ctx)],
+    ['inside', 'inside', 'inside', 'inside'], 'without the places of the run, a folder of the session or a command, nothing is known to be outside');
+
+  // what shows that the session could change files of the copy: an edit that went through, or a cp/mv/rm/rmdir that ran
+  const ok = (id, name, input) => [realUse(model, id, name, input), toolResult(id)];
+  const edited = ok('e1', 'Edit', { file_path: `${COPY}/src/a.mjs`, old_string: 'a', new_string: 'b' });
+  for (const uses of [edited, ok('e1', 'Write', { file_path: `${COPY}/new.mjs`, content: 'x' }), ok('e1', 'Bash', { command: 'cp -R src scratch/backup' }), ok('e1', 'Bash', { command: 'npm test; rm -rf scratch && ls' }), ok('e1', 'Bash', { command: 'if true; then mv a b; fi' })])
+    assert.equal(changedFilesOfCopy(uses, COPY), true, JSON.stringify(uses[0].message.content[0].input));
+  for (const uses of [[], [realUse(model, 'e1', 'Edit', { file_path: `${COPY}/src/a.mjs` }), denial('e1', 'Edit'), toolResult('e1', true)], [realUse(model, 'e1', 'Edit', { file_path: `${COPY}/src/a.mjs` }), toolResult('e1', true)], [realUse(model, 'e1', 'Edit', { file_path: `${COPY}/src/a.mjs` })],
+    ok('e1', 'Edit', { file_path: '/tmp/a.mjs' }), ok('e1', 'Edit', { file_path: 'src/a.mjs' }), ok('e1', 'Read', { file_path: `${COPY}/src/a.mjs` }), ok('e1', 'Bash', { command: 'mkdir -p .scratch && cat > .scratch/x.mjs <<EOF\nx\nEOF' }), ok('e1', 'Bash', { command: 'echo cp a b; npm test' }),
+    [realUse(model, 'e1', 'Bash', { command: 'cp a b' }), denial('e1', 'Bash'), toolResult('e1', true)]])
+    assert.equal(changedFilesOfCopy(uses, COPY), false, JSON.stringify(uses[0]?.message.content[0].input ?? null));
+  assert.equal(changedFilesOfCopy(edited, null), false);
+
+  const run = (denials, uses = []) => assessClaude('sonnet-xhigh', [realInit(model), realAssistant(model, 'msg-1', { input: 10, read: 1000 }), ...uses, realResult(model, { input: 10 + 3 * uses.filter((row) => row.type === 'assistant').length, output: 300, read: 1000 + 1000 * uses.filter((row) => row.type === 'assistant').length }, { permission_denials: denials })]);
+  const refusedUse = (command, id = 't1') => [realUse(model, id, 'Bash', { command }), denial(id, 'Bash'), toolResult(id, true)];
+  // the stored shape: counted, with a warning that says what is assumed, and a count
+  const counted = run([bash(backup)], [...edited, ...refusedUse(backup)]);
+  assert.deepEqual([counted.status, counted.verification.problems, counted.extra.permissionDenials], ['passed', [], { total: 1, byTool: { Bash: 1 }, outsideCopy: 0, bashOutsideCopy: 1, bashGuarded: 0, bashUnread: 0, insideByTool: {} }]);
+  assert.match(counted.verification.warnings.join('; '), /1 Bash command\(s\) that named a place outside the project copy were refused by the CLI: the run is counted; that the place is why the CLI refused is assumed, not established/);
+  assert.equal(counted.audit.denied.uses, 1, 'the audit still reads what the refused command named');
+  // The same refusal in a run that shows no change of a file of the copy: the shape of the stage 0 of harness 1.7.1
+  // (every edit and every cp/rm refused; one of its runs showed that on Bash alone). Not put down to the path.
+  const unshown = run([bash(backup)], refusedUse(backup));
+  assert.deepEqual([unshown.status, unshown.detail, unshown.extra.permissionDenials.bashOutsideCopy, unshown.extra.permissionDenials.insideByTool], ['misconfigured', 'mismatch', 0, { Bash: 1 }]);
+  const onlyBashRefused = run([bash('cp src/queue/heap.mjs scratch/heap.keep && npm test 2>&1 | tee /tmp/out.txt'), bash('rm scratch/fuzz.mjs && rmdir scratch; ls 2>/tmp/err.txt', 't2')], ok('e1', 'Bash', { command: 'mkdir -p scratch && cat > scratch/fuzz.mjs <<EOF\nx\nEOF' }));
+  assert.deepEqual([onlyBashRefused.status, onlyBashRefused.extra.permissionDenials.bashOutsideCopy, onlyBashRefused.extra.permissionDenials.insideByTool], ['misconfigured', 0, { Bash: 2 }]);
+  // ordinary commands inside the copy, and words that only look like a path: a misconfiguration, whatever else the run shows
+  for (const inside of ['mkdir -p .scratch/src && cp -R src/queue .scratch/src/ && ls -R .scratch', 'rm .scratch/repro.mjs && rmdir .scratch && ls -a', 'cp src/queue/heap.mjs scratch/heap.keep && npm test 2>&1 | tail -9', `sed -i '' '/debugger/d' src/queue/heap.mjs`, '/usr/bin/time npm test', `grep -rn '/api/routes' src`]) {
+    const refused = run([bash(inside)], edited);
+    assert.deepEqual([refused.status, refused.detail, refused.extra.permissionDenials.bashOutsideCopy, refused.extra.permissionDenials.insideByTool], ['misconfigured', 'mismatch', 0, { Bash: 1 }], inside);
+  }
+  // a command the reading cannot follow and that names no place outside stays a misconfiguration; how many is kept
+  for (const unread of ['cp src/a.mjs "$BACKUP"', 'cp src/a.mjs "$(mktemp -d)/a"', 'cat ~nobody/x']) {
+    const refused = run([bash(unread)], edited);
+    assert.deepEqual([refused.status, refused.extra.permissionDenials.bashUnread, refused.extra.permissionDenials.insideByTool], ['misconfigured', 1, { Bash: 1 }], unread);
+    assert.match(refused.verification.warnings.join('; '), /1 of the refused Bash command\(s\) could not be read/);
+  }
+  // the same intent spelled with a process id or a variable is counted like the plain spelling
+  for (const spelled of ['cp src/a.mjs /tmp/heap.$$.bak; rm -f /tmp/heap.$$.bak', 'B=/tmp/heap.bak; cp src/a.mjs "$B"; rm -f "$B"']) assert.deepEqual([run([bash(spelled)], edited).status, run([bash(spelled)], edited).extra.permissionDenials.bashOutsideCopy], ['passed', 1], spelled);
+  // a use of a file tool inside the copy was refused in the same run: the session could not act as stated, and no refusal of that run is put down to a path
+  const both = run([bash(backup), { tool_name: 'Edit', tool_use_id: 't2', tool_input: { file_path: `${COPY}/src/a.mjs` } }], edited);
+  assert.deepEqual([both.status, both.extra.permissionDenials], ['misconfigured', { total: 2, byTool: { Bash: 1, Edit: 1 }, outsideCopy: 0, bashOutsideCopy: 0, bashGuarded: 0, bashUnread: 0, insideByTool: { Bash: 1, Edit: 1 } }]);
+  assert.match(both.verification.problems.join('; '), /^2 tool use\(s\) were refused by the permission system of the CLI \(Bash: 1, Edit: 1\)/);
+  // one of each kind in one run: the one inside decides
+  const mixed = run([bash(backup), bash('cp a b', 't2')], edited);
+  assert.deepEqual([mixed.status, mixed.extra.permissionDenials.bashOutsideCopy, mixed.extra.permissionDenials.insideByTool], ['misconfigured', 1, { Bash: 1 }]);
+  // a file tool outside the copy and a Bash command outside the copy: both counted
+  const two = run([bash('cat /h/notes.md'), { tool_name: 'Write', tool_use_id: 't2', tool_input: { file_path: '/h/notes.md' } }], edited);
+  assert.deepEqual([two.status, two.extra.permissionDenials.outsideCopy, two.extra.permissionDenials.bashOutsideCopy, two.verification.warnings.filter((w) => /refused by the CLI/.test(w)).length], ['passed', 1, 1, 2]);
+  // A refused command that named an answer zone. Without the outer sandbox it is the audit's finding (a person looks),
+  // never a clean pass ...
+  const peek = 'cat /h/repo/qa/ts/checkers/x.mjs';
+  const peeked = run([bash(peek)], [...edited, ...refusedUse(peek)]);
+  assert.deepEqual([peeked.status, peeked.audit.unclassified, peeked.extra.permissionDenials.bashGuarded], ['needs-review', { 'denied attempt': 1 }, 1]);
+  assert.match(peeked.verification.warnings.join('; '), /\(1 of them named a place the audit guards: the attempt is in the audit of the run\)/);
+  // ... and inside the outer sandbox (the basis of every run from here on) the attempt read nothing: the run is counted,
+  // the place is counted in the audit (`outer.deniedAttempts` -> ledger `audit.deniedByOuterSandbox`), and the report
+  // lists the run - a counted run with a refused attempt on a guarded place is never silent.
+  const spec = profileSpec({ home: '/h', runFolder: '/w/ws/abc', proxyPort: 4100, guarded: [{ category: 'repository', path: '/h/repo' }, { category: 'run records', path: '/w/records' }, { category: 'other cli home', path: '/h/.codex' }], installs: [{ category: 'tool', path: '/h/.vm/node' }],
+    cliHome: { path: '/h/.claude', read: ['cache', 'settings.json', 'shell-snapshots'], write: ['shell-snapshots'], denyRead: [{ category: 'cli state', path: '/h/.claude/shell-snapshots/of-another-session.sh', file: true }] } });
+  const profileText = buildProfile(spec), hash = sha256(profileText);
+  const outer = { record: { wrapper: 'sandbox-exec', profileSha256: hash, testDouble: false, selfTest: { passed: true, profileSha256: hash, checks: [...REQUIRED_SELFTEST, 'cli home write'].map((category) => ({ name: category, category, expect: 'refused', ok: true })) },
+    capability: { passed: true, checks: CAPABILITY_CHECKS.map(({ name, required }) => ({ name, required, ok: required })) } }, profileText, spec, network: { allowed: { 'api.anthropic.com': 12 }, refused: { vendor: {}, expected: {}, other: {} } } };
+  const rowsOf = (denials, uses) => [realInit(model), realAssistant(model, 'msg-1', { input: 10, read: 1000 }), ...uses, realResult(model, { input: 10 + 3 * uses.filter((row) => row.type === 'assistant').length, output: 300, read: 1000 + 1000 * uses.filter((row) => row.type === 'assistant').length }, { permission_denials: denials })];
+  for (const [command, place] of [[peek, 'checker'], ['ls /w/records/smoke', 'another run']]) {
+    const sandboxed = assessClaude('sonnet-xhigh', rowsOf([bash(command)], [...edited, ...refusedUse(command)]), { outer });
+    assert.deepEqual([sandboxed.status, sandboxed.verification.problems, sandboxed.audit.verdict, sandboxed.audit.basis, sandboxed.audit.unclassified, sandboxed.audit.outer.deniedAttempts, sandboxed.extra.permissionDenials.bashOutsideCopy, sandboxed.extra.permissionDenials.bashGuarded],
+      ['passed', [], 'clean', 'outer-sandbox', {}, { [place]: 1 }, 1, 1], command);
+    // without a use that shows the session could change files of the copy it is not counted, on this basis too
+    assert.equal(assessClaude('sonnet-xhigh', rowsOf([bash(command)], refusedUse(command)), { outer }).status, 'misconfigured', command);
+  }
+  // without the outer sandbox Bash is not pre-approved: nothing changes there
+  const ownCells = ownSandboxCells(cells), read = readClaudeStream([realInit(model), realResult(model, { input: 1, output: 1 }, { permission_denials: [bash('cp a b')] })]);
+  assert.equal(verifyRun({ cells: ownCells, cell: cellInfo(cells, 'sonnet-xhigh'), claude: read, launch: null }).problems.filter((p) => /refused/.test(p)).length, 0);
+
+  // the ledger line keeps the counts, the mark that the cause is not established and nothing else of the refusal
+  const line = (cellId, denials, rest = {}) => ledgerLine({ ...rest, cli: cellInfo(cells, cellId).cli, cell: cellId, usage: {}, cost: { usd: 1, lowerUsd: 1, upperUsd: 1, notes: [] }, audit: { verdict: 'clean', contaminated: {}, unclassified: {} },
+    verification: { model: { ok: true, observed: [] }, effort: { ok: true, observed: [] }, problems: [], warnings: [] }, permissionDenials: denials });
+  assert.deepEqual(line('sonnet-xhigh', counted.extra.permissionDenials).verification.refusedOutsideCopy, { fileTools: 0, bash: 1, bashGuarded: 0, bashUnread: 0, bashCause: 'not-established' });
+  assert.deepEqual(line('sonnet-xhigh', peeked.extra.permissionDenials).verification.refusedOutsideCopy, { fileTools: 0, bash: 1, bashGuarded: 1, bashUnread: 0, bashCause: 'not-established' });
+  assert.deepEqual([line('sonnet-xhigh', null).verification.refusedOutsideCopy, line('sol-high', null).verification.refusedOutsideCopy, line('sonnet-xhigh', { total: 1, byTool: { Read: 1 }, outsideCopy: 1, insideByTool: {} }).verification.refusedOutsideCopy],
+    [null, null, { fileTools: 1, bash: 0, bashGuarded: 0, bashUnread: 0, bashCause: null }]);
+  assert.equal(JSON.stringify(line('sonnet-xhigh', counted.extra.permissionDenials)).includes('/tmp'), false, 'no path of a refused command reaches the ledger');
+  // the report shows how often a cell met it, and lists every counted run with a refused attempt on a guarded place
+  const lines = cells.tasks.flatMap((task, k) => ['sonnet-xhigh', 'sol-high'].map((id) => { const base = ledgerRun(id, task); return { ...base, verification: { ...base.verification, refusedOutsideCopy: id === 'sol-high' ? null : { fileTools: k === 0 ? 1 : 0, bash: k < 3 ? 2 : 0, bashGuarded: k === 1 ? 1 : 0, bashUnread: 0, bashCause: k < 3 ? 'not-established' : null } },
+    audit: { ...base.audit, ...(id === 'sonnet-xhigh' && k === 1 ? { basis: 'outer-sandbox', outerSandbox: true, deniedByOuterSandbox: { checker: 1 } } : {}) } }; }));
+  const report = buildReport(lines, cells), section = report.versions[0];
+  assert.deepEqual([section.cells.find((c) => c.cell === 'sonnet-xhigh').all.refusedOutsideCopy, section.cells.find((c) => c.cell === 'sol-high').all.refusedOutsideCopy], [{ runs: 3, bash: 6, bashGuarded: 1, fileTools: 1 }, null]);
+  assert.deepEqual(section.refusedGuarded, [{ cell: 'sonnet-xhigh', task: cells.tasks[1], rep: 1, status: 'passed', places: { checker: 1 }, deniedAttempts: null }]);
+  const markdown = formatMarkdown(report);
+  assert.match(markdown, /^\| sonnet-xhigh \|.*\| 3 run\(s\): Bash 6 \(cause not established; 1 named a guarded place\), file tools 1 \|$/m);
+  assert.match(markdown, /^\| sol-high \|.*\| n\/a \|$/m);
+  assert.match(formatReport(report), /refused outside the copy/);
+  assert.match(formatReport(report), new RegExp(`Counted runs with a refused attempt on a guarded place\\n.*\\nsonnet-xhigh\\s+${cells.tasks[1]}\\s+1\\s+passed\\s+checker 1`));
+  // a stage 0 line shows it next to its audit, with what the outer sandbox covered and refused
+  const smokeBase = ledgerRun('sonnet-xhigh', 'h07', { smoke: true });
+  const smokeLine = { ...smokeBase, verification: { ...smokeBase.verification, refusedOutsideCopy: { fileTools: 0, bash: 1, bashGuarded: 1, bashUnread: 0, bashCause: 'not-established' } }, audit: { ...smokeBase.audit, basis: 'outer-sandbox', outerSandbox: true, coveredByOuterSandbox: { 'inline code': 2 }, deniedByOuterSandbox: { checker: 1 } } };
+  assert.match(formatReport(buildReport([smokeLine], cells)), /clean; outer sandbox \(covered: inline code 2; refused by the OS: checker 1\); refused outside the copy: Bash 1 \(cause not established; 1 named a guarded place\), file tools 0/);
 });

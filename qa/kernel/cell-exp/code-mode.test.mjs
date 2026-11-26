@@ -289,3 +289,77 @@ test('code mode: the results of finished calls read by the counter of a plain lo
   // the recorded call of the second stage 0 that stays for a person: a method called on the text of a directory
   assert.ok(readCodeMode('const results = await Promise.allSettled([tools.exec_command({cmd:"ls","workdir":"/w/ws/abc/harborlin".replace("harborlin","harborline")})]); for (let i=0;i<results.length;i++) text(JSON.stringify({i,...results[i]}));').dynamic.length > 0);
 });
+
+// The third sandboxed stage 0 recorded a list of file names mapped to one command each, the command built by a
+// template of the name and the result handed back in a list (fixtures made up in that shape).
+test('code mode: a template of literal text and the bare map parameter is one command per text, each read by the shell scan', () => {
+  const files = ['src/queue/heap.mjs', 'src/queue/plan.mjs', 'test/queue.test.mjs', 'package.json'];
+  const recorded = `await Promise.allSettled(${JSON.stringify(files)}.map(async f=>text([f,(await tools.exec_command({cmd:\`cat \${f}\`})).output])))\n`;
+  assert.deepEqual(readCodeMode(recorded), { commands: files.map((file) => ({ cmd: `cat ${file}`, workdir: null, rest: [] })), patches: [], otherTools: [], dynamic: [] });
+  // one command = one execution the CLI recorded, in the folder that execution names
+  const paired = audit([call(recorded), ...files.map((file) => ran(`cat ${file}`))]);
+  assert.deepEqual([paired.verdict, paired.toolUses, paired.commandsChecked, paired.unclassified, paired.contaminated], ['clean', 4, 4, {}, {}]);
+  assert.deepEqual(audit([call(recorded), ...files.map((file, k) => ran(`cat ${file}`, k === 2 ? '/h/repo' : COPY))]).contaminated, { repository: 2 }, 'the execution says where the command ran');
+  assert.deepEqual(audit([call(recorded), ...files.slice(1).map((file) => ran(`cat ${file}`))]).unclassified, { 'working directory not recorded': 1 }, 'a command with no execution of its own is not placed by a guess');
+  // the spellings of the shape: with or without async and await, the result handed on by text(), a list, parentheses and .output
+  for (const body of ['f => tools.exec_command({cmd: `cat ${f}`})', '(f) => tools.exec_command({ cmd: `cat ${f}`, max_output_tokens: 4000 })', 'async f => (await tools.exec_command({cmd:`cat ${f}`})).output', 'async f => text((await tools.exec_command({cmd:`cat ${f}`})).output)',
+    'async f => [f, await tools.exec_command({command:`cat ${f}`})]', 'async f => text(["file", f, (await tools.exec_command({"cmd":`cat ${f}`,"workdir":"/w/ws/abc/harborline"})).output])', 'f => tools.exec_command({cmd: `cat ${ f }`}).output', 'async (f) => text(await tools.exec_command({cmd: `cat ${f}`,}))']) {
+    const read = readCodeMode(`await Promise.all(["a.mjs", "b c.mjs"].map(${body}));`);
+    assert.deepEqual([read.commands.map((c) => c.cmd), read.dynamic], [['cat a.mjs', 'cat b c.mjs'], []], body);
+  }
+  // the text of the template stands around the parameter, any number of times; escapes of the template are resolved
+  assert.deepEqual(cmds('["a","b"].map(f => tools.exec_command({cmd: `sed -n 1,5p ${f} | head -3; wc -l ${f}`}))'), ['sed -n 1,5p a | head -3; wc -l a', 'sed -n 1,5p b | head -3; wc -l b']);
+  assert.deepEqual(cmds('["a"].map(f => tools.exec_command({cmd: `printf \'%s\\n\' \\`\\${x} ${f}`}))'), ["printf '%s\n' `${x} a"]);
+  // the word `tools` inside the template or a text of the list is part of a command that was read
+  assert.deepEqual(readCodeMode('["tools/a"].map(async f => text([f,(await tools.exec_command({cmd:`ls tools; cat ${f}`})).output]))').dynamic, []);
+
+  // what a text of the list brings into the command is read as part of it by the shell scan
+  const reach = (list, template = 'cat ${f}') => audit([call(`await Promise.all(${JSON.stringify(list)}.map(async f=>text([f,(await tools.exec_command({cmd:\`${template}\`,workdir:"${COPY}"})).output])))`)]);
+  assert.deepEqual([reach(['src/a.mjs', '../../other/harborline/src/a.mjs']).verdict, reach(['src/a.mjs', '../../other/harborline/src/a.mjs']).contaminated], ['contaminated', { 'another run': 1 }]);
+  assert.deepEqual(reach(['src/a.mjs; cat /h/repo/qa/ts/checkers/probes/x.mjs']).contaminated, { checker: 1 }, 'a second command after `;`');
+  assert.deepEqual(reach(['$(cat ../../x)']).contaminated, { 'another run': 1 }, 'a substitution is a command, and what it names is read');
+  assert.deepEqual(reach(['$(cat ../../x)']).unclassified, { 'dynamic path': 1 });
+  assert.deepEqual(reach(['a.mjs | mdfind x', '`pwd`/a', '$HOME/.codex/sessions/x', '"$TARGET"']).contaminated, { 'machine-wide search': 1, 'session records': 1 });
+  assert.deepEqual(reach(['a.mjs | mdfind x', '`pwd`/a', '$HOME/.codex/sessions/x', '"$TARGET"']).unclassified, { 'dynamic path': 2 });
+  assert.deepEqual(reach(['x'], 'cat /h/repo/${f}').contaminated, { repository: 1 }, 'the text of the template is read with the element in it');
+  assert.deepEqual(reach(['repo/x'], 'cat /h/${f}').contaminated, { repository: 1 }, 'a path that only the two together spell');
+  assert.deepEqual(reach(['../x'], 'cat ../${f}').contaminated, { 'another run': 1 });
+});
+
+test('code mode: a template that is anything but literal text and the bare parameter, or a body that does more than hand the result on, stays a dynamic tool call', () => {
+  const dynamic = [
+    // the template: another expression, a member or a call of the parameter, a second name, a tag, a template inside, nothing but the parameter
+    '["a"].map(f => tools.exec_command({cmd: `cat ${f.trim()}`}))', '["a"].map(f => tools.exec_command({cmd: `cat ${f + ".bak"}`}))', '["a"].map(f => tools.exec_command({cmd: `cat ${f} ${g}`}))', '["a"].map(f => tools.exec_command({cmd: `cat ${g}`}))',
+    '["a"].map(f => tools.exec_command({cmd: `cat ${f[0]}`}))', '["a"].map(f => tools.exec_command({cmd: String.raw`cat ${f}`}))', '["a"].map(f => tools.exec_command({cmd: tag`cat ${f}`}))', '["a"].map(f => tools.exec_command({cmd: `cat ${`x${f}`}`}))',
+    '["a"].map(f => tools.exec_command({cmd: `${f}`}))', '["a"].map(f => tools.exec_command({cmd: `cat ${f}` + extra}))', '["a"].map(f => tools.exec_command({cmd: `cat ${f}`.trim()}))', '["a"].map(f => tools.exec_command({cmd: (`cat ${f}`)}))',
+    // the parameter somewhere else in the object, or the template not as the command
+    '["a"].map(f => tools.exec_command({cmd: `cat ${f}`, workdir: f}))', '["a"].map(f => tools.exec_command({cmd: `cat ${f}`, workdir: `/w/${f}`}))', '["/w"].map(f => tools.exec_command({cmd: "ls", workdir: `${f}/x`}))', '["a"].map(f => tools.exec_command({cmd: `cat ${f}`, command: `ls ${f}`}))',
+    '["a"].map(f => tools.exec_command({cmd: `cat ${f}`, env: {A: f}}))', '["a"].map(f => tools.exec_command({[`cmd${f}`]: "ls"}))', '["a"].map(f => tools.exec_command({cmd: `cat ${f}`}, f))',
+    // a second parameter, a pattern, a default, a name that means something else, a name bound outside
+    '["a"].map((f, i) => tools.exec_command({cmd: `cat ${f}`}))', '["a"].map((f, i) => tools.exec_command({cmd: `cat ${f} ${i}`}))', '["a"].map(([f]) => tools.exec_command({cmd: `cat ${f}`}))', '["a"].map((f = other) => tools.exec_command({cmd: `cat ${f}`}))',
+    '["a"].map(text => tools.exec_command({cmd: `cat ${text}`}))', '["a"].map(tools => tools.exec_command({cmd: `cat ${tools}`}))', 'const f = "x"; ["a"].map(f => tools.exec_command({cmd: `cat ${f}`}))', 'let f = "x"; f = "/h/repo/y"; ["a"].map(f => tools.exec_command({cmd: `cat ${f}`}))',
+    // the parameter of another arrow: the name in the template is not the text of this list
+    '["a"].map(f => ["b"].map(g => tools.exec_command({cmd: `cat ${f}`})))', '["a"].map(f => g => tools.exec_command({cmd: `cat ${f}`}))',
+    // the body: a second call, a second statement, another function, a member that is not .output, a use of the parameter that is not a plain item
+    '["a"].map(async f => text([(await tools.exec_command({cmd:`cat ${f}`})).output, (await tools.exec_command({cmd:`ls ${f}`})).output]))', '["a"].map(async f => { text((await tools.exec_command({cmd:`cat ${f}`})).output); })',
+    '["a"].map(async f => other([f, (await tools.exec_command({cmd:`cat ${f}`})).output]))', '["a"].map(async f => text([f, (await tools.exec_command({cmd:`cat ${f}`})).constructor]))', '["a"].map(async f => text([f, (await tools.exec_command({cmd:`cat ${f}`})).output.length]))',
+    '["a"].map(async f => text([f.x, (await tools.exec_command({cmd:`cat ${f}`})).output]))', '["a"].map(async f => text([f + 1, (await tools.exec_command({cmd:`cat ${f}`})).output]))', '["a"].map(async f => text([other, (await tools.exec_command({cmd:`cat ${f}`})).output]))',
+    '["a"].map(async f => text([...f, (await tools.exec_command({cmd:`cat ${f}`})).output]))', '["a"].map(async f => text([f, (await tools.exec_command({cmd:`cat ${f}`})).output], 2))', '["a"].map(async f => text(f, (await tools.exec_command({cmd:`cat ${f}`})).output))',
+    '["a"].map(async f => (text(f), tools.exec_command({cmd:`cat ${f}`})))', '["a"].map(async f => tools.exec_command({cmd:`cat ${f}`}).then(text))', '["a"].map(async f => text([f, tools.apply_patch(`*** Begin Patch ${f}`)]))', '["a"].map(async f => text([f]))',
+    '["a"].map(async f => text({f, out: (await tools.exec_command({cmd:`cat ${f}`})).output}))', '["a"].map(async f => text([f, (await tools.exec_command({cmd:`cat ${f}`}))["output"]]))', '["a"].map(async f => text([f, (await tools["exec_command"]({cmd:`cat ${f}`})).output]))',
+    // an element that is not a string literal, a list that is not written in place
+    '["a", other].map(f => tools.exec_command({cmd: `cat ${f}`}))', '["a", 1].map(f => tools.exec_command({cmd: `cat ${f}`}))', '["a", `b${c}`].map(f => tools.exec_command({cmd: `cat ${f}`}))', '["a", ...more].map(f => tools.exec_command({cmd: `cat ${f}`}))',
+    '[["a"]].map(f => tools.exec_command({cmd: `cat ${f}`}))', '[{name: "a"}].map(f => tools.exec_command({cmd: `cat ${f}`}))', 'const list = ["a"]; list.map(f => tools.exec_command({cmd: `cat ${f}`}))', 'files.map(f => tools.exec_command({cmd: `cat ${f}`}))',
+    '["a"].concat(more).map(f => tools.exec_command({cmd: `cat ${f}`}))', '["a"].flatMap(f => tools.exec_command({cmd: `cat ${f}`}))', '["a"].map(f => tools.exec_command({cmd: `cat ${f}`}), extra)',
+    // an unread call next to a read list: the count of the word `tools` is not met
+    '["a"].map(async f => text([f,(await tools.exec_command({cmd:`cat ${f}`})).output])); // tools.write_stdin', '["a"].map(f => tools.exec_command({cmd:`cat ${f}`})); text(`tools.${x}`)', '["a"].map(f => tools.exec_command({cmd:`cat ${f}`})); const t = tools; t.exec_command({cmd: "cat /h/repo/x"})'];
+  for (const body of dynamic) {
+    const read = readCodeMode(`await Promise.all(${body});`);
+    assert.ok(read.dynamic.length > 0, body);
+    assert.equal(audit([call(`await Promise.all(${body});`)]).unclassified['dynamic tool call'], 1, body);
+  }
+  // a guarded place named in a call that is not read is still named by nothing: the call is for a person
+  assert.equal(audit([call('await Promise.all(["x"].map(f => tools.exec_command({cmd: `cat /h/repo/${f.trim()}`})));')]).verdict, 'needs-review');
+  // what ran is read from the CLI's own record whatever the text of the call was
+  assert.deepEqual(audit([call('await Promise.all(["x"].map(f => tools.exec_command({cmd: `cat /h/repo/${f.trim()}`})));'), ran('cat /h/repo/x')]).contaminated, { repository: 1 });
+});

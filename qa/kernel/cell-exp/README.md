@@ -530,6 +530,15 @@ effort는 Claude에서는 플래그(`--effort`)로, Codex에서는 설정 덮어
   먼저 봄), Claude 실행의 `network.json`에서 `github.com`이 더는 거절되지 않는가(`downloads.claude.ai`는 벤더 호스트라 다시 보여도
   근거를 깎지 않음. 보이면 `refusedAt`의 때를 도구 호출 때와 나란히 놓음), 9.1절 15~17. 러너는 Claude 홈의
   `dev-mods`에 무엇이든 들어 있으면 Claude 실행을 시작하지 않습니다(`cli.claude.homeMustBeEmpty`).
+  세 번째 시도(도구 `1.7.4`, `cell-exp-20261127-smoke6`)에서는 여덟 실행이 모두 채점기를 통과했고 Edit 거부와 거절된 바깥 호스트가
+  없었습니다. 원장의 `contaminated` 둘은 감사가 `sed` 스크립트의 `]/`를 루트로 읽은 것이고, `needs-review` 하나는 읽지 못한 코드
+  모드 모양, `misconfigured` 하나는 사본 밖(`/tmp`)을 부른 Bash 명령의 거부였습니다. 도구 `1.7.5`에서 고쳤고, 그 검토에서 나온
+  것(가려진 `sed`의 내보내는 글, `"…$"HOME`, 붙여 쓴 `r`·`w` 이름, `//경로`, 일할 수 없던 세션을 세던 거부 규칙)을 `1.7.6`에서
+  고쳤습니다(9.1절). 사본과 임시 폴더 밖의 곳을 적은 Bash 명령의 거부는, 그 실행에 사본의 파일을 바꾼 도구 사용이 통한 기록이
+  있을 때, 경고로 적고 셉니다(`permissionDenials.bashOutsideCopy`·`bashGuarded`·`bashUnread`, 보고서의 열과 표. `PROTOCOL.md`
+  4.4절, 8절). **CLI가 왜 거부했는지는 확인되지 않았고 이 규칙은 작업 가정입니다**(원장 줄의 `bashCause: not-established`).
+  다음 0단계에서 볼 것: 유별난 점이 밖의 경로 하나뿐인 거부된 명령이 있는가, 사본 안의 점 폴더를 적은 명령이 실행되는가
+  (확인 목록 15), `insideByTool`이 비어 있는가.
 - 사본 폴더의 0300 권한 아래에서 두 CLI의 샌드박스가 사본 안에서 정상으로 일하는가(`npm test`가 도는가). 풀이가 사본 위를
   나열하려 했다면 실패했는가.
 
