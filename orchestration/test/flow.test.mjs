@@ -1,4 +1,4 @@
-// The 2026-11-27 flow: plan first, the hooks choose the tier of each step, a failed step moves one model tier up.
+// The 2026-11-27 flow: the shallowest structure that fits, the hooks choose the tier of each step, a failed step moves one model tier up.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { defaults } from '../src/config.mjs';
@@ -40,15 +40,16 @@ test('an unsure role answer is ignored when the delegation kind fixes the role',
   assert.equal(kinds.find(([kind]) => kind === 'general-purpose')[1].uncertain, true);
 });
 
-test('the first-prompt notice tells Main to plan first, split by step, and re-delegate a failed step', async t => {
+test('the first-prompt notice tells Main to use the shallowest structure that fits: one worker, a plan, or a plan with sub-steps', async t => {
   const f = await fixture(t);
   const out = await handleHook({ ...event(f.project), hook_event_name: 'UserPromptSubmit', prompt: 'fixture goal' }, 'claude', { config: f.config, client: mockClient() });
   const text = out.hookSpecificOutput.additionalContext;
-  assert.match(text, /^Work in this order\. \(1\)/);
+  assert.match(text, /^Match the structure to the size of the job; use the shallowest that fits\./);
+  assert.match(text, /A job one worker can finish: delegate it to one native Agent\/Task call and take its report; no plan is needed\./);
   assert.match(text, /planning agent/);
   assert.match(text, /completion goal that can be checked/);
   assert.match(text, /do not set a model or effort/);
-  assert.match(text, /delegate the same step again/);
+  assert.match(text, /delegate it again/);
   assert.match(text, /sub-steps, once; never deeper/);
   assert.match(text, /one model tier up/);
 });

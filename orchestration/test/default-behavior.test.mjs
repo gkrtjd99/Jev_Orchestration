@@ -9,10 +9,10 @@ const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sc
 // Runs the committed comparison (npm run compare:default) so a default-behaviour regression fails the suite.
 // It needs the pre-kernel commit from git history; without it (tarball, shallow clone, copied tree) the
 // script exits 3 and this test is reported as skipped, never as passed.
-// Since the 2026-11-27 flow (plan first, tier chosen per step, model up on failure) the default behaviour
+// Since the 2026-11-27 flow (shallowest structure that fits, tier chosen per call, model up on failure) the default behaviour
 // differs from the pre-kernel tree ON PURPOSE, in exactly two places. The test pins that list: any other
 // difference, or one of these disappearing, fails.
-//   1. the first-prompt notice (UserPromptSubmit, active and advisory) now tells Main to plan first;
+//   1. the first-prompt notice (UserPromptSubmit, active and advisory) now tells Main to use the shallowest structure that fits (one worker, a plan, or a plan with sub-steps);
 //   2. the selector request for a delegation carries the new `informationUnclear` feature.
 test('the default config differs from the pre-kernel tree only in the two intended places', async t => {
   const r = await child(process.execPath, [SCRIPT, '--json']);
@@ -29,7 +29,7 @@ test('the default config differs from the pre-kernel tree only in the two intend
   ];
   assert.deepEqual(report.differences.map(d => [d.id, d.field]), expected);
   for (const d of report.differences) {
-    if (d.field === 'output') assert.match(d.detail, /Work in this order/);
+    if (d.field === 'output') assert.match(d.detail, /Match the structure to the size of the job/);
     else assert.match(d.detail, /informationUnclear/);
   }
   // 2 settings profiles x 3 hook modes x 2 runtimes x 14 events (9 routing events plus the 5-event hand-back
