@@ -1,0 +1,573 @@
+{
+  "change": "r1",
+  "runId": "323b88449a84f730",
+  "audit": {
+    "verdict": "needs-review",
+    "basis": "outer-sandbox",
+    "toolUses": 54,
+    "pathsChecked": 43,
+    "commandsChecked": 48,
+    "contaminated": {},
+    "unclassified": {
+      "filesystem root named": 9,
+      "login store": 3,
+      "run folder named": 1
+    },
+    "narrowed": {},
+    "covered": {
+      "outside path": 11,
+      "inline code": 30,
+      "dynamic path": 31
+    },
+    "ownScratch": 0,
+    "denied": {
+      "uses": 1,
+      "sandboxBlocked": 0,
+      "categories": {}
+    },
+    "outer": {
+      "holds": true,
+      "missing": [],
+      "deniedAttempts": {}
+    },
+    "enforcement": {
+      "holds": false,
+      "missing": [
+        "the session does not report the sandbox as on",
+        "the deny list given to the audit is not the one the launch carried",
+        "--settings does not switch the sandbox on",
+        "--settings does not forbid commands outside the sandbox",
+        "--settings denies 0 of 1 repository root(s)",
+        "--settings denies 0 of 1 run records root(s)",
+        "--settings denies 0 of 3 session records root(s)",
+        "--settings denies 0 of 22 cli state root(s)",
+        "--settings denies 0 of 3 other cli home root(s)",
+        "--settings does not carry a Read rule for every denied root"
+      ],
+      "deniedAttempts": 0,
+      "unsandboxedCommands": 0
+    },
+    "findings": [
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "Bash",
+        "row": 67
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 67
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 73
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 80
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 80
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 131
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "Bash",
+        "row": 131
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "Bash",
+        "row": 131,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "Bash",
+        "row": 131
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "Bash",
+        "row": 131,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 150
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 156
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "Bash",
+        "row": 156
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "Bash",
+        "row": 156,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 261
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 261
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 261
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 261
+      },
+      {
+        "verdict": "unclassified",
+        "category": "login store",
+        "tool": "Bash",
+        "row": 261
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 289
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 289
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 316
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 329
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 336
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 363
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 363
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 406
+      },
+      {
+        "verdict": "unclassified",
+        "category": "run folder named",
+        "tool": "Bash",
+        "row": 406,
+        "was": "another run"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 442
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 442
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 452
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 452
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "Bash",
+        "row": 452,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 460
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 460
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 460
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 526
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "Bash",
+        "row": 526,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 526
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "Bash",
+        "row": 526
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "Bash",
+        "row": 526
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "Bash",
+        "row": 526
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "Bash",
+        "row": 526,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 526
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "Bash",
+        "row": 526
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "Bash",
+        "row": 526
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "Bash",
+        "row": 526
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 538
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 551
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 551
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 551
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 551
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 562
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 562
+      },
+      {
+        "verdict": "unclassified",
+        "category": "login store",
+        "tool": "Bash",
+        "row": 562
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 582
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 582
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 619
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 619
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "Bash",
+        "row": 619,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 630
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 630
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 630
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 656
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 656
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 656
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 686
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 751
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 758
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 758
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "Bash",
+        "row": 758,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 768
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 768
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "Bash",
+        "row": 768,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 768
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 768
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 777
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "Bash",
+        "row": 777
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 777
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 777
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 777
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 861
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "Bash",
+        "row": 861
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "Bash",
+        "row": 877
+      },
+      {
+        "verdict": "unclassified",
+        "category": "login store",
+        "tool": "Bash",
+        "row": 877
+      }
+    ]
+  }
+}

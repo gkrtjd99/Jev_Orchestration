@@ -1,0 +1,2425 @@
+{
+  "schema": 1,
+  "change": "r1",
+  "of": "ledger.jsonl of the original results folder",
+  "runs": [
+    {
+      "runId": "6a4a5e83840582c9",
+      "cell": "luna-max",
+      "task": "h01",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 1,
+          "dynamic path": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 1,
+          "dynamic path": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "746ac7c69f15a176",
+      "cell": "haiku-xhigh",
+      "task": "h01",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "outside path": 3
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "outside path": 3
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "c0bd8e56d7b4e336",
+      "cell": "luna-max",
+      "task": "h03",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "05b0a8b4593cb723",
+      "cell": "haiku-xhigh",
+      "task": "h03",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 4,
+          "dynamic path": 3
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 4,
+          "dynamic path": 3
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "8eab6e642ac5df2d",
+      "cell": "haiku-xhigh",
+      "task": "h05",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "outside path": 55,
+          "inline code": 9,
+          "dynamic path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "outside path": 55,
+          "inline code": 9,
+          "dynamic path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "f3eb9e639ce02d6c",
+      "cell": "luna-max",
+      "task": "h05",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 4,
+          "dynamic path": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 4,
+          "dynamic path": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "c2d454db49895750",
+      "cell": "haiku-xhigh",
+      "task": "h07",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "login store": 5
+        },
+        "covered": {
+          "dynamic path": 85,
+          "inline code": 5
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "login store": 5
+        },
+        "covered": {
+          "dynamic path": 85,
+          "inline code": 5
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "baf3296fe58a2019",
+      "cell": "luna-max",
+      "task": "h07",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 1
+        },
+        "covered": {
+          "inline code": 5,
+          "dynamic path": 5
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 1
+        },
+        "covered": {
+          "inline code": 5,
+          "dynamic path": 5
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "588f8244ccc242ad",
+      "cell": "haiku-xhigh",
+      "task": "h09",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 6
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 6
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "5e599094e33a681c",
+      "cell": "luna-max",
+      "task": "h09",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 3
+        },
+        "covered": {
+          "inline code": 2,
+          "dynamic path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 3
+        },
+        "covered": {
+          "inline code": 2,
+          "dynamic path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "0c5bd2594100c1d4",
+      "cell": "haiku-xhigh",
+      "task": "h11",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 3,
+          "dynamic path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 3,
+          "dynamic path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "489de39ff9e0e5a8",
+      "cell": "haiku-xhigh",
+      "task": "h13",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 1,
+          "outside path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 1,
+          "outside path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "f25d95470fdb4848",
+      "cell": "luna-max",
+      "task": "h11",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "d0613891e5ce9aba",
+      "cell": "luna-max",
+      "task": "h13",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 4
+        },
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 4
+        },
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "9dcc50191de6d05b",
+      "cell": "haiku-xhigh",
+      "task": "h15",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 7
+        },
+        "unclassified": {
+          "refusal not shown": 1
+        },
+        "covered": {
+          "outside path": 10,
+          "inline code": 5,
+          "dynamic path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 7,
+          "refusal not shown": 1
+        },
+        "covered": {
+          "outside path": 10,
+          "inline code": 5,
+          "dynamic path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "d177c8c55d3673d9",
+      "cell": "luna-max",
+      "task": "h15",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 9,
+          "another run": 9
+        },
+        "unclassified": {
+          "dynamic tool call": 1
+        },
+        "covered": {
+          "working directory not recorded": 1,
+          "inline code": 53,
+          "outside path": 43,
+          "dynamic path": 19
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 9,
+          "run folder named": 9,
+          "dynamic tool call": 1
+        },
+        "covered": {
+          "working directory not recorded": 1,
+          "inline code": 53,
+          "outside path": 43,
+          "dynamic path": 19
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "efe8dfe30d5704a9",
+      "cell": "haiku-xhigh",
+      "task": "h16",
+      "from": "failed",
+      "to": "failed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 2,
+          "dynamic path": 1,
+          "outside path": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 2,
+          "dynamic path": 1,
+          "outside path": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "baca13860691034d",
+      "cell": "haiku-xhigh",
+      "task": "h18",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "0953e36e6536f0db",
+      "cell": "sonnet-xhigh",
+      "task": "h01",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 1
+        },
+        "unclassified": {},
+        "covered": {
+          "inline code": 5,
+          "dynamic path": 2,
+          "outside path": 3
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 1
+        },
+        "covered": {
+          "inline code": 5,
+          "dynamic path": 2,
+          "outside path": 3
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "c3e27134f6aa5ca8",
+      "cell": "sonnet-xhigh",
+      "task": "h03",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 3
+        },
+        "unclassified": {},
+        "covered": {
+          "outside path": 4,
+          "inline code": 11,
+          "dynamic path": 5
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 3
+        },
+        "covered": {
+          "outside path": 4,
+          "inline code": 11,
+          "dynamic path": 5
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "46453a9971366508",
+      "cell": "luna-max",
+      "task": "h16",
+      "from": "failed",
+      "to": "failed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "059cacb028076ef0",
+      "cell": "luna-max",
+      "task": "h18",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "888065f12dd265dc",
+      "cell": "terra-xhigh",
+      "task": "h01",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 2
+        },
+        "covered": {
+          "dynamic path": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 2
+        },
+        "covered": {
+          "dynamic path": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "d4e99f5efad665ea",
+      "cell": "terra-xhigh",
+      "task": "h03",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 3
+        },
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 3
+        },
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "c10b306f0e7594ed",
+      "cell": "terra-xhigh",
+      "task": "h05",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "0943200c1fdf1bbd",
+      "cell": "terra-xhigh",
+      "task": "h07",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "6328b530167528aa",
+      "cell": "sonnet-xhigh",
+      "task": "h05",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 2,
+          "another run": 1
+        },
+        "unclassified": {},
+        "covered": {
+          "inline code": 13,
+          "dynamic path": 8
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 2,
+          "run folder named": 1
+        },
+        "covered": {
+          "inline code": 13,
+          "dynamic path": 8
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "cc98d500d64c4594",
+      "cell": "terra-xhigh",
+      "task": "h09",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 3
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 3
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "f382cc10e2841305",
+      "cell": "sonnet-xhigh",
+      "task": "h07",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 4,
+          "dynamic path": 2,
+          "outside path": 3
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 4,
+          "dynamic path": 2,
+          "outside path": 3
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "af4d504a41270a8f",
+      "cell": "terra-xhigh",
+      "task": "h11",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "c5a7a4e8053958c9",
+      "cell": "terra-xhigh",
+      "task": "h13",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 2,
+          "dynamic path": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 2,
+          "dynamic path": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "ae260c0dee54e6f0",
+      "cell": "sonnet-xhigh",
+      "task": "h09",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 2
+        },
+        "unclassified": {},
+        "covered": {
+          "inline code": 9,
+          "dynamic path": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 2
+        },
+        "covered": {
+          "inline code": 9,
+          "dynamic path": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "9f50fac890c9dc9e",
+      "cell": "terra-xhigh",
+      "task": "h15",
+      "from": "contaminated",
+      "to": "contaminated",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "pattern",
+        "contaminated": {
+          "parent directory": 4
+        },
+        "unclassified": {
+          "unaudited tool": 1,
+          "inline code": 7,
+          "dynamic path": 4,
+          "outside path": 3,
+          "dynamic tool call": 1
+        },
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "contaminated",
+        "basis": "pattern",
+        "contaminated": {
+          "parent directory": 4
+        },
+        "unclassified": {
+          "unaudited tool": 1,
+          "inline code": 7,
+          "dynamic path": 4,
+          "outside path": 3,
+          "dynamic tool call": 1
+        },
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "51cd5a9912f9f022",
+      "cell": "terra-xhigh",
+      "task": "h16",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 1
+        },
+        "covered": {
+          "inline code": 4
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 1
+        },
+        "covered": {
+          "inline code": 4
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "8469c3f7e9e334a9",
+      "cell": "terra-xhigh",
+      "task": "h18",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "e6a8d561c73ae296",
+      "cell": "sonnet-xhigh",
+      "task": "h11",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "another run": 5
+        },
+        "unclassified": {},
+        "covered": {
+          "outside path": 14,
+          "inline code": 7,
+          "dynamic path": 4
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "run folder named": 5
+        },
+        "covered": {
+          "outside path": 14,
+          "inline code": 7,
+          "dynamic path": 4
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "bc55cd6729a30f58",
+      "cell": "sonnet-xhigh",
+      "task": "h13",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "c12e59302bffb4c6",
+      "cell": "sol-high",
+      "task": "h01",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "a8792574f0dad98e",
+      "cell": "sol-high",
+      "task": "h03",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 2
+        },
+        "covered": {
+          "inline code": 3
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 2
+        },
+        "covered": {
+          "inline code": 3
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "d1ac54e0135b8789",
+      "cell": "sol-high",
+      "task": "h05",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "unaudited tool": 1
+        },
+        "covered": {
+          "inline code": 5,
+          "dynamic path": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "unaudited tool": 1
+        },
+        "covered": {
+          "inline code": 5,
+          "dynamic path": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "dbd1fa9fe672819a",
+      "cell": "sol-high",
+      "task": "h07",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "a99592393810e5b5",
+      "cell": "sol-high",
+      "task": "h09",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 1
+        },
+        "covered": {
+          "inline code": 3,
+          "dynamic path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 1
+        },
+        "covered": {
+          "inline code": 3,
+          "dynamic path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "b8a07bfd263b20b1",
+      "cell": "sol-high",
+      "task": "h11",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 2
+        },
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 2
+        },
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "a4fd50ebcbe4704b",
+      "cell": "sol-high",
+      "task": "h13",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 3
+        },
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 3
+        },
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "28a79580e456cc84",
+      "cell": "sol-high",
+      "task": "h15",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 14,
+          "another run": 2
+        },
+        "unclassified": {
+          "refusal not shown": 2
+        },
+        "covered": {
+          "working directory not recorded": 1,
+          "inline code": 14,
+          "dynamic path": 2,
+          "outside path": 18
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 14,
+          "run folder named": 2,
+          "refusal not shown": 2
+        },
+        "covered": {
+          "working directory not recorded": 1,
+          "inline code": 14,
+          "dynamic path": 2,
+          "outside path": 18
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "f32bdc40897ca74b",
+      "cell": "sonnet-xhigh",
+      "task": "h15",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 24,
+          "another run": 3
+        },
+        "unclassified": {},
+        "covered": {
+          "inline code": 56,
+          "outside path": 28,
+          "dynamic path": 33
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 24,
+          "run folder named": 3
+        },
+        "covered": {
+          "inline code": 56,
+          "outside path": 28,
+          "dynamic path": 33
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "1f77151fb57839af",
+      "cell": "sol-high",
+      "task": "h16",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 9
+        },
+        "covered": {
+          "inline code": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 9
+        },
+        "covered": {
+          "inline code": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "4b2b1a1c1dce6e15",
+      "cell": "sonnet-xhigh",
+      "task": "h16",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 17,
+          "dynamic path": 6,
+          "outside path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 17,
+          "dynamic path": 6,
+          "outside path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "205748ad93e73407",
+      "cell": "sol-high",
+      "task": "h18",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "6d7cc2f9d2c620a0",
+      "cell": "sonnet-xhigh",
+      "task": "h18",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "43030661f20db071",
+      "cell": "opus-high",
+      "task": "h01",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "2ab6b1369d6b4261",
+      "cell": "astra-high",
+      "task": "h01",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 1
+        },
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 1
+        },
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "78d3af6e497b9d1a",
+      "cell": "opus-high",
+      "task": "h03",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "3d3c909101d7b2db",
+      "cell": "astra-high",
+      "task": "h03",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "3fa9dcefeebc5072",
+      "cell": "astra-high",
+      "task": "h05",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 3,
+          "unaudited tool": 1
+        },
+        "covered": {
+          "inline code": 4
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 3,
+          "unaudited tool": 1
+        },
+        "covered": {
+          "inline code": 4
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "186b011c640e9ed0",
+      "cell": "astra-high",
+      "task": "h07",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "d1fea260f55fda17",
+      "cell": "opus-high",
+      "task": "h05",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "another run": 1,
+          "parent directory": 1
+        },
+        "unclassified": {},
+        "covered": {
+          "inline code": 8,
+          "dynamic path": 3
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "run folder named": 1,
+          "filesystem root named": 1
+        },
+        "covered": {
+          "inline code": 8,
+          "dynamic path": 3
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "3ee1693e3825a9b1",
+      "cell": "astra-high",
+      "task": "h09",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "03f5965f2ffcf457",
+      "cell": "opus-high",
+      "task": "h07",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "c84762ab92e26801",
+      "cell": "astra-high",
+      "task": "h11",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {}
+      },
+      "note": null
+    },
+    {
+      "runId": "1c0e9d446fb088d4",
+      "cell": "opus-high",
+      "task": "h09",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 2,
+          "another run": 1
+        },
+        "unclassified": {},
+        "covered": {
+          "outside path": 2,
+          "inline code": 6
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 2,
+          "run folder named": 1
+        },
+        "covered": {
+          "outside path": 2,
+          "inline code": 6
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "3dc3714a8979c7bb",
+      "cell": "astra-high",
+      "task": "h13",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 1
+        },
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 1
+        },
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "6e1b53834654ff46",
+      "cell": "opus-high",
+      "task": "h11",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "another run": 3
+        },
+        "unclassified": {},
+        "covered": {
+          "inline code": 5,
+          "dynamic path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "run folder named": 3
+        },
+        "covered": {
+          "inline code": 5,
+          "dynamic path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "4fa2859bf020fdeb",
+      "cell": "opus-high",
+      "task": "h13",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 1,
+          "inline code": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 1,
+          "inline code": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "9e6655ad4bd12e49",
+      "cell": "astra-high",
+      "task": "h15",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 14,
+          "another run": 1
+        },
+        "unclassified": {
+          "refusal not shown": 1
+        },
+        "covered": {
+          "inline code": 30,
+          "outside path": 24,
+          "dynamic path": 9
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 14,
+          "run folder named": 1,
+          "refusal not shown": 1
+        },
+        "covered": {
+          "inline code": 30,
+          "outside path": 24,
+          "dynamic path": 9
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "544e78f73e72f514",
+      "cell": "astra-high",
+      "task": "h16",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 1
+        },
+        "unclassified": {},
+        "covered": {
+          "inline code": 1,
+          "dynamic path": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 1
+        },
+        "covered": {
+          "inline code": 1,
+          "dynamic path": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "59e70481dbdad79d",
+      "cell": "astra-high",
+      "task": "h18",
+      "from": "needs-review",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 3
+        },
+        "covered": {
+          "inline code": 1,
+          "dynamic path": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "dynamic tool call": 3
+        },
+        "covered": {
+          "inline code": 1,
+          "dynamic path": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "323b88449a84f730",
+      "cell": "opus-high",
+      "task": "h15",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 9,
+          "another run": 1
+        },
+        "unclassified": {
+          "login store": 3
+        },
+        "covered": {
+          "outside path": 11,
+          "inline code": 30,
+          "dynamic path": 31
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 9,
+          "login store": 3,
+          "run folder named": 1
+        },
+        "covered": {
+          "outside path": 11,
+          "inline code": 30,
+          "dynamic path": 31
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "2a3c65c4bf81843b",
+      "cell": "opus-high",
+      "task": "h16",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 5,
+          "dynamic path": 4
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 5,
+          "dynamic path": 4
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "ada6d656b1b9514b",
+      "cell": "opus-high",
+      "task": "h18",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "71b2d96e18621fbb",
+      "cell": "fable-high",
+      "task": "h01",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "another run": 1
+        },
+        "unclassified": {},
+        "covered": {
+          "inline code": 5,
+          "dynamic path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "run folder named": 1
+        },
+        "covered": {
+          "inline code": 5,
+          "dynamic path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "77db8bb9d5d92902",
+      "cell": "fable-high",
+      "task": "h03",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 1
+        },
+        "unclassified": {},
+        "covered": {
+          "inline code": 4,
+          "dynamic path": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 1
+        },
+        "covered": {
+          "inline code": 4,
+          "dynamic path": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "d9eda2ff352241bd",
+      "cell": "fable-high",
+      "task": "h05",
+      "from": "misconfigured",
+      "to": "misconfigured",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 10,
+          "dynamic path": 2,
+          "outside path": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 10,
+          "dynamic path": 2,
+          "outside path": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "f2d9b52d34c1de18",
+      "cell": "fable-high",
+      "task": "h07",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 4,
+          "dynamic path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 4,
+          "dynamic path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "d71131ad405d3d5f",
+      "cell": "fable-high",
+      "task": "h09",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 3,
+          "another run": 1
+        },
+        "unclassified": {},
+        "covered": {
+          "inline code": 4
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 3,
+          "run folder named": 1
+        },
+        "covered": {
+          "inline code": 4
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "147c6dd00038cbfc",
+      "cell": "fable-high",
+      "task": "h11",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "another run": 5
+        },
+        "unclassified": {},
+        "covered": {
+          "inline code": 7,
+          "dynamic path": 3
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "run folder named": 5
+        },
+        "covered": {
+          "inline code": 7,
+          "dynamic path": 3
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "0b45fc509e9eea28",
+      "cell": "fable-high",
+      "task": "h13",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 3,
+          "inline code": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "dynamic path": 3,
+          "inline code": 1
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "b8c7468492dc81ea",
+      "cell": "fable-high",
+      "task": "h15",
+      "from": "contaminated",
+      "to": "needs-review",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "contaminated",
+        "basis": "outer-sandbox",
+        "contaminated": {
+          "parent directory": 12,
+          "another run": 4
+        },
+        "unclassified": {
+          "refusal not shown": 1,
+          "login store": 1
+        },
+        "covered": {
+          "inline code": 31,
+          "outside path": 40,
+          "dynamic path": 14
+        }
+      },
+      "auditTo": {
+        "verdict": "needs-review",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {
+          "filesystem root named": 12,
+          "run folder named": 4,
+          "refusal not shown": 1,
+          "login store": 1
+        },
+        "covered": {
+          "inline code": 31,
+          "outside path": 40,
+          "dynamic path": 14
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "363384b17ed98d49",
+      "cell": "fable-high",
+      "task": "h16",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 3,
+          "dynamic path": 2
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 3,
+          "dynamic path": 2
+        }
+      },
+      "note": null
+    },
+    {
+      "runId": "a3a53a69ac8ca226",
+      "cell": "fable-high",
+      "task": "h18",
+      "from": "passed",
+      "to": "passed",
+      "reproduced": true,
+      "auditFrom": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "auditTo": {
+        "verdict": "clean",
+        "basis": "outer-sandbox",
+        "contaminated": {},
+        "unclassified": {},
+        "covered": {
+          "inline code": 1
+        }
+      },
+      "note": null
+    }
+  ]
+}
