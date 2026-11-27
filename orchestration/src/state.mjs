@@ -55,8 +55,9 @@ function applyEvent(state,e){
   }
   // The latest failed attempt of a job handed straight to a worker (no plan step) stays open until a report filed
   // under the same task is judged complete. While it is open, the next delegation may be the same job in other
-  // words (router.mjs asks the judge), so it is remembered by signature only: no task text is kept.
-  if(e.type==='failure'&&e.taskSignature&&e.taskId&&!e.step&&e.category==='implementation')state.openFailure={taskSignature:e.taskSignature,time:e.time};
+  // words (router.mjs asks the judge), so it is remembered by signature and a short description
+  // of the job (adapters.mjs `label`): the judge needs it to tell that job from another one of the same kind.
+  if(e.type==='failure'&&e.taskSignature&&e.taskId&&!e.step&&e.category==='implementation')state.openFailure={taskSignature:e.taskSignature,time:e.time,...(typeof e.label==='string'&&e.label?{label:e.label}:{})};
   if(e.type==='failure_resolved'&&state.openFailure?.taskSignature===e.taskSignature&&state.openFailure.time<=e.time)state.openFailure=null;
   state.tasks=bounded(state.tasks);state.agents=bounded(state.agents);return state;
 }
@@ -108,7 +109,7 @@ export class SessionStore{
   async openFailure(){
     const state=await readJSON(this.projectionFile,null);const signature=state?.openFailure?.taskSignature;
     const failed=signature?await this.failureFor(signature):null;
-    return failed?{...failed,signature}:null;
+    return failed?{...failed,signature,label:state.openFailure.label??null}:null;
   }
   /** The stored event recorded with this id (events recorded with an id replace their predecessor), or null. */
   getEvent(type,id){return readJSON(path.join(this.dir,'events',hash([type,id])+'.json'),null);}

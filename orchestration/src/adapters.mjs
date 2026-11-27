@@ -1,4 +1,6 @@
-import { assert, object } from './util.mjs';
+import { assert, object, redact } from './util.mjs';
+/** Longest short description of a delegation that is kept with a failed attempt. */
+export const LABEL_CHARS=160;
 export const SUPPORTED_EVENTS=['SessionStart','UserPromptSubmit','PreToolUse','PostToolUse','PostToolUseFailure','SubagentStart','SubagentStop','PreCompact','SessionEnd'];
 export function eventInput(raw,runtime){
   assert(['claude','codex'].includes(runtime),'INVALID_RUNTIME');
@@ -21,7 +23,10 @@ export function delegation(e){
   // 'claude' is the host's own catch-all agent type (the same tools as general-purpose); Main picks either.
   const known=e.runtime==='claude'?['general-purpose','claude','Explore','Plan']:['default','worker','explorer'];
   const managed=/^jev4_(plan|research|documentation|implement|review)_[a-z0-9_]+$/.test(kind)||/^jev_(planner|reader|writer|reviewer|worker_(light|standard|strategic))$/.test(kind);
-  return {key,text:e.input[key],kind,custom:!known.includes(kind)&&!managed,managed};
+  // What the job is in a few words: Main's own one-line description, else the start of the task text.
+  const said=typeof e.input.description==='string'?e.input.description.trim():'';
+  const label=redact((said||e.input[key].trim()).replace(/\s+/g,' '),LABEL_CHARS);
+  return {key,text:e.input[key],kind,custom:!known.includes(kind)&&!managed,managed,label};
 }
 export function fixedRole(d){
   const managed=d.kind?.match(/^jev4_(plan|research|documentation|implement|review)_/);if(managed)return managed[1];

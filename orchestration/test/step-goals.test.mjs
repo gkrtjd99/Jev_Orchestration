@@ -268,7 +268,10 @@ test('the same job in other words: after a failed attempt the judge decides whet
   // Unrelated new work: asked, answered no, routed from the start and filed under its own text.
   const unrelated = judge({ outcome: 'retry', continuation: 0.1 }, { outcomeConfidence: 0.4 });
   const other = await attempt(f, unrelated, 'tool-2', 'Write the changelog entry.');
-  assert.deepEqual(asked(unrelated), [[true, { attempts: 1 }]]);
+  // The judge is told in a few words what the unfinished job was (Main's description of that delegation) and what this one is.
+  assert.deepEqual(asked(unrelated), [[true, { attempts: 1, description: 'toggle' }]]);
+  assert.equal(unrelated.calls.find(x => Object.hasOwn(x.questions, 'continuation')).state.description, 'toggle');
+  assert.equal((await eventsOf(f, 'failure'))[0].label, 'toggle');
   assert.deepEqual([other.route.effort, other.route.recoveryAction, other.route.continued], ['xhigh', 'none', undefined]);
   assert.notEqual(other.route.taskSignature, first.route.taskSignature);
   // What is left of the failed job, in new words: one step up, filed under the failed task.

@@ -98,3 +98,11 @@ test("the host's catch-all agent type is routed like general-purpose; an unknown
  const of=kind=>{const raw=event(f.project);raw.tool_input.subagent_type=kind;return delegation(eventInput(raw,'claude'));};
  assert.equal(of('claude').custom,false);assert.equal(of('general-purpose').custom,false);assert.equal(of('my-team-agent').custom,true);
 });
+
+test('a delegation carries a short label: the description, else the start of the task, redacted and capped',async t=>{const f=await fixture(t);
+ const of=input=>{const raw=event(f.project);Object.assign(raw.tool_input,input);return delegation(eventInput(raw,'claude')).label;};
+ assert.equal(of({description:'  Implement formatPrice utility '}),'Implement formatPrice utility');
+ assert.equal(of({description:'',prompt:'Rename the\nsettings file.'}),'Rename the settings file.');
+ assert.ok(of({description:'x'.repeat(500)}).length<=200);
+ assert.ok(!of({description:'password=hunter2hunter2 fix'}).includes('hunter2'));
+});
