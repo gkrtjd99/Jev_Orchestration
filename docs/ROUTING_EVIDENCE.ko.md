@@ -192,6 +192,51 @@ DeepSWE v1.1 (벤더 측정, GPT-6 세대, 괄호는 과제당 비용):
 - 과제 세트 2는 상위 모델에 쉬워서(기본 모델 만점) 상위 등급 사이의 품질 차이는 보이지 않을 수 있습니다. 그 경우 비용만 얻습니다.
 - 모델과 가격은 바뀝니다. 이 문서의 숫자는 조사한 날의 값입니다.
 
+## 8. 추가 조사 (2026-11-27): 두 런타임의 위임 하니스
+
+모델 여럿이 조사했고 답마다 다른 모델이 출처를 다시 열어 대조했습니다. 사람은 검토하지 않았습니다. "확인하지 못함"은 찾지 못했다는
+뜻이지 없다는 뜻이 아닙니다.
+
+### 8.1 Codex의 Ultra
+
+- **effort 값입니다.** 모델 이름도 요금제도 아닙니다. `model_reasoning_effort`의 값이 low, medium, high, xhigh, max, ultra입니다.
+- **max와 하는 일이 다릅니다.** 공식 문서의 설명으로 max는 모델 하나에 한 작업을 더 오래 생각하게 하고, Ultra는 최대 추론에 더해
+  Codex가 요청 없이도 하위 에이전트에게 일을 나눠 병렬로 시킵니다. 다른 effort에서는 위임을 따로 요청해야 합니다.
+- **지원 모델.** Luna는 지원하지 않습니다(문서: "up to Max, but not Ultra"). Terra, Sol, Astra의 지원은 설치된 CLI 0.172.0에 든
+  모델 목록에서만 읽었고 문서 문장으로는 확인하지 못했습니다. 문서는 "자격이 있는 계정과 지원 모델에서만"이라고 적고, 자격
+  조건은 확인하지 못했습니다.
+- **고르는 법.** 대화형은 `/model` → 모델 선택 → "More reasoning…". 설정 파일은 `model_reasoning_effort = "ultra"`. CLI에 전용
+  플래그는 없습니다. `-c`로 한 번만 지정할 수 있을 것으로 보이지만 돌려 보지 않았습니다.
+- **비용.** 따로 정해진 값이 없고, 모델과 작업·하위 에이전트가 쓴 토큰으로 계산됩니다. 문서는 하위 에이전트 작업이 토큰을 더
+  쓴다고만 적습니다. 배수는 확인하지 못했습니다.
+- **측정.** Ultra로 잰 독립 벤치마크는 찾지 못했습니다. Terminal-Bench 순위표의 Codex 항목 열하나 가운데 열이 max, 하나가
+  xhigh이고, Artificial Analysis의 Codex 페이지에서 읽힌 것은 Astra max뿐입니다.
+- **모르는 것.** `codex exec`(비대화형)와 API 키 인증에서 Ultra의 위임이 동작하는지. 동작하지 않는다는 사용자 보고가 하나 있고
+  관리자 답은 없습니다. 하위 에이전트가 어느 모델과 effort로 도는지, 기본 동시 실행 수.
+- 이 조사에서 읽힌 Terminal-Bench의 max 값(Astra 62.1, Sol 61.5, Terra 53.3, Luna 15.2)은 3.2절의 값과 일부 다릅니다. 읽은 날짜나
+  판이 다른 것으로 보이며 맞춰 보지 않았습니다.
+
+### 8.2 Claude Code의 ultracode(Workflow)
+
+- **켜는 법.** `/effort ultracode`, 설정의 `"ultracode": true`, `--effort ultracode`, 또는 요청 글에 `ultracode`를 적으면 그 작업
+  한 번. v2.1.284부터 `/effort ultracode`와 설정 키는 effort를 바꾸지 않고, `--effort ultracode`만 xhigh를 함께 켭니다.
+- **역할.** 스크립트가 반복·분기·중간 결과를 쥐고 하위 에이전트가 읽기·쓰기·명령을 합니다. Main의 문맥에는 최종 결과만 남습니다.
+- **Main이 직접 일하는 것을 막는 장치는 찾지 못했습니다.** 위임은 모델에게 주는 지시입니다("대화나 사소한 수정만 혼자").
+- **에이전트마다 모델과 effort를 줄 수 있습니다.** `agent(prompt, {model, effort})`. 생략하면 Main의 모델과 effort를 물려받고,
+  생략이 기본 권장입니다. 그래서 아무것도 적지 않으면 하위 에이전트가 모두 Main과 같은 모델로 돕니다.
+- **한도.** 동시 16개(기본), 실행 한 번에 1,000개.
+- **훅.** 스크립트 안의 `agent()`가 Agent 도구의 PreToolUse 훅을 거치는지는 확인하지 못했습니다. 이 저장소의 훅은 Workflow 호출
+  자체만 기록하고 안쪽 에이전트는 보지 못한다는 전제로 쓰여 있습니다.
+- **기록.** 에이전트별 토큰은 `/workflows`에, 모델별 합계는 SDK의 `modelUsage`에 있습니다. 에이전트별 비용 기록은 찾지 못했습니다.
+- **측정.** 공식 문서는 같은 작업을 대화로 할 때보다 토큰을 "의미 있게 더" 쓸 수 있다고만 적습니다. 단일 세션과 견준 정량
+  측정은 찾지 못했습니다.
+
+### 8.3 두 하니스가 뜻하는 것
+
+- 두 런타임 모두 "나눠 맡기기"가 하니스에 들어 있지만, **하위 에이전트를 어느 등급으로 돌릴지는 하니스가 정해 주지 않습니다.**
+  Claude는 적지 않으면 Main과 같은 모델이고, Codex는 확인하지 못했습니다.
+- **위임했을 때의 통과율과 합계 비용을 잰 공개 측정은 어느 쪽에도 없습니다.** 6절 5번의 라우팅 확인이 그 측정입니다.
+
 ## 출처
 
 - Anthropic 가격: <https://platform.claude.com/docs/en/about-claude/pricing.md>
@@ -203,3 +248,5 @@ DeepSWE v1.1 (벤더 측정, GPT-6 세대, 괄호는 과제당 비용):
 - OpenAI GPT-6.1 Sol 출시 글: <https://openai.com/index/introducing-gpt-6-1-sol/>
 - Artificial Analysis 모델 페이지: <https://artificialanalysis.ai/models/gpt-6-2-sol>, <https://artificialanalysis.ai/models/gpt-6-2-astra>, <https://artificialanalysis.ai/models/claude-haiku-5-5>
 - Artificial Analysis 코딩 에이전트 비교: <https://artificialanalysis.ai/agents/coding-agents/comparisons/claude-code-vs-codex>
+- Codex 설정·모델·하위 에이전트·요금 문서(2026-11-27 읽음): <https://learn.chatgpt.com/docs/config-file/config-reference>, <https://learn.chatgpt.com/docs/models>
+- Claude Code 문서의 workflows, model-config, sub-agents, hooks 쪽과 변경 기록(2026-11-27 읽음): <https://code.claude.com/docs>
