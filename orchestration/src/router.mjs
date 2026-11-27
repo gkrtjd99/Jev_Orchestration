@@ -5,6 +5,7 @@ import { recoveryCandidates } from './recovery.mjs';
 import { readEvidence } from './feedback.mjs';
 import { routeQuestions, selectionQuestions } from './questions.mjs';
 import { hash, redact } from './util.mjs';
+import { stepSignature } from './plan-context.mjs';
 
 export function finalizeRoute(profile,features,docs,result,config,extra={}) {
   return {role:features.role,tier:profile.slot,model:profile.model,backend:profile.backend,effort:profile.effort,
@@ -15,7 +16,7 @@ export function finalizeRoute(profile,features,docs,result,config,extra={}) {
     proposed:{model:profile.model,effort:profile.effort},effective:{status:'not_observed'},
     registryFingerprint:registryFingerprint(config.registry),routerVersion:ROUTER_VERSION,...extra};
 }
-export async function routeTask({state,docs,delegation,config,runtime,project,client,scope,evidence:providedEvidence}) {
+export async function routeTask({state,docs,delegation,config,runtime,project,client,scope,evidence:providedEvidence,step=null}) {
   const began=performance.now();
   if(delegation.text.length>config.maxTaskChars)return {deferred:true,reason:'task_exceeds_safe_classification_budget',stageCount:0};
   // A decision kernel exposes per-point judges; a plain client answers every point itself.
@@ -78,7 +79,9 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
   } else if(remaining<100)reason='route_deadline_incumbent';
   const route=finalizeRoute(selected,features,docs,classify.response,config,{decisionReason:reason,
     optimizationBasis:options.basis,recoveryAction:recovery.action,evidence:statistics[selected.profileId]||null,selector,
-    policyTarget:eligibility.target,stageCount,taskSignature:hash([state.promptRevision||'',state.planRevision||'',delegation.text]),
+    policyTarget:eligibility.target,stageCount,
+    // A delegation that names a plan step is filed under the step, so its next attempt is recognised even when the task text or the plan changed.
+    taskSignature:step?stepSignature(state.promptRevision,step):hash([state.promptRevision||'',state.planRevision||'',delegation.text]),...(step?{step}:{}),
     classification:{role:features.role,complexity:features.complexity,reasoning:features.reasoning,information:features.information},
     candidateIds:options.pool.map(p=>p.profileId),projectHash:hash(project),evaluationContext:config.optimization.evaluationContext});
   route.decisionId=hash({scope,task:state.task,profile:route.profile,registry:route.registryFingerprint,evidence:observed.revision,version:ROUTER_VERSION});

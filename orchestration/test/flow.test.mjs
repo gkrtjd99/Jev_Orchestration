@@ -40,7 +40,7 @@ test('an unsure role answer is ignored when the delegation kind fixes the role',
   assert.equal(kinds.find(([kind]) => kind === 'general-purpose')[1].uncertain, true);
 });
 
-test('the first-prompt notice tells Main to plan first, split by step, and re-delegate a failed step unchanged', async t => {
+test('the first-prompt notice tells Main to plan first, split by step, and re-delegate a failed step', async t => {
   const f = await fixture(t);
   const out = await handleHook({ ...event(f.project), hook_event_name: 'UserPromptSubmit', prompt: 'fixture goal' }, 'claude', { config: f.config, client: mockClient() });
   const text = out.hookSpecificOutput.additionalContext;
@@ -48,6 +48,7 @@ test('the first-prompt notice tells Main to plan first, split by step, and re-de
   assert.match(text, /planning agent/);
   assert.match(text, /completion goal that can be checked/);
   assert.match(text, /do not set a model or effort/);
-  assert.match(text, /delegate the same step again unchanged/);
+  assert.match(text, /delegate the same step again/);
+  assert.match(text, /sub-steps, once; never deeper/);
   assert.match(text, /one model tier up/);
 });

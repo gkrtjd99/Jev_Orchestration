@@ -13,11 +13,12 @@ import { profileCatalog, isModelId } from './catalog.mjs';
 import { createKernel } from './kernel/kernel.mjs';
 import { DecisionLog, decisionLogDir } from './kernel/log.mjs';
 import { loadSkillCatalog, selectSkills, skillContext, localSkillResolver, SKILLS_POINT } from './kernel/skills.mjs';
-import { SUPERVISOR_POINT, supervisorQuestions, supervisorAdvice, supervisorSentence, reportText } from './kernel/supervisor.mjs';
+import { SUPERVISOR_POINT, supervisorQuestions, supervisorAdvice, supervisorSentence, reportText,
+  goalQuestions, goalVerdict, goalSentence, goalFailureCategory } from './kernel/supervisor.mjs';
 import { HandbackLedger, handbackId, handbackPromptAgent, handbackPromptWellFormed, handbackPromptMatch, handbackPromptRecords, handbackReportBinding, validAgentId,
   HANDBACK_WAIT_MS, HANDBACK_HOOK_BUDGET_MS, HANDBACK_GRACE_MS, HANDBACK_POLL_MS, HANDBACK_STALE_MS, HANDBACK_PROMPT_WINDOW_MS,
   HANDBACK_DELIVERY_MAX_AGE_MS, HANDBACK_MAX_JUDGED_PER_TASK } from './kernel/handback.mjs';
-import { planContext } from './plan-context.mjs';
+import { planContext, stepMarker, stepSignature, stepGoalsText, validStepId } from './plan-context.mjs';
 import { handleControllerHook,controllerManagedTool } from './controller-hooks.mjs';
 import { hash, object, redact, sleep, withLock } from './util.mjs';
 
@@ -64,6 +65,35 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
   const kernel=()=>built??=createKernel(cfg,{apiKey,client,runtimeEnv,log:new DecisionLog(decisionLogDir(cfg)),
     localResolvers:{[SKILLS_POINT]:localSkillResolver()}});
   const scope=hash({project,session:e.session_id,runtime});
+  // The plan step a routed delegation named, read again from the plan when its report arrives. Null when the
+  // route named no step, plan sharing is off, the goal is no longer eligible, or the plan no longer has the step.
+  const stepOf=async route=>{
+    try{
+      if(!validStepId(route?.step)||!cfg.safety.sharePlanContext)return null;
+      const snap=await store.snapshot();
+      if(!snap.goalEligible)return null;
+      return (await planContext(project,snap.goalHash,apiKey))?.steps?.[route.step]??null;
+    }catch{return null;}
+  };
+  // One judge request for a report: the outcome questions, plus one question per completion goal of the step.
+  const judgeReport=async(text,prior)=>{
+    const step=await stepOf(prior.route);
+    const report=redact(text,kernel().kernel.supervisor.maxReportChars);
+    const decision=await kernel().decide(SUPERVISOR_POINT,{state:step?{report,goals:step.doneWhen}:{report},
+      questions:step?{...supervisorQuestions(),...goalQuestions(step.doneWhen)}:supervisorQuestions(),scope,
+      limits:{timeoutMs:kernel().budget(SUPERVISOR_POINT)},subject:prior.route.taskSignature||null});
+    const a=supervisorAdvice(decision.response.answers,kernel().kernel.supervisor);
+    const goals=step?{step:step.id,goalVerdict:goalVerdict(decision.response.answers,step.doneWhen.length).verdict}:{};
+    return {decision,a,goals};
+  };
+  // A report that clearly does not show a completion goal is a failed attempt of that step. It is filed like a
+  // host-reported failure, under the step, so the next delegation of the step is routed as a retry. Only an
+  // applied (non-shadow) judgment counts. Nothing is retried or respawned here.
+  const fileGoalFailure=async(taskId,prior,decision,a,goals)=>{
+    if(decision.apply!==true||goals.goalVerdict!=='failed'||!prior.route.taskSignature)return;
+    try{await store.record('failure',{category:goalFailureCategory(a.outcome),taskId,taskSignature:prior.route.taskSignature,
+      profileId:prior.route.profile||null,source:'report_goals',step:goals.step},taskId);}catch{/* advisory bookkeeping only */}
+  };
   // Advisory report check for a delegation this extension routed. Returns hook output or null; never retries, respawns or blocks.
   const supervise=async response=>{
     const mode=kernel().point(SUPERVISOR_POINT).mode;
@@ -77,11 +107,12 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
     const note=async data=>{try{await store.record('supervisor',{taskId:e.tool_use_id,mode,...data},e.tool_use_id);}catch{/* advisory bookkeeping only */}};
     if(secretLike(text,apiKey)||secretLike(text,runtimeEnv?.OPENAI_API_KEY||'')){await note({status:'skipped',reason:'secret_guard'});return null;}
     try{
-      const decision=await kernel().decide(SUPERVISOR_POINT,{state:{report:redact(text,kernel().kernel.supervisor.maxReportChars)},
-        questions:supervisorQuestions(),scope,limits:{timeoutMs:kernel().budget(SUPERVISOR_POINT)},subject:prior.route.taskSignature||null});
-      const a=supervisorAdvice(decision.response.answers,kernel().kernel.supervisor);
-      await note({status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId});
-      return decision.apply&&visible&&a.advisory?contextOutput(e.event,a.text):null;
+      const {decision,a,goals}=await judgeReport(text,prior);
+      await note({status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId,...goals});
+      await fileGoalFailure(e.tool_use_id,prior,decision,a,goals);
+      // The goal sentence is shown whenever a step was checked; the outcome sentence only when the judge is confident.
+      const shown=[a.advisory?a.text:null,goals.step?goalSentence(goals.step,goals.goalVerdict):null].filter(Boolean).join(' ');
+      return decision.apply&&visible&&shown?contextOutput(e.event,shown):null;
     }catch(error){
       await note({status:'unavailable',code:errorCode(error)});
       return null;
@@ -137,15 +168,14 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       // A continued agent can hand back many times; the judge requests they spend come out of the session
       // budget routing depends on, so one routed delegation gets a fixed number of judged hand-backs.
       if(!await ledger.slot(taskId,HANDBACK_MAX_JUDGED_PER_TASK)){await skip('handback_limit');return;}
-      const decision=await kernel().decide(SUPERVISOR_POINT,{state:{report:redact(text,kernel().kernel.supervisor.maxReportChars)},
-        questions:supervisorQuestions(),scope,limits:{timeoutMs:kernel().budget(SUPERVISOR_POINT)},subject:prior.route.taskSignature||null});
-      const a=supervisorAdvice(decision.response.answers,kernel().kernel.supervisor);
+      const {decision,a,goals}=await judgeReport(text,prior);
       // The session event is written first: delivery requires it next to the record, so a prompt hook that
       // sees the judged record must also be able to see the event.
-      await note({status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId});
+      await note({status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId,...goals});
+      await fileGoalFailure(taskId,prior,decision,a,goals);
       // No advice text is stored; deliverAdvice rebuilds the sentence from these fields.
       await ledger.write(agentId,{...base,status:'judged',taskId,mode,apply:decision.apply===true,outcome:a.outcome,confidence:a.confidence,
-        evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId,time:Date.now()});
+        evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId,...goals,time:Date.now()});
     }catch(error){
       const code=errorCode(error);
       // Ends the wait of a hand-back prompt hook that is polling the in-flight marker.
@@ -225,7 +255,12 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       while(record?.status==='in_flight'&&Date.now()-record.seenAt<HANDBACK_STALE_MS&&performance.now()<until){
         await sleep(HANDBACK_POLL_MS);record=await h.ledger.get(h.agentId,id);
       }
-      if(!record||record.status!=='judged'||record.apply!==true||record.advisory!==true||record.reportHash!==h.record.reportHash)return null;
+      if(!record||record.status!=='judged'||record.apply!==true||record.reportHash!==h.record.reportHash)return null;
+      // A checked step is delivered even when the outcome judgment is too unsure to show.
+      const checked=record.step!==undefined||record.goalVerdict!==undefined;
+      const goalText=checked?goalSentence(record.step,record.goalVerdict):null;
+      if(checked&&!goalText)return null;
+      if(record.advisory!==true&&!goalText)return null;
       const age=Date.now()-record.seenAt;
       if(age<0||age>HANDBACK_DELIVERY_MAX_AGE_MS)return null;
       const text=supervisorSentence(record.outcome,record.confidence,record.evidence);
@@ -235,10 +270,11 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       if(vouched!==null&&vouched!==h.promptHash)return null;
       const logged=await store.getEvent('supervisor','handback:'+id);
       if(!object(logged)||logged.status!=='judged'||logged.source!=='handback'||logged.agentId!==h.agentId||logged.decisionId!==record.decisionId
-        ||logged.outcome!==record.outcome||logged.confidence!==record.confidence||logged.evidence!==record.evidence||logged.advisory!==true)return null;
+        ||logged.outcome!==record.outcome||logged.confidence!==record.confidence||logged.evidence!==record.evidence||logged.advisory!==record.advisory
+        ||(logged.step??null)!==(record.step??null)||(logged.goalVerdict??null)!==(record.goalVerdict??null))return null;
       if(!await h.ledger.claim(id,'delivered'))return null;
       try{await store.record('supervisor_delivered',{taskId:record.taskId??null,agentId:h.agentId,decisionId:record.decisionId,event:e.event},'handback:'+id);}catch{/* advisory bookkeeping only */}
-      return text;
+      return [record.advisory===true?text:null,goalText].filter(Boolean).join(' ');
     }catch{return null;}
   };
   try{
@@ -259,8 +295,8 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         }
         if(before.tasks.length||before.agents.length){await store.record('unverified_prompt',{promptHash:hash(e.prompt||'')});return {};}
         await store.record('user_prompt',{prompt:cfg.safety.retainPromptText?redact(e.prompt,700):'',goalHash:hash(e.prompt||''),actor:e.agent_id||'first-prompt-unreported'});
-        const planHint=cfg.safety.sharePlanContext?` If safe and useful, Main may write a concise private .jev/routing-plan.json (schema=1, goalHash=${hash(e.prompt||'')}, summary, acceptance, delegations) before delegating. Do not include secrets. Jev reads it only for supported native Agent/Task or Codex spawn calls; Workflow's internal agents cannot be routed by these hooks.`:'';
-        return visible?contextOutput(e.event,'Work in this order. (1) For anything beyond a small direct answer, first delegate the planning to a native planning agent and take back a plan whose steps each state a completion goal that can be checked. (2) Split that plan and delegate each step with native Agent/Task calls; these hooks choose the model tier of each call from the task itself, so do not set a model or effort. (3) Check each report against its step\'s completion goal; when a step fails, delegate the same step again unchanged and the hooks move it one model tier up. Hooks evaluate supported calls. Active mode applies verified eligible profiles; advisory mode only advises and leaves the pending call unchanged. No Skill command is required. Parent Main owns sequencing, integration and real verification.'+planHint):{};
+        const planHint=cfg.safety.sharePlanContext?` If safe and useful, Main may write a concise private .jev/routing-plan.json (schema=1, goalHash=${hash(e.prompt||'')}, summary, acceptance, delegations, and optionally steps: [{id, task, doneWhen: [1-3 checkable goals], parent?}] with at most one level of sub-steps) before delegating. Put a line "JEV-STEP: <id>" in the task of the delegation that carries out a step: its report is then checked against that step's goals, and a failed step is recognised when it is delegated again even if the task text changed. Do not include secrets. Jev reads it only for supported native Agent/Task or Codex spawn calls; Workflow's internal agents cannot be routed by these hooks.`:'';
+        return visible?contextOutput(e.event,'Work in this order. (1) For anything beyond a small direct answer, first delegate the planning to a native planning agent and take back a plan whose steps each state a completion goal that can be checked. (2) Split that plan and delegate each step with native Agent/Task calls; these hooks choose the model tier of each call from the task itself, so do not set a model or effort. (3) Check each report against its step\'s completion goal; when a step fails, delegate the same step again and the hooks move it one model tier up. These hooks do not choose a tier for a delegation made by a worker, so a step that is still too large is split by Main into sub-steps, once; never deeper. Hooks evaluate supported calls. Active mode applies verified eligible profiles; advisory mode only advises and leaves the pending call unchanged. No Skill command is required. Parent Main owns sequencing, integration and real verification.'+planHint):{};
       };
       // null unless supervisor.outcome is active and this session holds the hand-back record of the report this prompt carries.
       const handback=await promptHandback();
@@ -409,7 +445,9 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
           return {};
         }
         const routeGoal=snap.goalEligible?snap.goalHash:'';
-        const retry=await store.failureFor(hash([routeGoal,plan?.revision||'',d.text]));
+        // A delegation that names a plan step (a `JEV-STEP: <id>` line) is filed under that step.
+        const step=plan?.steps?.[stepMarker(d.text)]??null;
+        const retry=await store.failureFor(step?stepSignature(routeGoal,step.id):hash([routeGoal,plan?.revision||'',d.text]));
         const parentGoal=cfg.safety.sharePlanContext&&cfg.safety.retainPromptText&&snap.goalEligible?snap.goal:'';
         if(secretLike(parentGoal,apiKey)){await store.record('routing_skipped',{reason:'secret_guard'});return visible?warning(e.event,'SECRET_GUARD'):{};}
         const state={retry,task:redact(d.text,cfg.maxTaskChars),native_role:d.kind,documents:docs,revision,
@@ -419,8 +457,10 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         const skillsMode=judges.point(SKILLS_POINT).mode;
         // Every preservation guard above has already returned; an oversized task is never classified, so it is not skill-routed either.
         const skillsWork=skillsMode!=='off'&&d.text.length<=cfg.maxTaskChars?routeSkills(judges,cfg,project,d.text,scope):null;
-        const [decision,skills]=await Promise.all([routeTask({state,docs,delegation:d,config:cfg,runtime,project,client:judges,scope}),skillsWork]);
-        const skillsText=skills&&skillsMode==='active'&&skills.status==='selected'?skillContext(skills):'';
+        const [decision,skills]=await Promise.all([routeTask({state,docs,delegation:d,config:cfg,runtime,project,client:judges,scope,step:step?.id??null}),skillsWork]);
+        const selectedSkills=skills&&skillsMode==='active'&&skills.status==='selected'?skillContext(skills):'';
+        // The step's completion goals travel in the same optional tail as the skills block (stored once, replayed identically).
+        const skillsText=[selectedSkills,step?stepGoalsText(step):''].filter(Boolean).join('\n\n');
         const recordSkills=async injected=>{
           if(!skills)return;
           try{await store.record('skills',skillsEvent(e.tool_use_id,skillsMode,skills,injected),e.tool_use_id);}catch{/* skill bookkeeping never fails a route */}
