@@ -115,6 +115,10 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       return {};
     }
     if(byGoals&&goals.goalVerdict==='met')await observe(taskId,prior,true);
+    // A report read as unfinished below the confidence that files a failure still counts against the profile for
+    // the self-adjusting start: one doubtful sample moves nothing, and it takes minimumSamples to change a start.
+    // It does not open a failed attempt, so the retry ladder is unchanged.
+    if(!byGoals&&a.outcome==='retry'&&!a.advisory)await observe(taskId,prior,false);
     if(byGoals?goals.goalVerdict!=='failed':!(a.outcome==='retry'&&a.advisory))return {};
     try{
       const category=byGoals?goalFailureCategory(a.outcome):'implementation';

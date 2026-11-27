@@ -84,17 +84,17 @@ test('only the latest outcomes of a profile are kept; a changed registry entry s
 
 // ---------------------------------------------------------------- through the hooks
 
-function judge(overrides, report) {
+function judge(overrides, report, confidence = 0.9) {
   return { async evaluate(state, questions) {
     const response = answer(questions, overrides);
-    if (response.answers.outcome) { response.answers.outcome = { type: 'choice', choice: report, confidence: 0.9, probabilities: {} };
+    if (response.answers.outcome) { response.answers.outcome = { type: 'choice', choice: report, confidence, probabilities: {} };
       response.answers.evidence = { type: 'score', score: 2, confidence: 1, probabilities: {} }; }
     return { response, cached: false, latencyMs: 0 };
   } };
 }
-async function run(f, id, prompt, classification, report) {
+async function run(f, id, prompt, classification, report, confidence) {
   const pre = event(f.project, 'claude', { tool_use_id: id }); delete pre.tool_input.run_in_background; pre.tool_input.prompt = prompt;
-  const deps = { config: f.config, client: judge(classification, report) };
+  const deps = { config: f.config, client: judge(classification, report, confidence) };
   await handleHook(pre, 'claude', deps);
   await handleHook({ ...pre, hook_event_name: 'PostToolUse', tool_response: { content: [{ type: 'text', text: 'Report text.' }] } }, 'claude', deps);
   return (await new SessionStore(f.config, f.project, 'claude', 'session-test').getTask(id)).route;
@@ -140,4 +140,24 @@ test('mode off keeps nothing; mode record keeps outcomes and routes as without i
     }
     assert.equal(Object.keys(await readObserved(f.config)).length, mode === 'off' ? 0 : 1, mode);
   }
+});
+
+test('a report read as unfinished with low confidence counts for the start tier but opens no failed attempt', async t => {
+  const f = await fixture(t);
+  f.config.kernel.points['supervisor.outcome'].mode = 'active';
+  f.config.optimization.adaptive = { ...adaptiveDefaults(), minimumSamples: 3, window: 10 };
+  await handleHook({ ...event(f.project), hook_event_name: 'UserPromptSubmit', prompt: 'Work through the list.' }, 'claude', { config: f.config });
+  for (const i of [1, 2, 3]) await run(f, 'doubt-' + i, `Implement part ${i} of the exporter.`, { complexity: 'bounded' }, 'retry', 0.5);
+  const store = new SessionStore(f.config, f.project, 'claude', 'session-test');
+  assert.equal((await store.events()).filter(e => e.type === 'failure').length, 0);
+  assert.equal(await store.openFailure(), null);
+  const light = profileCatalog(f.config.registry, 'claude').find(p => p.slot === 'light' && p.role === 'implement' && p.rung === 0);
+  assert.deepEqual(observedRate(await readObserved(f.config), light, 'implement|bounded'), { n: 3, passed: 0, rate: 0 });
+  const fourth = await run(f, 'doubt-4', 'Implement part 4 of the exporter.', { complexity: 'bounded' }, 'complete');
+  assert.deepEqual([fourth.tier, fourth.effort, fourth.adaptive.action], ['standard', 'high', 'start_raised']);
+  // A doubtful complete, replan or escalate is still not counted.
+  const before = (await store.events()).filter(e => e.type === 'observation').length;
+  await run(f, 'doubt-5', 'Implement part 5 of the exporter.', { complexity: 'bounded' }, 'complete', 0.5);
+  await run(f, 'doubt-6', 'Implement part 6 of the exporter.', { complexity: 'bounded' }, 'escalate', 0.5);
+  assert.equal((await store.events()).filter(e => e.type === 'observation').length, before);
 });
