@@ -1,21 +1,21 @@
 {
   "schema": 1,
-  "revision": "quality-first-policy-2026-09-25",
+  "revision": "tier-table-2026-11-27",
   "models": [
     {
       "id": "claude-micro",
       "runtime": "claude",
       "slot": "micro",
-      "model": "haiku",
-      "backend": "haiku",
-      "enabled": false,
+      "model": "claude-haiku-5-5",
+      "backend": "claude-haiku-5-5",
+      "enabled": true,
       "availability": "declared",
-      "capabilitySource": "quality-first-policy-2026-09-25",
+      "capabilitySource": "tier-table-2026-11-27",
       "supportedEfforts": [
-        null
+        "xhigh"
       ],
       "effortByIntent": {
-        "brief": null
+        "brief": "xhigh"
       },
       "roles": [
         "research"
@@ -30,11 +30,11 @@
       "id": "claude-light",
       "runtime": "claude",
       "slot": "light",
-      "model": "claude-sonnet-5",
-      "backend": "claude-sonnet-5",
+      "model": "claude-sonnet-5-5",
+      "backend": "claude-sonnet-5-5",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "quality-first-policy-2026-09-25",
+      "capabilitySource": "tier-table-2026-11-27",
       "supportedEfforts": [
         "xhigh",
         "max"
@@ -61,7 +61,7 @@
       "backend": "claude-opus-5-5",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "quality-first-policy-2026-09-25",
+      "capabilitySource": "tier-table-2026-11-27",
       "supportedEfforts": [
         "high",
         "xhigh",
@@ -86,11 +86,11 @@
       "id": "claude-strategic",
       "runtime": "claude",
       "slot": "strategic",
-      "model": "claude-fable-5-1",
-      "backend": "claude-fable-5-1",
+      "model": "claude-fable-5-2",
+      "backend": "claude-fable-5-2",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "quality-first-policy-2026-09-25",
+      "capabilitySource": "tier-table-2026-11-27",
       "supportedEfforts": [
         "high",
         "xhigh"
@@ -110,14 +110,35 @@
       "price": null
     },
     {
-      "id": "codex-light",
+      "id": "codex-micro",
       "runtime": "codex",
-      "slot": "light",
+      "slot": "micro",
       "model": "gpt-6-luna",
       "backend": "gpt-6-luna",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "quality-first-policy-2026-09-25",
+      "capabilitySource": "tier-table-2026-11-27",
+      "supportedEfforts": [
+        "max"
+      ],
+      "effortByIntent": {
+        "brief": "max"
+      },
+      "roles": [
+        "research"
+      ],
+      "contextTokens": null,
+      "price": null
+    },
+    {
+      "id": "codex-light",
+      "runtime": "codex",
+      "slot": "light",
+      "model": "gpt-6.1-terra",
+      "backend": "gpt-6.1-terra",
+      "enabled": true,
+      "availability": "declared",
+      "capabilitySource": "tier-table-2026-11-27",
       "supportedEfforts": [
         "xhigh",
         "max"
@@ -140,11 +161,11 @@
       "id": "codex-standard",
       "runtime": "codex",
       "slot": "standard",
-      "model": "gpt-6-sol",
-      "backend": "gpt-6-sol",
+      "model": "gpt-6.2-sol",
+      "backend": "gpt-6.2-sol",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "quality-first-policy-2026-09-25",
+      "capabilitySource": "tier-table-2026-11-27",
       "supportedEfforts": [
         "high",
         "xhigh",
@@ -169,11 +190,11 @@
       "id": "codex-strategic",
       "runtime": "codex",
       "slot": "strategic",
-      "model": "gpt-6-astra",
-      "backend": "gpt-6-astra",
+      "model": "gpt-6.2-astra",
+      "backend": "gpt-6.2-astra",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "quality-first-policy-2026-09-25",
+      "capabilitySource": "tier-table-2026-11-27",
       "supportedEfforts": [
         "high",
         "xhigh"

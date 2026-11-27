@@ -68,8 +68,8 @@ chmod 600 "$HOME/.config/jev-setup.env"   # 600이 아니면 설치기가 거부
 2) 두 파일을 편집합니다. registry에서는 내 계정으로 실제로 쓸 수 있는 모델만 `availability`를 바꿉니다. `confirmed`인 모델이 없으면 프로필 후보가 생기지 않습니다. env 파일에는 `TYPESAFE_API_KEY=` 뒤에 키를 적습니다.
 
 ```text
-"model": "claude-sonnet-5", ...  "availability": "declared"     ← 바꾸기 전
-"model": "claude-sonnet-5", ...  "availability": "confirmed"    ← 바꾼 뒤
+"model": "claude-sonnet-5-5", ...  "availability": "declared"     ← 바꾸기 전
+"model": "claude-sonnet-5-5", ...  "availability": "confirmed"    ← 바꾼 뒤
 ```
 
 ```bash

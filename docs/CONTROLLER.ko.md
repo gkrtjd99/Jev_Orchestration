@@ -61,7 +61,7 @@ node orchestration/scripts/install.mjs --project /absolute/project --runtime cla
 
 | 명시된 작업 상태 | 선택 프로필(설치·확인된 경우) |
 |---|---|
-| 일반 근거 탐색 | Luna/light `research/xhigh` (light는 `xhigh` 미만으로 요청하지 않음. registry에 confirmed light `xhigh` 프로필이 없으면 보류) |
+| 일반 근거 탐색 | light(Sonnet/Terra) `research/xhigh` (light는 `xhigh` 미만으로 요청하지 않음. registry에 confirmed light `xhigh` 프로필이 없으면 보류) |
 | 민감하거나 불확실한 근거 탐색 | Sol/standard `research/xhigh` |
 | 계약 해석·독립 리뷰·테스트 설계 | Sol/standard `review/xhigh` |
 | Astra 계획, 변경되는 인터페이스, 새로운 구조, 높은 손실 | Astra/strategic `xhigh` (단계별 `plan`/`implement`/`review` 역할) |

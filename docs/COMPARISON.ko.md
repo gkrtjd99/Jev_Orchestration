@@ -48,7 +48,7 @@ selector가 defer를 반환해도 incumbent으로 바꿀 수 있던 경로를 �
 
 ### F. 저-effort 기준에 의존한 작은 모델 평가
 
-기본 registry의 Sonnet/Luna(light)는 모든 작업에서 xhigh 또는 max로만 요청됩니다(3.3.0부터 light/high 프로필 없음). 낮은 비용의 모델을 낮은 effort로 돌리면 훨씬 약한 다른 모델처럼 동작한다고 보고, 항상 가장 높은 effort들로만 쓰기로 한 결정입니다. 사용자가 직접 넣은 registry가 light에 high를 선언한 경우에만 이전 규칙이 남아, 그 프로필은 정형 기계 작업 후보로만 쓰이고 그 밖의 작업에서는 `light-work-requires-deep-effort`로 제외됩니다(native hook의 프로필 선택에 한함. ultracode 계획 보조는 그런 registry에서도 light를 xhigh·max로만 권고). max는 첫 시도부터 선택할 수 있고, retry에서도 같은 모델의 더 높은 effort와 큰 모델을 함께 비교합니다. 원본의 model role·effort intent·실제 backend 구분은 유지했습니다.
+기본 registry의 Sonnet/Terra(light)는 모든 작업에서 xhigh 또는 max로만 요청됩니다(3.3.0부터 light/high 프로필 없음). 낮은 비용의 모델을 낮은 effort로 돌리면 훨씬 약한 다른 모델처럼 동작한다고 보고, 항상 가장 높은 effort들로만 쓰기로 한 결정입니다. 사용자가 직접 넣은 registry가 light에 high를 선언한 경우에만 이전 규칙이 남아, 그 프로필은 정형 기계 작업 후보로만 쓰이고 그 밖의 작업에서는 `light-work-requires-deep-effort`로 제외됩니다(native hook의 프로필 선택에 한함. ultracode 계획 보조는 그런 registry에서도 light를 xhigh·max로만 권고). max는 첫 시도부터 선택할 수 있습니다. 구현 실패 뒤의 retry는 effort가 아니라 모델을 올립니다: 바로 위 계층의 프로필만 후보가 되고, 위 계층이 없을 때만 같은 모델의 더 높은 effort를 봅니다. 원본의 model role·effort intent·실제 backend 구분은 유지했습니다.
 
 ### G. 문맥·키·중복 설치
 

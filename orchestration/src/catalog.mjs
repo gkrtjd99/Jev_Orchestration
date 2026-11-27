@@ -21,22 +21,24 @@ const roles = {micro:['research'], light:['research','documentation','implement'
 export function defaultRegistry() {
   const models = [];
   for (const runtime of ['claude','codex']) for (const slot of SLOTS) {
-    if (runtime === 'codex' && slot === 'micro') continue; // No invented Haiku-equivalent.
+    // The ids are the ones that ran in the cell experiment (qa/kernel/cell-exp, stage 1, 2026-11-27).
     const model = runtime === 'claude'
-      ? {micro:'haiku',light:'claude-sonnet-5',standard:'claude-opus-5-5',strategic:'claude-fable-5-1'}[slot]
-      : {light:'gpt-6-luna',standard:'gpt-6-sol',strategic:'gpt-6-astra'}[slot];
+      ? {micro:'claude-haiku-5-5',light:'claude-sonnet-5-5',standard:'claude-opus-5-5',strategic:'claude-fable-5-2'}[slot]
+      : {micro:'gpt-6-luna',light:'gpt-6.1-terra',standard:'gpt-6.2-sol',strategic:'gpt-6.2-astra'}[slot];
     // The light slot is only ever requested at xhigh or max: a low-cost model at a lower effort behaves like a
     // different, much weaker model, so the default registry declares no light profile below xhigh.
-    const effortByIntent = slot === 'micro' ? {brief:null}
+    // The micro slot runs at one effort only, the highest that was measured for its model: a very cheap model
+    // is used at full effort or not at all (Luna max, Haiku xhigh).
+    const effortByIntent = slot === 'micro' ? {brief:runtime === 'codex' ? 'max' : 'xhigh'}
       : slot === 'light' ? {brief:'xhigh',balanced:'xhigh',deep:'xhigh',exhaustive:'max'}
       : slot === 'standard' ? {brief:'high',balanced:'high',deep:'xhigh',exhaustive:'max'}
       : {brief:'high',balanced:'high',deep:'xhigh',exhaustive:'xhigh'};
-    models.push({id:`${runtime}-${slot}`,runtime,slot,model,backend:model,enabled:slot!=='micro',
-      availability:'declared',capabilitySource:'quality-first-policy-2026-09-25',
+    models.push({id:`${runtime}-${slot}`,runtime,slot,model,backend:model,enabled:true,
+      availability:'declared',capabilitySource:'tier-table-2026-11-27',
       supportedEfforts:[...new Set(Object.values(effortByIntent))],effortByIntent,
       roles:roles[slot],contextTokens:null,price:null});
   }
-  return {schema:1,revision:'quality-first-policy-2026-09-25',models};
+  return {schema:1,revision:'tier-table-2026-11-27',models};
 }
 export function validateRegistry(r) {
   assert(object(r) && r.schema===1 && typeof r.revision==='string','INVALID_REGISTRY');

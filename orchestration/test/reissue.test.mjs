@@ -273,7 +273,7 @@ test('a call a Post hook reported is never treated as refused: its failure stays
     }
     // The ORIGINAL task text issued again gets retry escalation.
     const fresh = await handleHook(first(f.project, 'toolu_fresh_1'), 'claude', deps);
-    assert.equal((await store.getTask('toolu_fresh_1')).route.recoveryAction, 'compare_more_effort_and_higher_tier');
+    assert.equal((await store.getTask('toolu_fresh_1')).route.recoveryAction, 'escalate_to_next_tier');
     assert.notEqual(updatedOf(fresh).subagent_type, updatedOf(routed).subagent_type);
   }
 });
@@ -705,14 +705,14 @@ test('after a re-issued call really fails, an identical retry is linked, attribu
   const count0 = judge.count;
   const escalated = await handleHook(first(f.project, 'toolu_original_again'), 'claude', deps);
   assert.ok(judge.count > count0);
-  assert.equal((await store.getTask('toolu_original_again')).route.recoveryAction, 'compare_more_effort_and_higher_tier');
+  assert.equal((await store.getTask('toolu_original_again')).route.recoveryAction, 'escalate_to_next_tier');
   assert.notEqual(updatedOf(escalated).subagent_type, updatedOf(routed).subagent_type);
 
   // A repeat is only linked under the policy its decision was made under. After a policy change the stored
   // decision vouches for nothing: the call is routed on the task text, and then retry escalation does apply.
   const changedPolicy = await handleHook(again(f.project, 'toolu_retry_3', updatedOf(routed)), 'claude', { ...deps, config: { ...f.config, minimumConfidence: f.config.minimumConfidence / 2 } });
   const rerouted = await store.getTask('toolu_retry_3');
-  assert.deepEqual([rerouted.repeatOf, rerouted.stripped, rerouted.route.recoveryAction], [undefined, true, 'compare_more_effort_and_higher_tier']);
+  assert.deepEqual([rerouted.repeatOf, rerouted.stripped, rerouted.route.recoveryAction], [undefined, true, 'escalate_to_next_tier']);
   assert.equal(rerouted.route.taskSignature, route.taskSignature);
   assert.equal(count(updatedOf(changedPolicy).prompt, '<jev-routing>'), 1);
   assert.notEqual(updatedOf(changedPolicy).subagent_type, updatedOf(routed).subagent_type);

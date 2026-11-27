@@ -32,7 +32,7 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
   if(classify.apply===false)return {deferred:true,reason:'classification_point_shadow_only',stageCount:1};
   const features=taskFeatures(classify.response,delegation,config);
   // Missing information is not cured by spending more on a model.
-  if(features.information==='missing'&&!features.uncertain)return {deferred:true,reason:'gather_missing_context',features,stageCount:1};
+  if(features.information==='missing'&&!features.informationUnclear)return {deferred:true,reason:'gather_missing_context',features,stageCount:1};
   const eligibility=eligibleProfiles(config.registry,runtime,features,config,{contextTokens:config.optimization.requiredContextTokens});
   const recovery=recoveryCandidates(eligibility.candidates,state.retry,config,runtime);
   eligibility.candidates=recovery.candidates;

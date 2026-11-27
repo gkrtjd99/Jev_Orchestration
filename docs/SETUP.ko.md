@@ -25,9 +25,9 @@ Claude/Codex의 기존 로그인은 native Main/worker 실행용입니다. **Jev
     "resolvesTo": ["<host가 기록한 id를 확인해서 적기>"], "...": "나머지 키는 그대로" }
   ```
 
-  예제 파일에는 비활성 항목 `claude-micro`에 자리 표시 값(`EXAMPLE-ONLY.replace-with-the-id-your-host-records`)만 들어 있습니다. **실제 id가 아니므로 그대로 쓰지 말고**, 필요 없으면 줄을 지우세요. 넣을 값은 세션을 한 번 돌린 뒤 결과 수집기의 `--dry-run` 요약(`modelMatch.undeclared`)에서 확인합니다. 1~8개, 와일드카드 불가, 완전히 같은 문자열만 인정됩니다. `backend`가 구체 id이고 host가 같은 id를 기록하면 필요 없습니다. 이 필드를 추가·변경·삭제하면 그 항목의 프로필 fingerprint가 바뀌므로 **다시 설치**해야 하고, 그 전에 가져온 평가 자료는 세지 않게 됩니다. 순서와 규칙 전체는 [KERNEL의 "평가 행이 만들어지려면"](KERNEL.ko.md#평가-행이-만들어지려면)에 있습니다.
+  예제 파일에는 `claude-micro` 항목에 자리 표시 값(`EXAMPLE-ONLY.replace-with-the-id-your-host-records`)만 들어 있습니다. **실제 id가 아니므로 그대로 쓰지 말고**, 필요 없으면 줄을 지우세요. 넣을 값은 세션을 한 번 돌린 뒤 결과 수집기의 `--dry-run` 요약(`modelMatch.undeclared`)에서 확인합니다. 1~8개, 와일드카드 불가, 완전히 같은 문자열만 인정됩니다. `backend`가 구체 id이고 host가 같은 id를 기록하면 필요 없습니다. 이 필드를 추가·변경·삭제하면 그 항목의 프로필 fingerprint가 바뀌므로 **다시 설치**해야 하고, 그 전에 가져온 평가 자료는 세지 않게 됩니다. 순서와 규칙 전체는 [KERNEL의 "평가 행이 만들어지려면"](KERNEL.ko.md#평가-행이-만들어지려면)에 있습니다.
 
-초기 role 정책은 light=Sonnet/Luna, standard=Opus/Sol, strategic=Fable/Astra입니다. 선택적 Haiku/micro는 비활성이고 없는 Codex micro 모델은 만들지 않습니다. 실제로 xhigh를 지원하지 않으면 그 값을 제거하고 모든 intent mapping도 일치하게 수정하세요. 조용히 effort를 낮추는 보정은 하지 않습니다.
+기본 registry는 runtime마다 네 계층입니다(2026-11-27 계층표): micro=Haiku/Luna, light=Sonnet/Terra, standard=Opus/Sol, strategic=Fable/Astra. micro는 읽기 전용 근거 탐색(`research`)에만 쓰이고 effort는 하나뿐입니다(Haiku `xhigh`, Luna `max`). 값이 매우 싼 모델은 낮은 effort로 나눠 쓰지 않는다는 결정입니다. 실제로 xhigh를 지원하지 않으면 그 값을 제거하고 모든 intent mapping도 일치하게 수정하세요. 조용히 effort를 낮추는 보정은 하지 않습니다.
 
 기본 registry와 예제 파일의 light는 `xhigh`와 `max`만 선언합니다(`brief`·`balanced`·`deep` → `xhigh`, `exhaustive` → `max`). 3.3.0에서 light `high` 프로필을 없앴습니다. 낮은 비용의 모델을 낮은 effort로 돌리면 훨씬 약한 다른 모델처럼 동작한다고 보고, light는 가장 높은 effort들로만 요청합니다. 사용자가 넣은 registry가 light에 `high`를 선언하는 것은 막지 않습니다. 그 경우 light `high` 프로필은 이전과 같이 기계적 작업(`reasoning=mechanical`)의 후보로만 쓰이고, 그 밖의 작업에서는 `light-work-requires-deep-effort`로 제외됩니다. ultracode 계획 보조(`jev-plan`)는 기계적 작업을 가리지 못하므로 그런 registry에서도 light 후보를 `xhigh`·`max`로만 냅니다. `controller`는 light를 `xhigh`로만 요청하므로, light에 `xhigh`가 없는 registry에서는 일반 근거 탐색이 `confirmed_profile_unavailable`로 보류됩니다. 이미 설치된 config는 저장된 registry를 그대로 유지합니다. 설치기는 그 registry의 light가 `xhigh`보다 낮은 effort를 선언하면 결과의 `notices`(`LIGHT_EFFORT_BELOW_XHIGH`)로 알리기만 하고 바꾸지 않습니다. 새 기본값을 쓰려면 갱신한 registry 파일을 `--registry`로 지정해 다시 설치하세요.
 
@@ -39,8 +39,9 @@ Claude/Codex의 기존 로그인은 native Main/worker 실행용입니다. **Jev
 
 | 작업 | 정상 후보 |
 |---|---|
-| 기계적 조회·정형 변환 | Sonnet/Luna xhigh; 원래 Main 직접 처리 가능 |
-| 실질적인 읽기·문서·범위 제한 구현 | Sonnet/Luna xhigh와 max, 필요하면 Opus/Sol high·xhigh |
+| 범위가 정해진 읽기 전용 조회 | Haiku xhigh / Luna max |
+| 기계적 조회·정형 변환 | Sonnet/Terra xhigh; 원래 Main 직접 처리 가능 |
+| 실질적인 읽기·문서·범위 제한 구현 | Sonnet/Terra xhigh와 max, 필요하면 Opus/Sol high·xhigh |
 | 여러 모듈의 계약·복합 구현 | Opus/Sol high·xhigh·max |
 | 깊은 원인 추적·민감한 변경 검토 | Opus/Sol xhigh·max 또는 승인된 frontier |
 | 계획·새로운 구조 | Fable/Astra high·xhigh |

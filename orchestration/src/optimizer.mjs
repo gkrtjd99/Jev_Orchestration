@@ -6,9 +6,16 @@ export const ROUTER_VERSION='quality-native-router-3.0.0';
 export function taskFeatures(response,delegation,config) {
   const a=response.answers;
   const pick=(k,fallback)=>a[k]?.choice??fallback;
-  const uncertain=['role','complexity','risk','reasoning','information'].some(k=>a[k]&&a[k].confidence<config.minimumConfidence);
-  return {role:fixedRole(delegation)||pick('role','implement'),complexity:pick('complexity','bounded'),risk:pick('risk','normal'),
-    reasoning:pick('reasoning','routine'),information:pick('information','sufficient'),reading:pick('reading','targeted'),uncertain};
+  const low=k=>Boolean(a[k])&&a[k].confidence<config.minimumConfidence;
+  const fixed=fixedRole(delegation);
+  // `uncertain` raises the tier, so it counts only the answers a tier is derived from. The role answer is not
+  // used when the delegation kind fixes the role. An unsure `information` answer is kept apart: a larger model
+  // does not supply missing context, and in the one real routing run this answer alone sent every delegation
+  // to the standard tier (qa/kernel/results/routing-exp-20261126).
+  const uncertain=['complexity','risk','reasoning'].some(low)||(!fixed&&low('role'));
+  return {role:fixed||pick('role','implement'),complexity:pick('complexity','bounded'),risk:pick('risk','normal'),
+    reasoning:pick('reasoning','routine'),information:pick('information','sufficient'),reading:pick('reading','targeted'),
+    uncertain,informationUnclear:low('information')};
 }
 export const taskClass = f => [f.role,f.complexity,f.reasoning,f.risk,f.information,f.uncertain?'uncertain':'clear'].join('|');
 export function targetPolicy(f) {
