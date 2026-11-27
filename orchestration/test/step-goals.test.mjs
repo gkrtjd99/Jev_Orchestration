@@ -266,7 +266,7 @@ test('the same job in other words: after a failed attempt the judge decides whet
   const asked = c => c.calls.filter(x => Object.hasOwn(x.questions, 'role')).map(x => [Object.hasOwn(x.questions, 'continuation'), x.state.unfinished ?? null]);
   assert.deepEqual(asked(failing), [[false, null]]);
   // Unrelated new work: asked, answered no, routed from the start and filed under its own text.
-  const unrelated = judge({ outcome: 'retry', continuation: 0.1 }, { outcomeConfidence: 0.4 });
+  const unrelated = judge({ outcome: 'retry', continuation: 0.1, finished: 0.5 }, { outcomeConfidence: 0.4 });
   const other = await attempt(f, unrelated, 'tool-2', 'Write the changelog entry.');
   // The judge is told in a few words what the unfinished job was (Main's description of that delegation) and what this one is.
   assert.deepEqual(asked(unrelated), [[true, { attempts: 1, description: 'toggle' }]]);
@@ -291,11 +291,11 @@ test('the same job in other words: after a failed attempt the judge decides whet
   assert.deepEqual([next.route.effort, next.route.recoveryAction], ['xhigh', 'none']);
 });
 
-test('without a plan step, any other report files nothing: unsure retry, complete, replan, escalate, or a shadow check', async t => {
-  const cases = [['retry', 0.4, 'active'], ['complete', 0.9, 'active'], ['replan', 0.9, 'active'], ['escalate', 0.9, 'active'], ['retry', 0.9, 'shadow']];
-  for (const [outcome, confidence, supervisor] of cases) {
+test('without a plan step, any other report files nothing: unsure whether finished, complete, confident replan or escalate, or a shadow check', async t => {
+  const cases = [['retry', 0.4, 'active', 0.5], ['complete', 0.9, 'active', 0.9], ['replan', 0.9, 'active', 0.1], ['escalate', 0.9, 'active', 0.1], ['retry', 0.9, 'shadow', 0.1]];
+  for (const [outcome, confidence, supervisor, finished] of cases) {
     const f = await setup(t, { steps: null, supervisor });
-    const client = judge({ outcome }, { outcomeConfidence: confidence });
+    const client = judge({ outcome, finished }, { outcomeConfidence: confidence });
     const first = await attempt(f, client, 'tool-1', 'Implement the notification toggle.');
     assert.ok(!first.text.includes('Recorded as a failed attempt'), outcome);
     assert.deepEqual(await eventsOf(f, 'failure'), [], outcome);

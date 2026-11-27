@@ -14,7 +14,7 @@ import { performance } from 'node:perf_hooks';
 import { VERSION, writeJSON, readJSON, sleep } from '../src/util.mjs';
 import { kernelDefaults } from '../src/kernel/kernel.mjs';
 import { DecisionLog, decisionLogDir } from '../src/kernel/log.mjs';
-import { supervisorQuestions, supervisorAdvice, reportText, RETRY_FILED_SENTENCE } from '../src/kernel/supervisor.mjs';
+import { supervisorQuestions, supervisorAdvice, reportVerdict, reportText, RETRY_FILED_SENTENCE } from '../src/kernel/supervisor.mjs';
 
 const TASK = 'Implement the notification toggle.';
 const GENERIC = 'Native delegation result observed. A spawn acknowledgement is not task completion, and a worker report is not proof of test success. Reconcile native status and verify evidence before integration.';
@@ -432,7 +432,7 @@ test('supervisor active returns clearly advisory text and records numbers only',
 test('supervisor stays quiet below the confidence floor, in shadow, and in advisory-less hook modes', async t => {
   const low = await fixture(t);
   low.config.kernel.points['supervisor.outcome'].mode = 'active';
-  const unsure = await routedThenReport(low, client({ outcome: 'replan', confidence: 0.4 }));
+  const unsure = await routedThenReport(low, client({ outcome: 'replan', confidence: 0.4, finished: 0.5 }));
   assert.deepEqual(unsure.out, { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: GENERIC } });
   assert.equal((await eventsOf(low, 'supervisor'))[0].advisory, false);
 
@@ -493,6 +493,13 @@ test('supervisor helpers validate answers and extract report text', () => {
   assert.equal(supervisorAdvice(answers, { confidence: 0.71 }).advisory, false);
   assert.throws(() => supervisorAdvice({ outcome: { type: 'choice', choice: 'approve', confidence: 1 }, evidence: answers.evidence }, { confidence: 0.5 }), code('INVALID_SUPERVISOR_ANSWERS'));
   assert.throws(() => supervisorAdvice({ outcome: answers.outcome }, { confidence: 0.5 }), code('INVALID_SUPERVISOR_ANSWERS'));
+  assert.throws(() => supervisorAdvice({ outcome: answers.outcome, evidence: answers.evidence }, { confidence: 0.5 }), code('INVALID_SUPERVISOR_ANSWERS'));
+  assert.deepEqual([advice.finished, advice.verdict], [0.9, 'passed']);
+  // The yes/no answer decides; a confident choice only vetoes.
+  assert.deepEqual([['retry', false, 0.1], ['escalate', false, 0.3], ['retry', true, 0.1], ['complete', false, 0.2], ['retry', false, 0.9], ['complete', true, 0.7]]
+    .map(x => reportVerdict(...x)), ['failed', 'failed', 'failed', 'failed', 'passed', 'passed']);
+  assert.deepEqual([['retry', false, 0.5], ['complete', true, 0.1], ['replan', true, 0.1], ['escalate', true, 0.1], ['retry', true, 0.9], ['retry', false, undefined]]
+    .map(x => reportVerdict(...x)), [null, null, null, null, null, null]);
   assert.throws(() => supervisorAdvice(answers, {}), code('INVALID_SUPERVISOR_CONFIG'));
   const q = supervisorQuestions();
   assert.deepEqual(Object.keys(q.outcome.criteria), ['complete', 'retry', 'replan', 'escalate']);

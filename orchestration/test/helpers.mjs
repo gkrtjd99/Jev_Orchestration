@@ -49,6 +49,8 @@ export function answer(questions,overrides={}){
  const defaults={role:'implement',complexity:'bounded',risk:'normal',reading:'targeted',reasoning:'routine',information:'sufficient',failure:'environment',kind:'reference'};
  const answers={};
  for(const [key,q]of Object.entries(questions)){
+  // The report judge's yes/no "is the work finished" follows the outcome the fixture answers, unless set.
+  if(q.type==='noul'&&key==='finished'&&overrides[key]===undefined){answers[key]={type:'noul',noul:(overrides.outcome??Object.keys(questions.outcome?.criteria??{})[0])==='complete'?0.9:0.1};continue;}
   if(q.type==='noul'){answers[key]={type:'noul',noul:overrides[key]??0.1};continue;}
   const selected=overrides[key]??defaults[key]??Object.keys(q.criteria)[0];
   const probabilities=Object.fromEntries(Object.keys(q.criteria).map(k=>[k,k===selected?1:0]));

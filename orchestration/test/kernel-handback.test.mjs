@@ -197,7 +197,7 @@ for (const mode of ['active', 'advisory']) {
     const record = (await decisions(f)).find(d => d.pointId === 'supervisor.outcome');
     const [logged] = await eventsOf(f, 'supervisor');
     assert.deepEqual(logged, { type: 'supervisor', time: logged.time, taskId: 'tool-1', mode: 'active', status: 'judged', outcome: 'retry', confidence: 0.9,
-      evidence: 1, advisory: true, decisionId: record.decisionId, filed: true, source: 'handback', agentId: AGENT });
+      evidence: 1, advisory: true, finished: 0.1, decisionId: record.decisionId, filed: true, source: 'handback', agentId: AGENT });
     const parked = await ledger(f).read(AGENT);
     assert.deepEqual([parked.status, parked.taskId, parked.apply, parked.advisory, parked.outcome, parked.confidence, parked.evidence, parked.decisionId],
       ['judged', 'tool-1', true, true, 'retry', 0.9, 1, record.decisionId]);
@@ -286,7 +286,7 @@ test('point shadow: judged and logged, never delivered, and the hand-back prompt
 
 test('low confidence is recorded but not delivered', async t => {
   const f = await setup(t);
-  const judge = client({ outcome: 'replan', confidence: 0.4 });
+  const judge = client({ outcome: 'replan', confidence: 0.4, finished: 0.5 });
   const deps = { config: f.config, client: judge };
   await delegate(f, deps);
   await handleHook(handback(f.project), 'claude', deps);
@@ -296,6 +296,18 @@ test('low confidence is recorded but not delivered', async t => {
 });
 
 // ---------------------------------------------------------------- default config
+
+test('an unfinished report with an unsure outcome is filed, and only the filing sentence is delivered', async t => {
+  const f = await setup(t);
+  const judge = client({ outcome: 'escalate', confidence: 0.3, finished: 0.05 });
+  const deps = { config: f.config, client: judge };
+  await delegate(f, deps);
+  await handleHook(handback(f.project), 'claude', deps);
+  assert.deepEqual((await eventsOf(f, 'supervisor')).map(x => [x.status, x.outcome, x.advisory, x.finished, x.filed]), [['judged', 'escalate', false, 0.05, true]]);
+  assert.equal((await eventsOf(f, 'failure')).length, 1);
+  const out = await handleHook(handbackPrompt(f.project), 'claude', deps);
+  assert.equal(out.hookSpecificOutput.additionalContext, RETRY_FILED_SENTENCE);
+});
 
 test('default config (supervisor off): the whole hand-back sequence makes no judge call and stores nothing new', async t => {
   const f = await fixture(t);
