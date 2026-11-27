@@ -14,7 +14,7 @@ import { createKernel } from './kernel/kernel.mjs';
 import { DecisionLog, decisionLogDir } from './kernel/log.mjs';
 import { loadSkillCatalog, selectSkills, skillContext, localSkillResolver, SKILLS_POINT } from './kernel/skills.mjs';
 import { SUPERVISOR_POINT, supervisorQuestions, supervisorAdvice, supervisorSentence, reportText,
-  goalQuestions, goalVerdict, goalSentence, goalFailureCategory } from './kernel/supervisor.mjs';
+  goalQuestions, goalVerdict, goalSentence, goalFailureCategory, RETRY_FILED_SENTENCE } from './kernel/supervisor.mjs';
 import { HandbackLedger, handbackId, handbackPromptAgent, handbackPromptWellFormed, handbackPromptMatch, handbackPromptRecords, handbackReportBinding, validAgentId,
   HANDBACK_WAIT_MS, HANDBACK_HOOK_BUDGET_MS, HANDBACK_GRACE_MS, HANDBACK_POLL_MS, HANDBACK_STALE_MS, HANDBACK_PROMPT_WINDOW_MS,
   HANDBACK_DELIVERY_MAX_AGE_MS, HANDBACK_MAX_JUDGED_PER_TASK } from './kernel/handback.mjs';
@@ -89,10 +89,18 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
   // A report that clearly does not show a completion goal is a failed attempt of that step. It is filed like a
   // host-reported failure, under the step, so the next delegation of the step is routed as a retry. Only an
   // applied (non-shadow) judgment counts. Nothing is retried or respawned here.
+  // A delegation without a plan step (a job handed straight to one worker) has no goals to check. There the
+  // only report that counts as a failed attempt is one the judge confidently classifies as 'retry'; it is
+  // filed under the task text, so the same task delegated again is routed as a retry. Returns {filed:true} or {}.
   const fileGoalFailure=async(taskId,prior,decision,a,goals)=>{
-    if(decision.apply!==true||goals.goalVerdict!=='failed'||!prior.route.taskSignature)return;
-    try{await store.record('failure',{category:goalFailureCategory(a.outcome),taskId,taskSignature:prior.route.taskSignature,
-      profileId:prior.route.profile||null,source:'report_goals',step:goals.step},taskId);}catch{/* advisory bookkeeping only */}
+    if(decision.apply!==true||!prior.route.taskSignature)return {};
+    const byGoals=goals.step!==undefined;
+    if(byGoals?goals.goalVerdict!=='failed':!(a.outcome==='retry'&&a.advisory))return {};
+    try{
+      await store.record('failure',{category:byGoals?goalFailureCategory(a.outcome):'implementation',taskId,taskSignature:prior.route.taskSignature,
+        profileId:prior.route.profile||null,...(byGoals?{source:'report_goals',step:goals.step}:{source:'report_outcome'})},taskId);
+      return byGoals?{}:{filed:true};
+    }catch{return {};/* advisory bookkeeping only */}
   };
   // Advisory report check for a delegation this extension routed. Returns hook output or null; never retries, respawns or blocks.
   const supervise=async response=>{
@@ -108,10 +116,10 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
     if(secretLike(text,apiKey)||secretLike(text,runtimeEnv?.OPENAI_API_KEY||'')){await note({status:'skipped',reason:'secret_guard'});return null;}
     try{
       const {decision,a,goals}=await judgeReport(text,prior);
-      await note({status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId,...goals});
-      await fileGoalFailure(e.tool_use_id,prior,decision,a,goals);
+      const filed=await fileGoalFailure(e.tool_use_id,prior,decision,a,goals);
+      await note({status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId,...goals,...filed});
       // The goal sentence is shown whenever a step was checked; the outcome sentence only when the judge is confident.
-      const shown=[a.advisory?a.text:null,goals.step?goalSentence(goals.step,goals.goalVerdict):null].filter(Boolean).join(' ');
+      const shown=[a.advisory?a.text:null,filed.filed?RETRY_FILED_SENTENCE:null,goals.step?goalSentence(goals.step,goals.goalVerdict):null].filter(Boolean).join(' ');
       return decision.apply&&visible&&shown?contextOutput(e.event,shown):null;
     }catch(error){
       await note({status:'unavailable',code:errorCode(error)});
@@ -171,11 +179,11 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       const {decision,a,goals}=await judgeReport(text,prior);
       // The session event is written first: delivery requires it next to the record, so a prompt hook that
       // sees the judged record must also be able to see the event.
-      await note({status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId,...goals});
-      await fileGoalFailure(taskId,prior,decision,a,goals);
+      const filed=await fileGoalFailure(taskId,prior,decision,a,goals);
+      await note({status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId,...goals,...filed});
       // No advice text is stored; deliverAdvice rebuilds the sentence from these fields.
       await ledger.write(agentId,{...base,status:'judged',taskId,mode,apply:decision.apply===true,outcome:a.outcome,confidence:a.confidence,
-        evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId,...goals,time:Date.now()});
+        evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId,...goals,...filed,time:Date.now()});
     }catch(error){
       const code=errorCode(error);
       // Ends the wait of a hand-back prompt hook that is polling the in-flight marker.
@@ -271,10 +279,10 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       const logged=await store.getEvent('supervisor','handback:'+id);
       if(!object(logged)||logged.status!=='judged'||logged.source!=='handback'||logged.agentId!==h.agentId||logged.decisionId!==record.decisionId
         ||logged.outcome!==record.outcome||logged.confidence!==record.confidence||logged.evidence!==record.evidence||logged.advisory!==record.advisory
-        ||(logged.step??null)!==(record.step??null)||(logged.goalVerdict??null)!==(record.goalVerdict??null))return null;
+        ||(logged.step??null)!==(record.step??null)||(logged.goalVerdict??null)!==(record.goalVerdict??null)||(logged.filed===true)!==(record.filed===true))return null;
       if(!await h.ledger.claim(id,'delivered'))return null;
       try{await store.record('supervisor_delivered',{taskId:record.taskId??null,agentId:h.agentId,decisionId:record.decisionId,event:e.event},'handback:'+id);}catch{/* advisory bookkeeping only */}
-      return [record.advisory===true?text:null,goalText].filter(Boolean).join(' ');
+      return [record.advisory===true?text:null,record.filed===true&&record.advisory===true&&record.outcome==='retry'?RETRY_FILED_SENTENCE:null,goalText].filter(Boolean).join(' ');
     }catch{return null;}
   };
   try{

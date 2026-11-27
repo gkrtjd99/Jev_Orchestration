@@ -115,3 +115,6 @@ export function goalSentence(stepId, verdict) {
   if (typeof stepId !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,31}$/.test(stepId) || !GOAL_VERDICTS.includes(verdict)) return null;
   return `Jev step check (advisory) for step ${stepId}: ${GOAL_HINTS[verdict]} This is a judgment of the report text only.`;
 }
+
+/** Shown with the outcome sentence when a confident 'retry' report of a delegation without a plan step was filed as a failed attempt. */
+export const RETRY_FILED_SENTENCE = 'Recorded as a failed attempt of this task: delegate it again with the same task text and routing moves it one model tier up.';

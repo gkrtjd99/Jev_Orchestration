@@ -14,7 +14,7 @@ import { performance } from 'node:perf_hooks';
 import { VERSION, writeJSON, readJSON, sleep } from '../src/util.mjs';
 import { kernelDefaults } from '../src/kernel/kernel.mjs';
 import { DecisionLog, decisionLogDir } from '../src/kernel/log.mjs';
-import { supervisorQuestions, supervisorAdvice, reportText } from '../src/kernel/supervisor.mjs';
+import { supervisorQuestions, supervisorAdvice, reportText, RETRY_FILED_SENTENCE } from '../src/kernel/supervisor.mjs';
 
 const TASK = 'Implement the notification toggle.';
 const GENERIC = 'Native delegation result observed. A spawn acknowledgement is not task completion, and a worker report is not proof of test success. Reconcile native status and verify evidence before integration.';
@@ -410,7 +410,7 @@ test('supervisor active returns clearly advisory text and records numbers only',
   assert.equal(postCalls, 1);
   const text = out.hookSpecificOutput.additionalContext;
   assert.match(text, /^Jev supervisor \(advisory\): retry \(confidence 0\.90, reported evidence level 1 of 2\)\./);
-  assert.ok(text.endsWith('Main must verify real evidence; no retry, respawn or permission change was performed.'));
+  assert.ok(text.endsWith('Main must verify real evidence; no retry, respawn or permission change was performed. ' + RETRY_FILED_SENTENCE));
   assert.deepEqual(Object.keys(out.hookSpecificOutput).sort(), ['additionalContext', 'hookEventName']);
 
   const sent = judge.calls.find(x => isSupervisor(x.questions));

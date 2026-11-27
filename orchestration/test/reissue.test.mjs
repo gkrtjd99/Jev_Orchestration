@@ -698,8 +698,10 @@ test('after a re-issued call really fails, an identical retry is linked, attribu
   await handleHook({ ...retry2, hook_event_name: 'PostToolUseFailure', error: 'worker crashed again' }, 'claude', deps);
   const failures = await eventsOf(f, 'failure');
   assert.deepEqual(failures.map(x => [x.taskId, x.taskSignature, x.profileId]),
-    [[second.tool_use_id, route.taskSignature, route.profile], [retry2.tool_use_id, route.taskSignature, route.profile]]);
-  assert.equal((await store.failureFor(route.taskSignature)).count, 2);
+    [[second.tool_use_id, route.taskSignature, route.profile], [retry.tool_use_id, route.taskSignature, route.profile], [retry2.tool_use_id, route.taskSignature, route.profile]]);
+  // The middle one is the hand-back report the judge classified as 'retry': a failed attempt filed from the report.
+  assert.deepEqual(failures.map(x => x.source ?? 'host'), ['host', 'report_outcome', 'host']);
+  assert.equal((await store.failureFor(route.taskSignature)).count, 3);
 
   // The ORIGINAL task text gets retry routing: more effort or a higher tier than the first decision.
   const count0 = judge.count;

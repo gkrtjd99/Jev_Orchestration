@@ -221,3 +221,37 @@ test('a hand-back report is checked against the step goals too: the failure is f
     assert.deepEqual([second.route.tier, second.route.recoveryAction], ['standard', 'escalate_to_next_tier']);
   }
 });
+
+// ---------------------------------------------------------------- a job handed straight to one worker (no plan step)
+
+test('without a plan step, a report confidently classified as retry is a failed attempt: the same task goes one tier up', async t => {
+  const f = await setup(t, { steps: null });
+  const client = judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 });
+  const TASK = 'Implement the notification toggle.';
+  const first = await attempt(f, client, 'tool-1', TASK, 'npm test: 3 failed.');
+  assert.deepEqual([first.route.tier, first.route.step, first.route.recoveryAction], ['light', undefined, 'none']);
+  assert.match(first.text, /^Jev supervisor \(advisory\): retry /);
+  assert.ok(first.text.endsWith('Recorded as a failed attempt of this task: delegate it again with the same task text and routing moves it one model tier up.'));
+  const [failure] = await eventsOf(f, 'failure');
+  assert.deepEqual([failure.category, failure.source, failure.taskId, failure.step], ['implementation', 'report_outcome', 'tool-1', undefined]);
+  assert.equal((await eventsOf(f, 'supervisor'))[0].filed, true);
+  const second = await attempt(f, client, 'tool-2', TASK, 'npm test: 3 failed.');
+  assert.deepEqual([second.route.tier, second.route.recoveryAction], ['standard', 'escalate_to_next_tier']);
+  // A different task text is a different task.
+  const other = await attempt(f, judge({ outcome: 'complete' }), 'tool-3', 'Write the changelog entry.');
+  assert.deepEqual([other.route.tier, other.route.recoveryAction], ['light', 'none']);
+});
+
+test('without a plan step, any other report files nothing: unsure retry, complete, replan, escalate, or a shadow check', async t => {
+  const cases = [['retry', 0.4, 'active'], ['complete', 0.9, 'active'], ['replan', 0.9, 'active'], ['escalate', 0.9, 'active'], ['retry', 0.9, 'shadow']];
+  for (const [outcome, confidence, supervisor] of cases) {
+    const f = await setup(t, { steps: null, supervisor });
+    const client = judge({ outcome }, { outcomeConfidence: confidence });
+    const first = await attempt(f, client, 'tool-1', 'Implement the notification toggle.');
+    assert.ok(!first.text.includes('Recorded as a failed attempt'), outcome);
+    assert.deepEqual(await eventsOf(f, 'failure'), [], outcome);
+    assert.equal((await eventsOf(f, 'supervisor'))[0].filed, undefined, outcome);
+    const second = await attempt(f, client, 'tool-2', 'Implement the notification toggle.');
+    assert.deepEqual([second.route.tier, second.route.recoveryAction], ['light', 'none'], outcome);
+  }
+});
