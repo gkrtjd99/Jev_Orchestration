@@ -1,5 +1,5 @@
 /** Constraint-first selection. Scores below are policy distances, not measured costs. */
-import { SLOTS, INTENTS, profileCatalog } from './catalog.mjs';
+import { SLOTS, profileCatalog } from './catalog.mjs';
 import { fixedRole } from './adapters.mjs';
 import { hash } from './util.mjs';
 export const ROUTER_VERSION='quality-native-router-3.0.0';
@@ -49,10 +49,7 @@ export function targetPolicy(f) {
   if(f.role==='plan'&&intent==='brief')intent='balanced';
   return {slot,intent};
 }
-// The default registry declares the light slot at xhigh and max only (catalog.mjs). A registry supplied by the
-// user may still declare light at high: the 'Exact extraction...' text below and the
-// 'light-work-requires-deep-effort' filter in eligibleProfiles are what such a profile gets. It is offered for
-// mechanical work only and refused for everything else, exactly as before the default changed.
+// The rubric below is what the optional selector (jevSelectProfile) is shown for each starting profile.
 export function candidateRubric(p,f){
   const high=p.effort==='high',deep=['xhigh','max'].includes(p.effort);
   if(p.effort==='max')return {chooseWhen:'Sufficient evidence and demanding bounded reasoning, many interacting edge cases, or an observed reasoning failure. Compare this model at full effort against the larger model at high/xhigh. No prior failed attempt is required.',avoidWhen:'Exact mechanical lookup, missing context, environment failures, unapproved compute budget or a workload that already meets acceptance at less effort. Max is a model-specific setting, not a universal performance guarantee.',verification:f.risk==='normal'?'Independent acceptance evidence; preserve failures and total work.':'Independent review and exact security/data invariants.',calibration:'Policy candidate; benefit/cost unknown without comparable observations.'};
@@ -63,29 +60,24 @@ export function candidateRubric(p,f){
     verification:f.risk==='normal'?'Task-specific acceptance checks and evidence.':'Independent review plus exact security/data invariants; no model choice authorizes execution.',
     calibration:'Unmeasured policy prior unless comparable independent observations are supplied.'};
 }
-function intentDistance(profile,target) {
-  return Math.min(...profile.intents.map(i=>Math.abs(INTENTS.indexOf(i)-INTENTS.indexOf(target))));
-}
 export function eligibleProfiles(registry,runtime,f,config,{contextTokens=null}={}) {
   const target=targetPolicy(f);const reasons=[];
   let minSlot=0;
   if(f.role==='plan')minSlot=3;
   else if(f.risk!=='normal'||f.uncertain||f.role==='review'||(f.role==='implement'&&f.complexity==='broad'))minSlot=2;
   else if(f.role!=='research'||f.reasoning!=='mechanical'||f.complexity!=='small')minSlot=1;
-  const minIntent=f.reasoning==='novel'?2:f.reasoning==='deep'||f.risk!=='normal'?1:0;
+  // The effort is not chosen per task: every model starts at the first rung of its ladder (catalog.mjs) and only
+  // a failed attempt climbs (recovery.mjs). The higher rungs stay in the list for that purpose; `start` marks
+  // the ones a first attempt may use.
   const candidates=profileCatalog(registry,runtime).filter(p=>{
     let reason=null;
     if(p.role!==f.role)reason='different-role';
     else if(!config.safety?.allowMaxEffort&&p.effort==='max')reason='max-not-authorized';
-    else if(!config.safety?.allowEconomy&&p.slot!=='micro'&&!['high','xhigh','max'].includes(p.effort))reason='below-quality-floor';
-    else if(!config.safety?.allowEconomy&&p.slot==='light'&&f.reasoning!=='mechanical'&&!['xhigh','max'].includes(p.effort))reason='light-work-requires-deep-effort';
-    else if(!config.safety?.allowEconomy&&p.slot==='standard'&&(f.reasoning==='deep'||f.reasoning==='novel'||f.risk!=='normal')&&!['xhigh','max'].includes(p.effort))reason='sensitive-or-deep-requires-xhigh';
     else if(SLOTS.indexOf(p.slot)<minSlot)reason='minimum-model-policy';
-    else if(Math.max(...p.intents.map(i=>INTENTS.indexOf(i)))<minIntent)reason='minimum-reasoning-policy';
     else if(contextTokens!==null&&(p.contextTokens===null||p.contextTokens<contextTokens))reason='context-capability-unproven';
     else if(config.optimization.requireConfirmedAvailability&&p.availability!=='confirmed')reason='availability-unconfirmed';
     if(reason){reasons.push({profileId:p.profileId,reason});return false;}return true;
-  }).map(p=>({...p,policyDistance:Math.abs(SLOTS.indexOf(p.slot)-SLOTS.indexOf(target.slot))*4+intentDistance(p,target.intent)}));
+  }).map(p=>({...p,start:p.rung===0,policyDistance:Math.abs(SLOTS.indexOf(p.slot)-SLOTS.indexOf(target.slot))*4+p.rung}));
   candidates.sort((a,b)=>a.policyDistance-b.policyDistance||a.profileId.localeCompare(b.profileId));
   return {candidates,target,rejected:reasons};
 }

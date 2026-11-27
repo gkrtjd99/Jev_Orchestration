@@ -25,20 +25,23 @@ export function defaultRegistry() {
     const model = runtime === 'claude'
       ? {micro:'claude-haiku-5-5',light:'claude-sonnet-5-5',standard:'claude-opus-5-5',strategic:'claude-fable-5-2'}[slot]
       : {micro:'gpt-6-luna',light:'gpt-6.1-terra',standard:'gpt-6.2-sol',strategic:'gpt-6.2-astra'}[slot];
-    // The light slot is only ever requested at xhigh or max: a low-cost model at a lower effort behaves like a
-    // different, much weaker model, so the default registry declares no light profile below xhigh.
-    // The micro slot runs at one effort only, the highest that was measured for its model: a very cheap model
-    // is used at full effort or not at all (Luna max, Haiku xhigh).
+    // One starting effort per model, then the efforts a failed attempt climbs on that same model, in order
+    // (the intent names are the rungs: brief is where every delegation starts). Decided 2026-11-27:
+    //   micro      full effort or not at all; a failure moves to the next model (Luna max, Haiku xhigh: the
+    //              highest effort that was measured for Haiku)
+    //   light      xhigh, then max, then ultra where the runtime has it
+    //   standard   high, then xhigh
+    //   strategic  medium, then high, then xhigh
     const effortByIntent = slot === 'micro' ? {brief:runtime === 'codex' ? 'max' : 'xhigh'}
-      : slot === 'light' ? {brief:'xhigh',balanced:'xhigh',deep:'xhigh',exhaustive:'max'}
-      : slot === 'standard' ? {brief:'high',balanced:'high',deep:'xhigh',exhaustive:'max'}
-      : {brief:'high',balanced:'high',deep:'xhigh',exhaustive:'xhigh'};
+      : slot === 'light' ? (runtime === 'codex' ? {brief:'xhigh',balanced:'max',deep:'ultra'} : {brief:'xhigh',balanced:'max'})
+      : slot === 'standard' ? {brief:'high',balanced:'xhigh'}
+      : {brief:'medium',balanced:'high',deep:'xhigh'};
     models.push({id:`${runtime}-${slot}`,runtime,slot,model,backend:model,enabled:true,
-      availability:'declared',capabilitySource:'tier-table-2026-11-27',
+      availability:'declared',capabilitySource:'effort-ladder-2026-11-27',
       supportedEfforts:[...new Set(Object.values(effortByIntent))],effortByIntent,
       roles:roles[slot],contextTokens:null,price:null});
   }
-  return {schema:1,revision:'tier-table-2026-11-27',models};
+  return {schema:1,revision:'effort-ladder-2026-11-27',models};
 }
 export function validateRegistry(r) {
   assert(object(r) && r.schema===1 && typeof r.revision==='string','INVALID_REGISTRY');
@@ -106,7 +109,7 @@ export function profileCatalog(registry,runtime) {
         const signature=hash({runtime,model:m.model,backend:m.backend,role,effort}).slice(0,10);
         const profileId=`jev4_${role}_${m.slot}_${effort??'default'}_${signature}`;
         profiles.push({profileId,runtime,role,slot:m.slot,model:m.model,backend:m.backend,
-          effort,intents,modelKey:m.id,availability:m.availability,
+          effort,intents,rung:Math.min(...intents.map(i=>INTENTS.indexOf(i))),modelKey:m.id,availability:m.availability,
           capabilitySource:m.capabilitySource,contextTokens:m.contextTokens,
           readonly:['plan','research','review'].includes(role),
           ...(Object.hasOwn(m,'resolvesTo')?{resolvesTo:[...m.resolvesTo].sort()}:{}),
@@ -114,6 +117,11 @@ export function profileCatalog(registry,runtime) {
       }
     }
   }
+  // The rung of a profile on its model's effort ladder: 0 is the effort every delegation starts at, the next
+  // ones are what a failed attempt climbs to. Numbered per model and role, in the order of the intents.
+  const ladders=new Map();
+  for(const p of profiles){const k=p.modelKey+'|'+p.role;ladders.set(k,[...(ladders.get(k)||[]),p]);}
+  for(const ladder of ladders.values())ladder.sort((a,b)=>a.rung-b.rung).forEach((p,i)=>{p.rung=i;});
   assert(new Set(profiles.map(p=>p.profileId)).size===profiles.length,'DUPLICATE_EXECUTION_PROFILE');
   return profiles;
 }

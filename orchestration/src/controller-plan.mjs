@@ -114,7 +114,11 @@ export function selectControllerProfile(registry,task,{allowMaxEffort=true}={}){
     else if(slot==='standard'&&effort==='high'){effort='xhigh';reason='uncertain_quality_floor';}
   }
   if(task.risk==='destructive'&&task.phase!=='research')return {deferred:true,reason:'destructive_work_requires_human_approval'};
-  const p=profileCatalog(registry,'claude').find(p=>p.role===role&&p.slot===slot&&p.effort===effort&&p.availability==='confirmed');
+  // 'max' is asked for bounded causal analysis only. A registry whose ladder for this slot stops below max
+  // (the default one: standard is high, then xhigh) is given its xhigh instead; nothing else is substituted.
+  const catalog=profileCatalog(registry,'claude').filter(p=>p.role===role&&p.slot===slot&&p.availability==='confirmed');
+  if(effort==='max'&&!catalog.some(p=>p.effort==='max'))effort='xhigh';
+  const p=catalog.find(p=>p.effort===effort);
   if(!p)return {deferred:true,reason:'confirmed_profile_unavailable',requested:{role,slot,effort}};
   return {profile:p,reason,deferred:false};
 }

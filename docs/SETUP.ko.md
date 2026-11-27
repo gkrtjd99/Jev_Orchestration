@@ -29,22 +29,27 @@ Claude/Codex의 기존 로그인은 native Main/worker 실행용입니다. **Jev
 
 기본 registry는 runtime마다 네 계층입니다(2026-11-27 계층표): micro=Haiku/Luna, light=Sonnet/Terra, standard=Opus/Sol, strategic=Fable/Astra. micro는 읽기 전용 근거 탐색(`research`)에만 쓰이고 effort는 하나뿐입니다(Haiku `xhigh`, Luna `max`). 값이 매우 싼 모델은 낮은 effort로 나눠 쓰지 않는다는 결정입니다. 실제로 xhigh를 지원하지 않으면 그 값을 제거하고 모든 intent mapping도 일치하게 수정하세요. 조용히 effort를 낮추는 보정은 하지 않습니다.
 
-기본 registry와 예제 파일의 light는 `xhigh`와 `max`만 선언합니다(`brief`·`balanced`·`deep` → `xhigh`, `exhaustive` → `max`). 3.3.0에서 light `high` 프로필을 없앴습니다. 낮은 비용의 모델을 낮은 effort로 돌리면 훨씬 약한 다른 모델처럼 동작한다고 보고, light는 가장 높은 effort들로만 요청합니다. 사용자가 넣은 registry가 light에 `high`를 선언하는 것은 막지 않습니다. 그 경우 light `high` 프로필은 이전과 같이 기계적 작업(`reasoning=mechanical`)의 후보로만 쓰이고, 그 밖의 작업에서는 `light-work-requires-deep-effort`로 제외됩니다. ultracode 계획 보조(`jev-plan`)는 기계적 작업을 가리지 못하므로 그런 registry에서도 light 후보를 `xhigh`·`max`로만 냅니다. `controller`는 light를 `xhigh`로만 요청하므로, light에 `xhigh`가 없는 registry에서는 일반 근거 탐색이 `confirmed_profile_unavailable`로 보류됩니다. 이미 설치된 config는 저장된 registry를 그대로 유지합니다. 설치기는 그 registry의 light가 `xhigh`보다 낮은 effort를 선언하면 결과의 `notices`(`LIGHT_EFFORT_BELOW_XHIGH`)로 알리기만 하고 바꾸지 않습니다. 새 기본값을 쓰려면 갱신한 registry 파일을 `--registry`로 지정해 다시 설치하세요.
+**effort 사다리 (2026-11-27).** 모델마다 시작 effort는 하나이고, 과제를 보고 effort를 고르지 않습니다. `effortByIntent`의 순서(`brief` → `balanced` → `deep` → `exhaustive`)가 사다리입니다. `brief`가 시작 effort이고, 뒤의 값은 실패한 뒤에만 쓰입니다.
+
+| 등급 | 시작 effort | 실패하면 |
+|---|---|---|
+| micro (Haiku / Luna) | Haiku `xhigh`, Luna `max` | 다음 모델로 |
+| light (Sonnet / Terra) | `xhigh` | `max`, Terra는 그다음 `ultra`, 그다음 다음 모델 |
+| standard (Opus / Sol) | `high` | `xhigh`, 그다음 다음 모델 |
+| strategic (Fable / Astra) | `medium` | `high`, 그다음 `xhigh` |
+
+실패한 작업을 다시 위임하면 한 칸만 올라갑니다. 같은 모델에 다음 effort가 있으면 그 effort(`more_effort_same_model`), 없으면 다음 등급 모델의 시작 effort(`escalate_to_next_tier`)입니다. 사용자가 넣은 registry도 같은 규칙으로 읽습니다: 첫 값이 시작 effort입니다. light가 `xhigh`·`max`·`ultra` 밖의 effort를 선언하면 설치할 때 그 항목 id를 알립니다(자동 변환 없음). 등급 사이에서 고르는 두 번째 Jev 판단은 기본으로 꺼져 있고 `optimization.jevSelectProfile`로 켭니다. ultracode 계획 보조(`jev-plan`)는 기계적 작업을 가리지 못하므로 그런 registry에서도 light 후보를 `xhigh`·`max`로만 냅니다. `controller`는 light를 `xhigh`로만 요청하므로, light에 `xhigh`가 없는 registry에서는 일반 근거 탐색이 `confirmed_profile_unavailable`로 보류됩니다. 이미 설치된 config는 저장된 registry를 그대로 유지합니다. 설치기는 그 registry의 light가 `xhigh`보다 낮은 effort를 선언하면 결과의 `notices`(`LIGHT_EFFORT_BELOW_XHIGH`)로 알리기만 하고 바꾸지 않습니다. 새 기본값을 쓰려면 갱신한 registry 파일을 `--registry`로 지정해 다시 설치하세요.
 
 가용성 확인이 없으면 자동 후보가 생기지 않습니다. 이름을 공식 문서에서 보았다는 사실만으로 모든 항목을 confirmed로 바꾸지 마세요.
 
-### 품질 우선 모델×effort 후보 (기존 Jev 선택 경로)
+### 작업별 시작 등급
 
-아래는 `delegation.profile`이 고르는 후보의 기본 방향입니다. `controller`의 고정 정책표가 아닙니다(그 대응과 보류 규칙은 [controller 문서](CONTROLLER.ko.md)에 있습니다).
-
-| 작업 | 정상 후보 |
+| 작업 | 시작 |
 |---|---|
 | 범위가 정해진 읽기 전용 조회 | Haiku xhigh / Luna max |
-| 기계적 조회·정형 변환 | Sonnet/Terra xhigh; 원래 Main 직접 처리 가능 |
-| 실질적인 읽기·문서·범위 제한 구현 | Sonnet/Terra xhigh와 max, 필요하면 Opus/Sol high·xhigh |
-| 여러 모듈의 계약·복합 구현 | Opus/Sol high·xhigh·max |
-| 깊은 원인 추적·민감한 변경 검토 | Opus/Sol xhigh·max 또는 승인된 frontier |
-| 계획·새로운 구조 | Fable/Astra high·xhigh |
+| 읽기·문서·범위가 정해진 구현 | Sonnet / Terra xhigh |
+| 여러 모듈에 걸친 구현, 검토, 민감하거나 판단이 불확실한 작업 | Opus / Sol high |
+| 계획 | Fable / Astra medium |
 
 실제 모델명과 지원 effort는 사용자가 확인한 registry를 따릅니다. 동일 effort 이름을 모델 간 동일 성능으로 간주하지 않습니다. `max`를 고르기 위해 이전 설정으로 먼저 실패할 의무가 없고, max로 실패해야 상위 모델을 고를 수 있는 것도 아닙니다. 가격·성공률을 만들어 넣지 않았습니다.
 
@@ -152,8 +157,8 @@ Codex는 현재 구현에서 `updatedInput`에 `permissionDecision: allow`를 �
 - 단계는 16개 이하, `id`는 소문자·숫자·`.`·`_`·`-` 32자 이하, `task` 200자 이하, `doneWhen`은 1~3개(각 200자 이하)입니다.
 - **깊이는 2까지입니다.** 단계 하나를 하위 단계로 한 번 나눌 수 있고(`parent`), 하위 단계는 더 나눌 수 없습니다(`PLAN_STEP_TOO_DEEP`). 폭(한 단계 아래 하위 단계 수)에는 따로 제한이 없습니다. 작업자가 스스로 만든 위임은 이 hook이 등급을 정하지 않으므로, 나누는 것은 Main이 합니다.
 - 단계를 수행하는 위임의 과제 글에 **`JEV-STEP: <id>` 한 줄**을 넣습니다. 그러면 (1) 작업자 프롬프트에 그 단계의 완료 목표가 붙고, (2) `supervisor.outcome`이 `active`일 때 보고를 목표별로 판정하며, (3) 실패와 재시도가 과제 글이 아니라 단계 id로 묶입니다.
-- 판정은 목표마다 "보고가 이 목표의 달성을 근거와 함께 보여 주는가"의 확률입니다. 어느 하나가 0.3 이하이면 **실패**, 모두 0.7 이상이면 **충족**, 그 사이는 **불명확**입니다. 실패만 기록되고, 그 단계를 같은 `JEV-STEP` 줄로 다시 위임하면 한 등급 위로 갑니다. 보고가 재계획(`replan`)이나 결정 요청(`escalate`)으로 분류되면 등급을 올리지 않고 보류합니다. 불명확은 기록하지 않고 Main에게 알리기만 합니다.
-- **계획 없이 작업자 하나에게 바로 맡긴 위임**(`JEV-STEP` 줄 없음)에는 대조할 목표가 없습니다. 이때는 보고가 **확신 있게 `retry`로 분류된 경우에만** 실패로 기록되고(`kernel.supervisor.confidence` 이상, 기본 0.65), **같은 과제 글**로 다시 위임하면 한 등급 위로 갑니다. 이 묶음은 과제 글만으로 정해지므로, 같은 세션에서 사용자가 새 프롬프트로 다시 시킨 뒤에도 이어집니다. `complete`·`replan`·`escalate`와 확신이 낮은 `retry`는 기록하지 않습니다.
+- 판정은 목표마다 "보고가 이 목표의 달성을 근거와 함께 보여 주는가"의 확률입니다. 어느 하나가 0.3 이하이면 **실패**, 모두 0.7 이상이면 **충족**, 그 사이는 **불명확**입니다. 실패만 기록되고, 그 단계를 같은 `JEV-STEP` 줄로 다시 위임하면 사다리의 한 칸 위로 갑니다. 보고가 재계획(`replan`)이나 결정 요청(`escalate`)으로 분류되면 등급을 올리지 않고 보류합니다. 불명확은 기록하지 않고 Main에게 알리기만 합니다.
+- **계획 없이 작업자 하나에게 바로 맡긴 위임**(`JEV-STEP` 줄 없음)에는 대조할 목표가 없습니다. 이때는 보고가 **확신 있게 `retry`로 분류된 경우에만** 실패로 기록되고(`kernel.supervisor.confidence` 이상, 기본 0.65), **같은 과제 글**로 다시 위임하면 사다리의 한 칸 위로 갑니다. 이 묶음은 과제 글만으로 정해지므로, 같은 세션에서 사용자가 새 프롬프트로 다시 시킨 뒤에도 이어집니다. `complete`·`replan`·`escalate`와 확신이 낮은 `retry`는 기록하지 않습니다.
 - **보고가 도착하는 세 경로를 모두 봅니다.** 위임 호출의 결과로 바로 오는 보고, `SubagentHandback` 이벤트로 오는 보고, 그리고 백그라운드 작업자의 보고가 `<task-notification>` 프롬프트로 오는 경우(Claude Code 2.1.332 headless에서 관찰)입니다. 마지막 경우는 hook이 직접 본 기록(그 호출에 그 agent를 붙인 launch 확인, 같은 보고 해시를 가진 `SubagentStop`)과 맞을 때만 작업자 보고로 인정합니다. 맞지 않으면 이전과 같이 출처를 모르는 프롬프트로 처리합니다.
 - 보고 글에 대한 판정이지 작업에 대한 판정이 아닙니다. 검증 명령을 hook이 실행하지 않습니다. `supervisor.outcome`이 `off`(기본값)이거나 `shadow`이면 실패를 기록하지 않습니다.
 

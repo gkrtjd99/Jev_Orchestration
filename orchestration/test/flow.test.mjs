@@ -51,7 +51,7 @@ test('the first-prompt notice tells Main to use the shallowest structure that fi
   assert.match(text, /do not set a model or effort/);
   assert.match(text, /delegate it again/);
   assert.match(text, /sub-steps, once; never deeper/);
-  assert.match(text, /one model tier up/);
+  assert.match(text, /one step up \(more effort on the same model, then the next model\)/);
 });
 
 // ---------------------------------------------------------------- hesitation that cannot change the tier

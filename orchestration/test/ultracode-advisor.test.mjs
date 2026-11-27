@@ -104,7 +104,7 @@ for(const role of ['research','plan','implement','review','integration'])for(con
 
 test('light/high를 선언한 registry에서도 light 후보는 xhigh·max뿐이다',()=>{
   const r=registry();
-  for(const m of r.models.filter(x=>x.slot==='light')){m.effortByIntent.brief='high';m.supportedEfforts=['high','xhigh','max'];}
+  for(const m of r.models.filter(x=>x.slot==='light')){m.effortByIntent.brief='high';m.supportedEfforts=['high',...m.supportedEfforts];}
   for(const role of ['research','documentation','implement']){
     const candidates=advisorCandidates(r,task('work',{role}));
     const light=candidates.filter(p=>p.slot==='light').map(p=>p.effort);

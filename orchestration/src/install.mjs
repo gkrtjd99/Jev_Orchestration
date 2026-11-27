@@ -157,7 +157,7 @@ export async function install({home,project,runtime='both',yes=false,envFile=nul
   await add(manifestFile,JSON.stringify({schema:4,version:VERSION,runtimes:config.enabledRuntimes,files:owned,hooks},null,2)+'\n');
   // 3.3.0부터 기본 light는 xhigh·max뿐이다. 저장돼 있거나 직접 넣은 registry는 바꾸지 않고, light가 그보다 낮은
   // effort를 선언하면 그 항목 id만 알린다(자동 변환 없음).
-  const lightBelowXhigh=config.registry.models.filter(m=>m.slot==='light'&&m.enabled&&config.enabledRuntimes.includes(m.runtime)&&m.supportedEfforts.some(e=>!['xhigh','max'].includes(e))).map(m=>m.id);
+  const lightBelowXhigh=config.registry.models.filter(m=>m.slot==='light'&&m.enabled&&config.enabledRuntimes.includes(m.runtime)&&m.supportedEfforts.some(e=>!['xhigh','max','ultra'].includes(e))).map(m=>m.id);
   const plan={applied:false,config:confFile,files:writes.map(x=>x.file),runtime:rts,requiresNativeTrust:true,
     ...(lightBelowXhigh.length?{notices:[{code:'LIGHT_EFFORT_BELOW_XHIGH',models:lightBelowXhigh}]}:{})};
   if(!yes)return plan;

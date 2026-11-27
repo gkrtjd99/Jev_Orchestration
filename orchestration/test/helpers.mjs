@@ -23,6 +23,9 @@ export async function fixture(t){
  await fs.writeFile(path.join(project,'docs','history.md'),'Old background.');
  const config=defaults(home);config.allowedProjects=[project];
  config.mode='active';config.safety.allowEgress=true;config.safety.codexRewriteApproved=true;
+ // The second judgement (a tier chosen among the starting profiles) is off by default; the suite keeps it on so
+ // that the optional selector path stays covered. Tests of the default set it back to false.
+ config.optimization.jevSelectProfile=true;
  for(const m of config.registry.models){m.availability='confirmed';}
 
  for(const rt of ['claude','codex']){

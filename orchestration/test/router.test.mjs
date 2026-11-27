@@ -8,6 +8,7 @@ import {profileDefinitions,assertInstalledProfile} from '../src/profiles.mjs';
 import {taskFeatures,taskClass,eligibleProfiles,optimizeCandidates,summarizeEvidence,wilsonLower} from '../src/optimizer.mjs';
 import {readEvidence,importEvaluations,validateEvaluation} from '../src/feedback.mjs';
 import {routeTask} from '../src/router.mjs';
+import {recoveryCandidates} from '../src/recovery.mjs';
 import {routeQuestions} from '../src/questions.mjs';
 import {handleHook} from '../src/hooks.mjs';
 import {SessionStore} from '../src/state.mjs';
@@ -28,33 +29,32 @@ const summarize=(c,f,ps,rows)=>summarizeEvidence(rows,ps,{context:c.optimization
 
 test('catalog has all four tiers on both runtimes, with the ids that were measured',()=>{const c=cfg();for(const rt of ['claude','codex'])assert.deepEqual(c.registry.models.filter(x=>x.runtime===rt).map(x=>x.slot),['micro','light','standard','strategic']);assert.deepEqual(c.registry.models.map(x=>x.model),['claude-haiku-5-5','claude-sonnet-5-5','claude-opus-5-5','claude-fable-5-2','gpt-6-luna','gpt-6.1-terra','gpt-6.2-sol','gpt-6.2-astra']);assert.ok(c.registry.models.every(x=>x.enabled));});
 test('the micro tier runs at one effort only: Haiku xhigh, Luna max',()=>{const c=cfg();for(const [rt,effort] of [['claude','xhigh'],['codex','max']]){const ps=profileCatalog(c.registry,rt).filter(p=>p.slot==='micro');assert.ok(ps.length>0);assert.ok(ps.every(p=>p.effort===effort));}});
-test('quality-first defaults are policy choices rather than cross-model performance equivalence',()=>{const r=defaultRegistry();assert.equal(r.models.find(x=>x.id==='codex-strategic').effortByIntent.balanced,'high');assert.equal(r.models.find(x=>x.id==='codex-light').effortByIntent.balanced,'xhigh');});
-// The light slot is requested at xhigh or max only (3.3.0). A low-cost model at a lower effort is not offered.
-for(const runtime of ['claude','codex'])test(runtime+' default registry yields no light profile below xhigh',()=>{
-  const r=defaultRegistry(),m=r.models.find(x=>x.runtime===runtime&&x.slot==='light');
-  assert.deepEqual(m.effortByIntent,{brief:'xhigh',balanced:'xhigh',deep:'xhigh',exhaustive:'max'});
-  assert.deepEqual(m.supportedEfforts,['xhigh','max']);
-  const light=profileCatalog(r,runtime).filter(p=>p.slot==='light');
-  assert.deepEqual(light.map(p=>[p.role,p.effort,p.intents]),['research','documentation','implement'].flatMap(role=>[[role,'xhigh',['brief','balanced','deep']],[role,'max',['exhaustive']]]));
-  assert.ok(light.every(p=>['xhigh','max'].includes(p.effort)));
-  // Every task shape, with and without the economy switch: no light candidate below xhigh is ever offered.
-  for(const allowEconomy of [false,true]){const c=cfg();c.safety.allowEconomy=allowEconomy;
-    for(const role of ['research','documentation','implement'])for(const complexity of ['small','bounded','broad'])for(const reasoning of ['mechanical','routine','deep','novel']){
-      const {candidates}=eligibleProfiles(c.registry,runtime,features({role,complexity,reasoning}),c);
-      assert.ok(candidates.every(p=>p.slot!=='light'||['xhigh','max'].includes(p.effort)),[role,complexity,reasoning].join('/'));}}
+// One starting effort per model and the efforts a failed attempt climbs to, in order (decided 2026-11-27).
+test('the default registry declares one effort ladder per model',()=>{
+  const r=defaultRegistry(),ladder=id=>Object.values(r.models.find(x=>x.id===id).effortByIntent);
+  assert.deepEqual(ladder('codex-micro'),['max']);assert.deepEqual(ladder('claude-micro'),['xhigh']);
+  assert.deepEqual(ladder('codex-light'),['xhigh','max','ultra']);assert.deepEqual(ladder('claude-light'),['xhigh','max']);
+  for(const rt of ['claude','codex']){assert.deepEqual(ladder(rt+'-standard'),['high','xhigh']);assert.deepEqual(ladder(rt+'-strategic'),['medium','high','xhigh']);}
+  for(const rt of ['claude','codex'])for(const p of profileCatalog(r,rt))assert.equal(p.rung,ladder(p.modelKey).indexOf(p.effort),p.profileId);
 });
-// A registry supplied by the user may still declare light at high. It stays what it was before 3.3.0: offered
-// for mechanical work only, refused (light-work-requires-deep-effort) for everything else.
-test('a user registry that still declares light/high is offered it for mechanical work only',()=>{
-  const c=cfg();for(const m of c.registry.models.filter(x=>x.slot==='light')){m.effortByIntent.brief='high';m.supportedEfforts=['high','xhigh','max'];}
-  const high=f=>eligibleProfiles(c.registry,'claude',f,c);
-  const mechanical=high(features({role:'implement',complexity:'small',reasoning:'mechanical'}));
-  assert.equal(mechanical.candidates[0].slot,'light');assert.equal(mechanical.candidates[0].effort,'high');
-  const routine=high(features({role:'implement',complexity:'small',reasoning:'routine'}));
-  assert.ok(!routine.candidates.some(p=>p.slot==='light'&&p.effort==='high'));
-  assert.ok(routine.rejected.some(x=>/^jev4_implement_light_high_/.test(x.profileId)&&x.reason==='light-work-requires-deep-effort'));
+for(const runtime of ['claude','codex'])test(runtime+': a first attempt is offered starting efforts only, whatever the task',()=>{
+  const c=cfg(),start={micro:runtime==='codex'?'max':'xhigh',light:'xhigh',standard:'high',strategic:'medium'};
+  for(const role of ['plan','research','documentation','implement','review'])for(const complexity of ['small','bounded','broad'])for(const reasoning of ['mechanical','routine','deep','novel'])for(const risk of ['normal','sensitive']){
+    const all=eligibleProfiles(c.registry,runtime,features({role,complexity,reasoning,risk}),c).candidates;
+    const first=recoveryCandidates(all,null,c,runtime);
+    assert.equal(first.action,'none');assert.ok(first.candidates.length>0,[role,complexity,reasoning,risk].join('/'));
+    for(const p of first.candidates)assert.equal(p.effort,start[p.slot],[role,complexity,reasoning,risk,p.profileId].join('/'));}
 });
-test('same backend setting for two intents creates one execution profile',()=>{const ps=profileCatalog(defaultRegistry(),'codex').filter(p=>p.role==='plan');assert.equal(ps.filter(p=>p.effort==='high').length,1);assert.deepEqual(ps.find(p=>p.effort==='high').intents,['brief','balanced']);});
+// The first rung is whatever the registry declares: a user registry that starts light at high is given that.
+test('a user registry decides the starting effort of its own models',()=>{
+  const c=cfg();for(const m of c.registry.models.filter(x=>x.slot==='light')){m.effortByIntent.brief='high';m.supportedEfforts=['high',...m.supportedEfforts];}
+  // 'high' now holds the first rung and 'xhigh' no longer has an intent of its own in this registry.
+  for(const m of c.registry.models.filter(x=>x.slot==='light'))m.effortByIntent={brief:'high',balanced:'xhigh',deep:'max'};
+  const all=eligibleProfiles(c.registry,'claude',features({role:'implement',complexity:'small',reasoning:'routine'}),c).candidates;
+  const first=recoveryCandidates(all,null,c,'claude').candidates;
+  assert.deepEqual([first[0].slot,first[0].effort],['light','high']);
+});
+test('same backend setting for two intents creates one execution profile',()=>{const r=defaultRegistry();r.models.find(x=>x.id==='codex-strategic').effortByIntent={brief:'high',balanced:'high',deep:'xhigh'};r.models.find(x=>x.id==='codex-strategic').supportedEfforts=['high','xhigh'];const ps=profileCatalog(r,'codex').filter(p=>p.role==='plan');assert.equal(ps.filter(p=>p.effort==='high').length,1);assert.deepEqual(ps.find(p=>p.effort==='high').intents,['brief','balanced']);});
 for(const [name,change]of [
  ['unsupported effort',r=>r.models[1].effortByIntent.deep='ultracode'],
  ['unknown supported level',r=>r.models[1].supportedEfforts=['ultracode']],
@@ -114,7 +114,16 @@ test('concurrent projection updates do not lose independent native agents',async
 test('starter configuration cannot claim measured calibration before environment binding',()=>{const {c,f,ps}=prepared();const rs=records(c,ps[0],f);c.optimization.evaluationContext='native-default-unvalidated';assert.throws(()=>validateEvaluation(rs[0],c),/CONTEXT_NOT_CONFIGURED/);});
 test('explicit install mode is written even when provided env omits JEV_MODE',async t=>{const f=await fixture(t);const {install}=await import('../src/install.mjs');const {loadConfig}=await import('../src/config.mjs');const file=path.join(f.root,'source.env');await fs.writeFile(file,'TYPESAFE_API_KEY=fixture-key\n');await install({home:f.home,project:f.project,envFile:file,mode:'shadow',yes:true});assert.equal((await loadConfig(path.join(f.home,'.config','jev-hooks','config.json'),{})).config.mode,'shadow');});
 
-test('a classified native implementation failure moves the exact retry one tier up, not to more effort',async t=>{const f=await fixture(t);const client=mockClient({failure:'implementation'}),deps={config:f.config,client};const first=event(f.project,'codex');await handleHook(first,'codex',deps);await handleHook({...first,hook_event_name:'PostToolUseFailure',error:'Implementation error',tool_response:{is_error:true}},'codex',deps);const again=await handleHook({...first,tool_use_id:'retry-2'},'codex',deps);assert.equal(again.hookSpecificOutput.updatedInput.model,'gpt-6.2-sol');assert.equal(again.hookSpecificOutput.updatedInput.reasoning_effort,'high');const different=structuredClone(first);different.tool_use_id='unrelated';different.tool_input.message='Implement a completely different task.';const other=await handleHook(different,'codex',deps);assert.equal(other.hookSpecificOutput.updatedInput.model,'gpt-6.1-terra');assert.equal(other.hookSpecificOutput.updatedInput.reasoning_effort,'xhigh');});
+test('a failed attempt climbs the effort ladder of its model first, then goes to the next model at its starting effort',async t=>{
+  const f=await fixture(t);const client=mockClient({failure:'implementation'}),deps={config:f.config,client};const first=event(f.project,'codex');
+  const fail=e=>handleHook({...e,hook_event_name:'PostToolUseFailure',error:'Implementation error',tool_response:{is_error:true}},'codex',deps);
+  const seen=[];let e=first;
+  for(const id of [first.tool_use_id,'retry-2','retry-3','retry-4']){e={...first,tool_use_id:id};const o=await handleHook(e,'codex',deps);
+    seen.push([o.hookSpecificOutput.updatedInput.model,o.hookSpecificOutput.updatedInput.reasoning_effort]);await fail(e);}
+  assert.deepEqual(seen,[['gpt-6.1-terra','xhigh'],['gpt-6.1-terra','max'],['gpt-6.1-terra','ultra'],['gpt-6.2-sol','high']]);
+  const different=structuredClone(first);different.tool_use_id='unrelated';different.tool_input.message='Implement a completely different task.';
+  const other=await handleHook(different,'codex',deps);
+  assert.equal(other.hookSpecificOutput.updatedInput.model,'gpt-6.1-terra');assert.equal(other.hookSpecificOutput.updatedInput.reasoning_effort,'xhigh');});
 test('network failures do not automatically buy a stronger model',async t=>{const f=await fixture(t),deps={config:f.config,client:mockClient({failure:'environment'})};const e=event(f.project,'codex');await handleHook(e,'codex',deps);await handleHook({...e,hook_event_name:'PostToolUseFailure',error:'timeout'},'codex',deps);const o=await handleHook({...e,tool_use_id:'again'},'codex',deps);assert.equal(o.hookSpecificOutput.updatedInput.reasoning_effort,'xhigh');});
 test('context failures defer to Main rather than treating extra effort as missing information',async t=>{const f=await fixture(t),deps={config:f.config,client:mockClient({failure:'context'})};const e=event(f.project,'codex');await handleHook(e,'codex',deps);await handleHook({...e,hook_event_name:'PostToolUseFailure',error:'missing spec'},'codex',deps);const o=await handleHook({...e,tool_use_id:'again'},'codex',deps);assert.equal(o.hookSpecificOutput.updatedInput,undefined);assert.match(o.hookSpecificOutput.additionalContext,/gather_context_or_replan/);});
 test('retry escalation is bounded and never launches a worker',async()=>{const {recoveryCandidates}=await import('../src/recovery.mjs');const {c,ps}=prepared();const r=recoveryCandidates(ps,{count:4,category:'implementation',profileId:ps[0].profileId},c,'claude');assert.equal(r.deferred,true);assert.equal(r.action,'retry_escalation_budget_exhausted');});

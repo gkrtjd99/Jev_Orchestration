@@ -55,7 +55,7 @@ test('selector applies confirmed-only and sensitive quality floor',async t=>{
     [task('scan','research',{uncertain:true}),'standard','xhigh'],
     [task('code','implement',{complexity:'small',uncertain:true}),'standard','xhigh'],
     [task('architect','plan',{reasoning:'novel',complexity:'broad'}),'strategic','xhigh'],
-    [task('trace','debug',{reasoning:'deep'}),'standard','max'],
+    [task('trace','debug',{reasoning:'deep'}),'standard','xhigh'], // max is not on the standard ladder: its top is used
     [task('trace','debug',{reasoning:'deep',complexity:'broad'}),'standard','xhigh']
   ];
   for(const [item,slot,effort]of cases){const d=selectControllerProfile(r,item);assert.equal(d.profile.slot,slot);assert.equal(d.profile.effort,effort);}

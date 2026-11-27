@@ -107,7 +107,7 @@ export const goalFailureCategory = outcome => outcome === 'replan' ? 'design' : 
 
 const GOAL_HINTS = {
   met: 'the report shows every completion goal with evidence.',
-  failed: 'the report does not show at least one completion goal. Recorded as a failed attempt of this step: delegate the step again with the same JEV-STEP line and routing moves it one model tier up (not for a replan or a missing-context report).',
+  failed: 'the report does not show at least one completion goal. Recorded as a failed attempt of this step: delegate the step again with the same JEV-STEP line and routing moves it one step up (more effort on the same model, then the next model) (not for a replan or a missing-context report).',
   unclear: 'the report does not settle every completion goal. Nothing was recorded; Main should check the goals itself.',
 };
 /** The goal sentence, rebuilt from a step id and a verdict name only; null for anything else. */
@@ -117,4 +117,4 @@ export function goalSentence(stepId, verdict) {
 }
 
 /** Shown with the outcome sentence when a confident 'retry' report of a delegation without a plan step was filed as a failed attempt. */
-export const RETRY_FILED_SENTENCE = 'Recorded as a failed attempt of this task: delegate it again with the same task text and routing moves it one model tier up.';
+export const RETRY_FILED_SENTENCE = 'Recorded as a failed attempt of this task: delegate it again with the same task text and routing moves it one step up (more effort on the same model, then the next model).';

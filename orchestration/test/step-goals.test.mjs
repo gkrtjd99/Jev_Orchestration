@@ -1,5 +1,5 @@
 // Plan steps with completion goals: the report of a delegation that names a step is checked against the
-// step's goals, and a step whose report clearly misses a goal is routed one model tier up when delegated again.
+// step's goals, and a step whose report clearly misses a goal is routed one step up (more effort on the same model, then the next model) when delegated again.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -115,7 +115,7 @@ test('goal answers combine into met, failed or unclear; the sentence is rebuilt 
 
 // ---------------------------------------------------------------- through the hooks
 
-test('a step whose report misses a goal goes one model tier up when delegated again, even with a changed task text', async t => {
+test('a step whose report misses a goal goes one step up (more effort on the same model, then the next model) when delegated again, even with a changed task text', async t => {
   const f = await setup(t);
   const client = judge({ outcome: 'complete', goal_0: 0.9, goal_1: 0.1 });
   const first = await attempt(f, client, 'tool-1', 'Implement the notification toggle.\nJEV-STEP: toggle');
@@ -136,9 +136,9 @@ test('a step whose report misses a goal goes one model tier up when delegated ag
   assert.deepEqual([logged.step, logged.goalVerdict], ['toggle', 'failed']);
 
   const second = await attempt(f, client, 'tool-2', 'Try again: the stored setting was lost on reload. Fix it.\nJEV-STEP: toggle');
-  assert.deepEqual([second.route.tier, second.route.recoveryAction], ['standard', 'escalate_to_next_tier']);
+  assert.deepEqual([second.route.tier, second.route.effort, second.route.recoveryAction], ['light', 'max', 'more_effort_same_model']);
   const third = await attempt(f, client, 'tool-3', 'Third attempt.\nJEV-STEP: toggle');
-  assert.deepEqual([third.route.tier, third.route.recoveryAction], ['strategic', 'escalate_to_next_tier']);
+  assert.deepEqual([third.route.tier, third.route.effort, third.route.recoveryAction], ['standard', 'high', 'escalate_to_next_tier']);
   // Another step, and the same text without the step line, start from their own tier.
   const other = await attempt(f, client, 'tool-4', 'Render the toggle.\nJEV-STEP: toggle.ui');
   assert.deepEqual([other.route.tier, other.route.step, other.route.recoveryAction], ['light', 'toggle.ui', 'none']);
@@ -218,7 +218,7 @@ test('a hand-back report is checked against the step goals too: the failure is f
     assert.equal(/Jev supervisor \(advisory\): retry/.test(text), outcomeShown);
     // Delivered once: a replay of the same prompt adds nothing new, and the next attempt is routed a tier up.
     const second = await attempt(f, client, 'tool-2', 'Again.\nJEV-STEP: toggle');
-    assert.deepEqual([second.route.tier, second.route.recoveryAction], ['standard', 'escalate_to_next_tier']);
+    assert.deepEqual([second.route.tier, second.route.effort, second.route.recoveryAction], ['light', 'max', 'more_effort_same_model']);
   }
 });
 
@@ -231,12 +231,12 @@ test('without a plan step, a report confidently classified as retry is a failed 
   const first = await attempt(f, client, 'tool-1', TASK, 'npm test: 3 failed.');
   assert.deepEqual([first.route.tier, first.route.step, first.route.recoveryAction], ['light', undefined, 'none']);
   assert.match(first.text, /^Jev supervisor \(advisory\): retry /);
-  assert.ok(first.text.endsWith('Recorded as a failed attempt of this task: delegate it again with the same task text and routing moves it one model tier up.'));
+  assert.ok(first.text.endsWith('Recorded as a failed attempt of this task: delegate it again with the same task text and routing moves it one step up (more effort on the same model, then the next model).'));
   const [failure] = await eventsOf(f, 'failure');
   assert.deepEqual([failure.category, failure.source, failure.taskId, failure.step], ['implementation', 'report_outcome', 'tool-1', undefined]);
   assert.equal((await eventsOf(f, 'supervisor'))[0].filed, true);
   const second = await attempt(f, client, 'tool-2', TASK, 'npm test: 3 failed.');
-  assert.deepEqual([second.route.tier, second.route.recoveryAction], ['standard', 'escalate_to_next_tier']);
+  assert.deepEqual([second.route.tier, second.route.effort, second.route.recoveryAction], ['light', 'max', 'more_effort_same_model']);
   // A different task text is a different task.
   const other = await attempt(f, judge({ outcome: 'complete' }), 'tool-3', 'Write the changelog entry.');
   assert.deepEqual([other.route.tier, other.route.recoveryAction], ['light', 'none']);
@@ -251,7 +251,7 @@ test('without a plan step, the failed task is still the next attempt after the u
   assert.equal(first.route.tier, 'light');
   await handleHook({ ...event(f.project), hook_event_name: 'UserPromptSubmit', prompt: 'Try that again.' }, 'claude', { config: f.config });
   const second = await attempt(f, client, 'tool-2', TASK, 'npm test: 3 failed.');
-  assert.deepEqual([second.route.tier, second.route.recoveryAction], ['standard', 'escalate_to_next_tier']);
+  assert.deepEqual([second.route.tier, second.route.effort, second.route.recoveryAction], ['light', 'max', 'more_effort_same_model']);
   assert.equal(second.route.taskSignature, first.route.taskSignature);
 });
 

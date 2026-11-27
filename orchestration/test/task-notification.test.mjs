@@ -90,12 +90,12 @@ test('a corroborated notification is judged once, files the failure, tells Main,
   assert.deepEqual(await handleHook(prompt(f, notification()), 'claude', deps), out);
   assert.equal(client.reports, 1);
   assert.equal((await eventsOf(f, 'failure')).length, 1);
-  // The same task delegated again goes one tier up.
+  // The same task delegated again goes one step up.
   const again = event(f.project, 'claude', { tool_use_id: 'tool-2' });
   again.tool_input.prompt = 'Implement the notification toggle.';
   await handleHook(again, 'claude', deps);
   const route = (await store(f).getTask('tool-2')).route;
-  assert.deepEqual([route.tier, route.recoveryAction], ['standard', 'escalate_to_next_tier']);
+  assert.deepEqual([route.tier, route.effort, route.recoveryAction], ['light', 'max', 'more_effort_same_model']);
 });
 
 test('a notification of a step delegation is checked against the step goals', async t => {

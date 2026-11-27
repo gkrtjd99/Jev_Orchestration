@@ -27,7 +27,7 @@ test('reinstall is idempotent and does not duplicate hooks',async t=>{
 // installer only reports it. A default install reports nothing.
 test('reinstall over a stored light/high registry keeps it and reports it',async t=>{
  const f=await fixture(t);const fresh=await install({home:f.home,project:f.project,runtime:'claude',yes:true});assert.equal(fresh.notices,undefined);
- const old=defaultRegistry();for(const m of old.models.filter(x=>x.slot==='light')){m.effortByIntent.brief='high';m.supportedEfforts=['high','xhigh','max'];}
+ const old=defaultRegistry();for(const m of old.models.filter(x=>x.slot==='light')){m.effortByIntent.brief='high';m.supportedEfforts=['high',...m.supportedEfforts];}
  const registryFile=path.join(f.root,'old-registry.json');await writeJSON(registryFile,old);
  const first=await install({home:f.home,project:f.project,runtime:'claude',yes:true,registryFile});
  assert.deepEqual(first.notices,[{code:'LIGHT_EFFORT_BELOW_XHIGH',models:['claude-light']}]);

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "revision": "tier-table-2026-11-27",
+  "revision": "effort-ladder-2026-11-27",
   "models": [
     {
       "id": "claude-micro",
@@ -10,7 +10,7 @@
       "backend": "claude-haiku-5-5",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "tier-table-2026-11-27",
+      "capabilitySource": "effort-ladder-2026-11-27",
       "supportedEfforts": [
         "xhigh"
       ],
@@ -34,16 +34,14 @@
       "backend": "claude-sonnet-5-5",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "tier-table-2026-11-27",
+      "capabilitySource": "effort-ladder-2026-11-27",
       "supportedEfforts": [
         "xhigh",
         "max"
       ],
       "effortByIntent": {
         "brief": "xhigh",
-        "balanced": "xhigh",
-        "deep": "xhigh",
-        "exhaustive": "max"
+        "balanced": "max"
       },
       "roles": [
         "research",
@@ -61,17 +59,14 @@
       "backend": "claude-opus-5-5",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "tier-table-2026-11-27",
+      "capabilitySource": "effort-ladder-2026-11-27",
       "supportedEfforts": [
         "high",
-        "xhigh",
-        "max"
+        "xhigh"
       ],
       "effortByIntent": {
         "brief": "high",
-        "balanced": "high",
-        "deep": "xhigh",
-        "exhaustive": "max"
+        "balanced": "xhigh"
       },
       "roles": [
         "research",
@@ -90,16 +85,16 @@
       "backend": "claude-fable-5-2",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "tier-table-2026-11-27",
+      "capabilitySource": "effort-ladder-2026-11-27",
       "supportedEfforts": [
+        "medium",
         "high",
         "xhigh"
       ],
       "effortByIntent": {
-        "brief": "high",
+        "brief": "medium",
         "balanced": "high",
-        "deep": "xhigh",
-        "exhaustive": "xhigh"
+        "deep": "xhigh"
       },
       "roles": [
         "plan",
@@ -117,7 +112,7 @@
       "backend": "gpt-6-luna",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "tier-table-2026-11-27",
+      "capabilitySource": "effort-ladder-2026-11-27",
       "supportedEfforts": [
         "max"
       ],
@@ -138,16 +133,16 @@
       "backend": "gpt-6.1-terra",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "tier-table-2026-11-27",
+      "capabilitySource": "effort-ladder-2026-11-27",
       "supportedEfforts": [
         "xhigh",
-        "max"
+        "max",
+        "ultra"
       ],
       "effortByIntent": {
         "brief": "xhigh",
-        "balanced": "xhigh",
-        "deep": "xhigh",
-        "exhaustive": "max"
+        "balanced": "max",
+        "deep": "ultra"
       },
       "roles": [
         "research",
@@ -165,17 +160,14 @@
       "backend": "gpt-6.2-sol",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "tier-table-2026-11-27",
+      "capabilitySource": "effort-ladder-2026-11-27",
       "supportedEfforts": [
         "high",
-        "xhigh",
-        "max"
+        "xhigh"
       ],
       "effortByIntent": {
         "brief": "high",
-        "balanced": "high",
-        "deep": "xhigh",
-        "exhaustive": "max"
+        "balanced": "xhigh"
       },
       "roles": [
         "research",
@@ -194,16 +186,16 @@
       "backend": "gpt-6.2-astra",
       "enabled": true,
       "availability": "declared",
-      "capabilitySource": "tier-table-2026-11-27",
+      "capabilitySource": "effort-ladder-2026-11-27",
       "supportedEfforts": [
+        "medium",
         "high",
         "xhigh"
       ],
       "effortByIntent": {
-        "brief": "high",
+        "brief": "medium",
         "balanced": "high",
-        "deep": "xhigh",
-        "exhaustive": "xhigh"
+        "deep": "xhigh"
       },
       "roles": [
         "plan",
