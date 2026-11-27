@@ -242,6 +242,19 @@ test('without a plan step, a report confidently classified as retry is a failed 
   assert.deepEqual([other.route.tier, other.route.recoveryAction], ['light', 'none']);
 });
 
+test('without a plan step, the failed task is still the next attempt after the user sends another prompt', async t => {
+  // Seen in a real session: Main reports the failure to the user and stops; the user answers "try that again".
+  const f = await setup(t, { steps: null });
+  const client = judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 });
+  const TASK = 'Implement the notification toggle.';
+  const first = await attempt(f, client, 'tool-1', TASK, 'npm test: 3 failed.');
+  assert.equal(first.route.tier, 'light');
+  await handleHook({ ...event(f.project), hook_event_name: 'UserPromptSubmit', prompt: 'Try that again.' }, 'claude', { config: f.config });
+  const second = await attempt(f, client, 'tool-2', TASK, 'npm test: 3 failed.');
+  assert.deepEqual([second.route.tier, second.route.recoveryAction], ['standard', 'escalate_to_next_tier']);
+  assert.equal(second.route.taskSignature, first.route.taskSignature);
+});
+
 test('without a plan step, any other report files nothing: unsure retry, complete, replan, escalate, or a shadow check', async t => {
   const cases = [['retry', 0.4, 'active'], ['complete', 0.9, 'active'], ['replan', 0.9, 'active'], ['escalate', 0.9, 'active'], ['retry', 0.9, 'shadow']];
   for (const [outcome, confidence, supervisor] of cases) {

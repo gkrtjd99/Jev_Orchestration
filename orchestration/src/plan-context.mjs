@@ -19,6 +19,12 @@ export function stepMarker(text){
 }
 /** What failures and retries of a step are filed under: the goal and the step id, not the task text or the plan revision. */
 export const stepSignature=(goalHash,id)=>hash([goalHash||'','step',id]);
+/**
+ * What failures and retries of a delegation that names no step are filed under: its task text alone. Neither the
+ * user's prompt nor the plan revision is part of it, so the same task handed out again after a later prompt
+ * ("try that again") is still recognised as the next attempt.
+ */
+export const taskTextSignature=text=>hash(['task',text]);
 /** The block appended to the worker's context for a step. */
 export function stepGoalsText(step){
   return `Completion goals of step ${step.id} (from Main's plan). Report, for each goal, whether it is met and the evidence you observed:\n`

@@ -19,7 +19,7 @@ import { HandbackLedger, handbackId, handbackPromptAgent, handbackPromptWellForm
   HANDBACK_WAIT_MS, HANDBACK_HOOK_BUDGET_MS, HANDBACK_GRACE_MS, HANDBACK_POLL_MS, HANDBACK_STALE_MS, HANDBACK_PROMPT_WINDOW_MS,
   HANDBACK_DELIVERY_MAX_AGE_MS, HANDBACK_MAX_JUDGED_PER_TASK } from './kernel/handback.mjs';
 import { parseTaskNotification } from './kernel/notification.mjs';
-import { planContext, stepMarker, stepSignature, stepGoalsText, validStepId } from './plan-context.mjs';
+import { planContext, stepMarker, stepSignature, taskTextSignature, stepGoalsText, validStepId } from './plan-context.mjs';
 import { handleControllerHook,controllerManagedTool } from './controller-hooks.mjs';
 import { hash, object, redact, sleep, withLock } from './util.mjs';
 
@@ -516,7 +516,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         const routeGoal=snap.goalEligible?snap.goalHash:'';
         // A delegation that names a plan step (a `JEV-STEP: <id>` line) is filed under that step.
         const step=plan?.steps?.[stepMarker(d.text)]??null;
-        const retry=await store.failureFor(step?stepSignature(routeGoal,step.id):hash([routeGoal,plan?.revision||'',d.text]));
+        const retry=await store.failureFor(step?stepSignature(routeGoal,step.id):taskTextSignature(d.text));
         const parentGoal=cfg.safety.sharePlanContext&&cfg.safety.retainPromptText&&snap.goalEligible?snap.goal:'';
         if(secretLike(parentGoal,apiKey)){await store.record('routing_skipped',{reason:'secret_guard'});return visible?warning(e.event,'SECRET_GUARD'):{};}
         const state={retry,task:redact(d.text,cfg.maxTaskChars),native_role:d.kind,documents:docs,revision,
