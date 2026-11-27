@@ -96,6 +96,12 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
   const fileGoalFailure=async(taskId,prior,decision,a,goals)=>{
     if(decision.apply!==true||!prior.route.taskSignature)return {};
     const byGoals=goals.step!==undefined;
+    // A report confidently judged complete closes the open failed attempt of its task (state.mjs): later
+    // delegations are no longer asked whether they continue it.
+    if(!byGoals&&a.outcome==='complete'&&a.advisory){
+      try{await store.record('failure_resolved',{taskSignature:prior.route.taskSignature,taskId});}catch{/* bookkeeping only */}
+      return {};
+    }
     if(byGoals?goals.goalVerdict!=='failed':!(a.outcome==='retry'&&a.advisory))return {};
     try{
       await store.record('failure',{category:byGoals?goalFailureCategory(a.outcome):'implementation',taskId,taskSignature:prior.route.taskSignature,
@@ -519,14 +525,17 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         const retry=await store.failureFor(step?stepSignature(routeGoal,step.id):taskTextSignature(d.text));
         const parentGoal=cfg.safety.sharePlanContext&&cfg.safety.retainPromptText&&snap.goalEligible?snap.goal:'';
         if(secretLike(parentGoal,apiKey)){await store.record('routing_skipped',{reason:'secret_guard'});return visible?warning(e.event,'SECRET_GUARD'):{};}
-        const state={retry,task:redact(d.text,cfg.maxTaskChars),native_role:d.kind,documents:docs,revision,
+        // A failed attempt of a plan-less job that no later report has closed: this delegation may be that job again.
+        let openRetry=null;
+        if(!retry&&!step){try{const open=await store.openFailure();if(open&&open.category==='implementation')openRetry=open;}catch{/* routing goes on without it */}}
+        const state={retry,...(openRetry?{unfinished:{attempts:openRetry.count}}:{}),task:redact(d.text,cfg.maxTaskChars),native_role:d.kind,documents:docs,revision,
           promptRevision:routeGoal,...(plan?{plan:plan.context,planRevision:plan.revision}:{}),
           ...(parentGoal?{parentGoal}:{})};
         const judges=kernel();
         const skillsMode=judges.point(SKILLS_POINT).mode;
         // Every preservation guard above has already returned; an oversized task is never classified, so it is not skill-routed either.
         const skillsWork=skillsMode!=='off'&&d.text.length<=cfg.maxTaskChars?routeSkills(judges,cfg,project,d.text,scope):null;
-        const [decision,skills]=await Promise.all([routeTask({state,docs,delegation:d,config:cfg,runtime,project,client:judges,scope,step:step?.id??null}),skillsWork]);
+        const [decision,skills]=await Promise.all([routeTask({state,docs,delegation:d,config:cfg,runtime,project,client:judges,scope,step:step?.id??null,openRetry}),skillsWork]);
         const selectedSkills=skills&&skillsMode==='active'&&skills.status==='selected'?skillContext(skills):'';
         // The step's completion goals travel in the same optional tail as the skills block (stored once, replayed identically).
         const skillsText=[selectedSkills,step?stepGoalsText(step):''].filter(Boolean).join('\n\n');

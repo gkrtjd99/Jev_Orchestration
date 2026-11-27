@@ -11,7 +11,7 @@ export const REISSUE_WINDOW_MS=120000;
 // Rewrites remembered per rewritten input. Only delegations whose rewritten inputs are byte-identical share a
 // list (the same task issued more than once in one turn), so eight is already more than a parallel batch needs.
 export const REISSUE_KEEP=8;
-const blank=()=>({schema:1,resetAt:0,goal:null,unverifiedPrompt:false,tasks:{},agents:{},failures:{},lastFailure:null});
+const blank=()=>({schema:1,resetAt:0,goal:null,unverifiedPrompt:false,tasks:{},agents:{},failures:{},lastFailure:null,openFailure:null});
 function bounded(map,max=64){return Object.fromEntries(Object.entries(map).sort((a,b)=>b[1].time-a[1].time).slice(0,max));}
 function applyEvent(state,e){
   if(e.type==='session_reset')return {...blank(),resetAt:e.time};
@@ -53,6 +53,11 @@ function applyEvent(state,e){
     old.attempts=bounded(old.attempts,8);old.time=e.time;state.failures[e.taskSignature]=old;
     state.failures=bounded(state.failures);
   }
+  // The latest failed attempt of a job handed straight to a worker (no plan step) stays open until a report filed
+  // under the same task is judged complete. While it is open, the next delegation may be the same job in other
+  // words (router.mjs asks the judge), so it is remembered by signature only: no task text is kept.
+  if(e.type==='failure'&&e.taskSignature&&e.taskId&&!e.step&&e.category==='implementation')state.openFailure={taskSignature:e.taskSignature,time:e.time};
+  if(e.type==='failure_resolved'&&state.openFailure?.taskSignature===e.taskSignature&&state.openFailure.time<=e.time)state.openFailure=null;
   state.tasks=bounded(state.tasks);state.agents=bounded(state.agents);return state;
 }
 export class SessionStore{
@@ -65,7 +70,7 @@ export class SessionStore{
     const event={type,time:Date.now(),...data};
     const name=id?hash([type,id]):`${String(event.time).padStart(16,'0')}-${randomUUID()}`;
     await writeJSON(path.join(this.dir,'events',name+'.json'),event);
-    if(['session_reset','user_prompt','unverified_prompt','route','delegation_reissued','delegation_repeated','spawn_observed','agent_started','agent_stopped','failure'].includes(type)){
+    if(['session_reset','user_prompt','unverified_prompt','route','delegation_reissued','delegation_repeated','spawn_observed','agent_started','agent_stopped','failure','failure_resolved'].includes(type)){
       await withLock(this.projectionFile+'.lock',async()=>{
         let state=await readJSON(this.projectionFile,null);
         if(!state)state=(await this.events()).reduce(applyEvent,blank());
@@ -98,6 +103,12 @@ export class SessionStore{
   async failureFor(signature){
     const state=await readJSON(this.projectionFile,null);const entries=Object.values(state?.failures?.[signature]?.attempts||{}).sort((a,b)=>a.time-b.time);
     return entries.length?{...entries.at(-1),count:entries.length}:null;
+  }
+  /** The open failed attempt of a plan-less job (see the projection), with its signature, or null. */
+  async openFailure(){
+    const state=await readJSON(this.projectionFile,null);const signature=state?.openFailure?.taskSignature;
+    const failed=signature?await this.failureFor(signature):null;
+    return failed?{...failed,signature}:null;
   }
   /** The stored event recorded with this id (events recorded with an id replace their predecessor), or null. */
   getEvent(type,id){return readJSON(path.join(this.dir,'events',hash([type,id])+'.json'),null);}

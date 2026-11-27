@@ -16,7 +16,9 @@ export function finalizeRoute(profile,features,docs,result,config,extra={}) {
     proposed:{model:profile.model,effort:profile.effort},effective:{status:'not_observed'},
     registryFingerprint:registryFingerprint(config.registry),routerVersion:ROUTER_VERSION,...extra};
 }
-export async function routeTask({state,docs,delegation,config,runtime,project,client,scope,evidence:providedEvidence,step=null}) {
+/** From this probability on, a delegation is taken as the continuation of the open failed attempt. */
+export const CONTINUATION_MIN=0.7;
+export async function routeTask({state,docs,delegation,config,runtime,project,client,scope,evidence:providedEvidence,step=null,openRetry=null}) {
   const began=performance.now();
   if(delegation.text.length>config.maxTaskChars)return {deferred:true,reason:'task_exceeds_safe_classification_budget',stageCount:0};
   // A decision kernel exposes per-point judges; a plain client answers every point itself.
@@ -27,7 +29,7 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
   // One total budget for the classification stage, however many judges the point chains.
   // A kernel sizes it from the point's own judges (a per-provider timeout may exceed config.timeoutMs);
   // the route deadline is the ceiling either way.
-  const classify=await classifier.evaluate(state,routeQuestions(docs),scope,
+  const classify=await classifier.evaluate(state,routeQuestions(docs,{continuation:!!openRetry}),scope,
     {timeoutMs:client.budget?.('delegation.classify',config.optimization.routeDeadlineMs)??Math.min(config.timeoutMs,config.optimization.routeDeadlineMs)});
   // A shadow point is logged only: its answer must not steer a native call.
   if(classify.apply===false)return {deferred:true,reason:'classification_point_shadow_only',stageCount:1};
@@ -35,7 +37,11 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
   // Missing information is not cured by spending more on a model.
   if(features.information==='missing'&&!features.informationUnclear)return {deferred:true,reason:'gather_missing_context',features,stageCount:1};
   const eligibility=eligibleProfiles(config.registry,runtime,features,config,{contextTokens:config.optimization.requiredContextTokens});
-  const recovery=recoveryCandidates(eligibility.candidates,state.retry,config,runtime);
+  // The same job in other words: a failed attempt is open, this delegation does not repeat its text, and the judge
+  // reads it as another attempt at that work or the rest of it. It is then routed, and filed, as that task's retry.
+  const continued=!state.retry&&!!openRetry&&classify.response.answers.continuation?.noul>=CONTINUATION_MIN;
+  const retry=state.retry||(continued?openRetry:null);
+  const recovery=recoveryCandidates(eligibility.candidates,retry,config,runtime);
   eligibility.candidates=recovery.candidates;
   if(recovery.deferred)return {deferred:true,reason:recovery.action,features,stageCount:1};
   if(!eligibility.candidates.length)return {deferred:true,reason:'no_compatible_profile',features,stageCount:1};
@@ -81,7 +87,7 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
     optimizationBasis:options.basis,recoveryAction:recovery.action,evidence:statistics[selected.profileId]||null,selector,
     policyTarget:eligibility.target,stageCount,
     // A delegation that names a plan step is filed under the step, so its next attempt is recognised even when the task text or the plan changed.
-    taskSignature:step?stepSignature(state.promptRevision,step):taskTextSignature(delegation.text),...(step?{step}:{}),
+    taskSignature:step?stepSignature(state.promptRevision,step):continued?openRetry.signature:taskTextSignature(delegation.text),...(step?{step}:{}),...(continued?{continued:true}:{}),
     classification:{role:features.role,complexity:features.complexity,reasoning:features.reasoning,information:features.information},
     candidateIds:options.pool.map(p=>p.profileId),projectHash:hash(project),evaluationContext:config.optimization.evaluationContext});
   route.decisionId=hash({scope,task:state.task,profile:route.profile,registry:route.registryFingerprint,evidence:observed.revision,version:ROUTER_VERSION});

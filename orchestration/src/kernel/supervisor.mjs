@@ -117,4 +117,4 @@ export function goalSentence(stepId, verdict) {
 }
 
 /** Shown with the outcome sentence when a confident 'retry' report of a delegation without a plan step was filed as a failed attempt. */
-export const RETRY_FILED_SENTENCE = 'Recorded as a failed attempt of this task: delegate it again with the same task text and routing moves it one step up (more effort on the same model, then the next model).';
+export const RETRY_FILED_SENTENCE = 'Recorded as a failed attempt of this task: delegate it again, or what is left of it, and routing moves it one step up (more effort on the same model, then the next model). Do not pick a model or profile yourself.';
