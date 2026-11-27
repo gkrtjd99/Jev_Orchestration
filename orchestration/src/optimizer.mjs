@@ -61,7 +61,7 @@ export function candidateRubric(p,f){
     calibration:'Unmeasured policy prior unless comparable independent observations are supplied.'};
 }
 export function eligibleProfiles(registry,runtime,f,config,{contextTokens=null}={}) {
-  const target=targetPolicy(f);const reasons=[];
+  const target=targetPolicy(f);const reasons=[];const below=[];
   let minSlot=0;
   if(f.role==='plan')minSlot=3;
   else if(f.risk!=='normal'||f.uncertain||f.role==='review'||(f.role==='implement'&&f.complexity==='broad'))minSlot=2;
@@ -73,13 +73,19 @@ export function eligibleProfiles(registry,runtime,f,config,{contextTokens=null}=
     let reason=null;
     if(p.role!==f.role)reason='different-role';
     else if(!config.safety?.allowMaxEffort&&p.effort==='max')reason='max-not-authorized';
-    else if(SLOTS.indexOf(p.slot)<minSlot)reason='minimum-model-policy';
+    else if(SLOTS.indexOf(p.slot)<minSlot){reason='minimum-model-policy';below.push(p);}
     else if(contextTokens!==null&&(p.contextTokens===null||p.contextTokens<contextTokens))reason='context-capability-unproven';
     else if(config.optimization.requireConfirmedAvailability&&p.availability!=='confirmed')reason='availability-unconfirmed';
     if(reason){reasons.push({profileId:p.profileId,reason});return false;}return true;
   }).map(p=>({...p,start:p.rung===0,policyDistance:Math.abs(SLOTS.indexOf(p.slot)-SLOTS.indexOf(target.slot))*4+p.rung}));
   candidates.sort((a,b)=>a.policyDistance-b.policyDistance||a.profileId.localeCompare(b.profileId));
-  return {candidates,target,rejected:reasons};
+  // The starting profile one tier below what the task policy allows, when that tier can take the role and passes
+  // every other check (the filter order puts the tier check after role and effort authorisation; context and
+  // availability are checked here). Used only by the self-adjusting start (observed.mjs).
+  const usable=p=>p.rung===0&&SLOTS.indexOf(p.slot)===minSlot-1&&!(contextTokens!==null&&(p.contextTokens===null||p.contextTokens<contextTokens))&&
+    !(config.optimization.requireConfirmedAvailability&&p.availability!=='confirmed');
+  const lower=below.find(usable)||null;
+  return {candidates,target,rejected:reasons,lower:lower?{...lower,start:true,policyDistance:0}:null};
 }
 export function wilsonLower(successes,n,z=1.96) {
   if(!n)return null;

@@ -11,6 +11,7 @@ import { routeTask } from './router.mjs';
 import { assertInstalledProfile } from './profiles.mjs';
 import { profileCatalog, isModelId } from './catalog.mjs';
 import { createKernel } from './kernel/kernel.mjs';
+import { adaptiveSettings, observedClass, recordObserved } from './observed.mjs';
 import { DecisionLog, decisionLogDir } from './kernel/log.mjs';
 import { loadSkillCatalog, selectSkills, skillContext, localSkillResolver, SKILLS_POINT } from './kernel/skills.mjs';
 import { SUPERVISOR_POINT, supervisorQuestions, supervisorAdvice, supervisorSentence, reportText,
@@ -93,18 +94,33 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
   // A delegation without a plan step (a job handed straight to one worker) has no goals to check. There the
   // only report that counts as a failed attempt is one the judge confidently classifies as 'retry'; it is
   // filed under the task text, so the same task delegated again is routed as a retry. Returns {filed:true} or {}.
+  // What this delegation showed about its profile, for the self-adjusting start (observed.mjs): once per task.
+  const observe=async(taskId,prior,passed)=>{
+    if(adaptiveSettings(cfg).mode==='off'||!taskId||typeof prior?.route?.profileFingerprint!=='string')return;
+    try{
+      if(await store.getEvent('observation',taskId))return;
+      const kind=observedClass(prior.route);
+      await store.record('observation',{taskId,profileId:prior.route.profile||null,kind,passed},taskId);
+      await recordObserved(cfg,{fingerprint:prior.route.profileFingerprint,kind,passed,profileId:prior.route.profile||null});
+    }catch{/* bookkeeping only */}
+  };
   const fileGoalFailure=async(taskId,prior,decision,a,goals)=>{
     if(decision.apply!==true||!prior.route.taskSignature)return {};
     const byGoals=goals.step!==undefined;
     // A report confidently judged complete closes the open failed attempt of its task (state.mjs): later
     // delegations are no longer asked whether they continue it.
     if(!byGoals&&a.outcome==='complete'&&a.advisory){
+      await observe(taskId,prior,true);
       try{await store.record('failure_resolved',{taskSignature:prior.route.taskSignature,taskId});}catch{/* bookkeeping only */}
       return {};
     }
+    if(byGoals&&goals.goalVerdict==='met')await observe(taskId,prior,true);
     if(byGoals?goals.goalVerdict!=='failed':!(a.outcome==='retry'&&a.advisory))return {};
     try{
-      await store.record('failure',{category:byGoals?goalFailureCategory(a.outcome):'implementation',taskId,taskSignature:prior.route.taskSignature,
+      const category=byGoals?goalFailureCategory(a.outcome):'implementation';
+      // A replan or a missing-context report says nothing about the model that ran the step.
+      if(category==='implementation')await observe(taskId,prior,false);
+      await store.record('failure',{category,taskId,taskSignature:prior.route.taskSignature,
         profileId:prior.route.profile||null,...(byGoals?{source:'report_goals',step:goals.step}:{source:'report_outcome'})},taskId);
       return byGoals?{}:{filed:true};
     }catch{return {};/* advisory bookkeeping only */}
@@ -626,6 +642,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
           const category=decision.response.answers.failure.choice;
           const prior=e.tool_use_id?await store.getTask(e.tool_use_id):null;
           await store.record('failure',{category,taskId:e.tool_use_id||null,taskSignature:prior?.route?.taskSignature||null,profileId:prior?.route?.profile||null},e.tool_use_id||null);
+          if(category==='implementation')await observe(e.tool_use_id,prior,false);
           return visible?contextOutput(e.event,`Jev failure category: ${category}. Native Main must decide the next step using the actual error. No automatic retry, respawn, or permission escalation was performed.`):{};
         }
       }

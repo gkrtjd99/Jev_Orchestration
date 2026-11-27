@@ -6,6 +6,7 @@ import { defaultRegistry, validateRegistry, applyModelEnvironment } from './cata
 import { kernelDefaults, mergeKernel, validateKernel, MODES, PROVIDERS } from './kernel/kernel.mjs';
 import { RETRIEVAL_MODES, skillRequests } from './kernel/skills.mjs';
 import { OPENAI_TIMEOUT_MIN_MS, OPENAI_TIMEOUT_MAX_MS } from './kernel/judges.mjs';
+import { validateAdaptive, adaptiveSettings, adaptiveDefaults } from './observed.mjs';
 export function defaults(home) {
   return {
     schema: 4, mode: 'shadow', safety:safetyDefaults(), enabledRuntimes: ['claude','codex'],
@@ -15,7 +16,7 @@ export function defaults(home) {
     requiredDocuments:[], maxDocuments:20, maxTaskChars:6000, maxContextChars:3500,
     nativeProfiles:true, customAgents:'preserve',
     registry:defaultRegistry(), installedProfiles:{claude:{},codex:{}},
-    optimization:{objective:'balanced',jevSelectProfile:false,maxCandidates:8,selectionConfidence:.65,selectionMargin:.15,
+    optimization:{objective:'balanced',adaptive:adaptiveDefaults(),jevSelectProfile:false,maxCandidates:8,selectionConfidence:.65,selectionMargin:.15,
       routeDeadlineMs:3000,maxRetryEscalations:3,minimumSamples:30,qualityFloor:.85,nonInferiorityTolerance:.02,objectiveSlack:.08,
       evidenceTtlDays:30,requiredContextTokens:null,evaluationContext:'native-default-unvalidated',requireConfirmedAvailability:true},
     circuit:{failureThreshold:3,cooldownMs:60000,maxRequestsPerSession:100},
@@ -62,6 +63,7 @@ export function validateConfig(c) {
   for(const k of ['selectionConfidence','selectionMargin','qualityFloor','nonInferiorityTolerance','objectiveSlack'])
     assert(typeof o[k]==='number'&&Number.isFinite(o[k])&&o[k]>=0&&o[k]<=1,`INVALID_OPTIMIZATION_${k}`);
   assert(typeof o.jevSelectProfile==='boolean'&&typeof o.requireConfirmedAvailability==='boolean','INVALID_OPTIMIZATION_SWITCH');
+  validateAdaptive(o.adaptive);
   assert(typeof o.evaluationContext==='string'&&o.evaluationContext.length>0&&o.evaluationContext.length<=200,'INVALID_EVALUATION_CONTEXT');
   assert(object(c.installedProfiles),'INSTALLED_PROFILE_REGISTRY_REQUIRED');
   assert(object(c.circuit)&&Number.isInteger(c.circuit.failureThreshold)&&c.circuit.failureThreshold>=1&&c.circuit.failureThreshold<=10,'INVALID_CIRCUIT');
@@ -208,6 +210,7 @@ export async function loadConfig(file, env=process.env) {
   if(get('JEV_READ_ADVICE')) {assert(['true','false'].includes(get('JEV_READ_ADVICE')),'INVALID_READ_ADVICE');c.readAdvice=get('JEV_READ_ADVICE')==='true';}
   applyModelEnvironment(c,new Proxy({}, {get:(_,key)=>get(key)}));
   applyKernelEnvironment(c,get);
+  if(get('JEV_ADAPTIVE_MODE'))c.optimization.adaptive={...adaptiveSettings(c),mode:get('JEV_ADAPTIVE_MODE')};
   if(get('JEV_OBJECTIVE'))c.optimization.objective=get('JEV_OBJECTIVE');
   if(get('JEV_EVALUATION_CONTEXT'))c.optimization.evaluationContext=get('JEV_EVALUATION_CONTEXT');
   validateConfig(c);

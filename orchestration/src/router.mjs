@@ -3,6 +3,7 @@ import { taskFeatures, taskClass, eligibleProfiles, optimizeCandidates, summariz
 import { registryFingerprint } from './catalog.mjs';
 import { recoveryCandidates } from './recovery.mjs';
 import { readEvidence } from './feedback.mjs';
+import { adaptiveSettings, adaptiveStart, readObserved, exploreDraw } from './observed.mjs';
 import { routeQuestions, selectionQuestions } from './questions.mjs';
 import { hash, redact } from './util.mjs';
 import { stepSignature, taskTextSignature } from './plan-context.mjs';
@@ -18,7 +19,7 @@ export function finalizeRoute(profile,features,docs,result,config,extra={}) {
 }
 /** From this probability on, a delegation is taken as the continuation of the open failed attempt. */
 export const CONTINUATION_MIN=0.7;
-export async function routeTask({state,docs,delegation,config,runtime,project,client,scope,evidence:providedEvidence,step=null,openRetry=null}) {
+export async function routeTask({state,docs,delegation,config,runtime,project,client,scope,evidence:providedEvidence,step=null,openRetry=null,observed:providedObserved=null}) {
   const began=performance.now();
   if(delegation.text.length>config.maxTaskChars)return {deferred:true,reason:'task_exceeds_safe_classification_budget',stageCount:0};
   // A decision kernel exposes per-point judges; a plain client answers every point itself.
@@ -50,6 +51,16 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
     context:config.optimization.evaluationContext,projectHash:hash(project),classKey:taskClass(features),ttlDays:config.optimization.evidenceTtlDays});
   const options=optimizeCandidates(eligibility.candidates,statistics,config.optimization);
   let selected=options.baseline,reason=options.basis,stageCount=1,selector=null,profileDecisionId=null;
+  // Self-adjusting start (observed.mjs): only for a first attempt, and only when imported evidence has not
+  // already measured the candidates. A failed trial of a lower tier is taken back up by the effort ladder.
+  let adaptive=null;
+  const settings=adaptiveSettings(config);
+  if(settings.mode==='active'&&recovery.action==='none'&&options.basis!=='observed_quality_gated'){
+    let seen={};try{seen=providedObserved||await readObserved(config);}catch{/* routing goes on without the record */}
+    const starts=eligibility.candidates.filter(p=>p.start).sort((a,b)=>a.policyDistance-b.policyDistance);
+    const choice=adaptiveStart({starts,lower:eligibility.lower,features,observed:seen,settings,draw:exploreDraw(delegation.text)});
+    if(choice.action!=='none'){selected=choice.profile;reason=choice.action;adaptive={action:choice.action,...choice.basis};options.pool=[choice.profile];}
+  }
   const remaining=config.optimization.routeDeadlineMs-(performance.now()-began);
   const mechanicalFastPath=features.reasoning==='mechanical'&&features.complexity==='small'&&features.risk==='normal'&&!features.uncertain;
   if(mechanicalFastPath)reason='bounded_mechanical_policy_fast_path';
@@ -87,7 +98,7 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
     optimizationBasis:options.basis,recoveryAction:recovery.action,evidence:statistics[selected.profileId]||null,selector,
     policyTarget:eligibility.target,stageCount,
     // A delegation that names a plan step is filed under the step, so its next attempt is recognised even when the task text or the plan changed.
-    taskSignature:step?stepSignature(state.promptRevision,step):continued?openRetry.signature:taskTextSignature(delegation.text),...(step?{step}:{}),...(continued?{continued:true}:{}),
+    taskSignature:step?stepSignature(state.promptRevision,step):continued?openRetry.signature:taskTextSignature(delegation.text),...(step?{step}:{}),...(continued?{continued:true}:{}),...(adaptive?{adaptive}:{}),
     classification:{role:features.role,complexity:features.complexity,reasoning:features.reasoning,information:features.information},
     candidateIds:options.pool.map(p=>p.profileId),projectHash:hash(project),evaluationContext:config.optimization.evaluationContext});
   route.decisionId=hash({scope,task:state.task,profile:route.profile,registry:route.registryFingerprint,evidence:observed.revision,version:ROUTER_VERSION});
