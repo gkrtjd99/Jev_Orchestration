@@ -18,6 +18,7 @@ import { SUPERVISOR_POINT, supervisorQuestions, supervisorAdvice, supervisorSent
 import { HandbackLedger, handbackId, handbackPromptAgent, handbackPromptWellFormed, handbackPromptMatch, handbackPromptRecords, handbackReportBinding, validAgentId,
   HANDBACK_WAIT_MS, HANDBACK_HOOK_BUDGET_MS, HANDBACK_GRACE_MS, HANDBACK_POLL_MS, HANDBACK_STALE_MS, HANDBACK_PROMPT_WINDOW_MS,
   HANDBACK_DELIVERY_MAX_AGE_MS, HANDBACK_MAX_JUDGED_PER_TASK } from './kernel/handback.mjs';
+import { parseTaskNotification } from './kernel/notification.mjs';
 import { planContext, stepMarker, stepSignature, stepGoalsText, validStepId } from './plan-context.mjs';
 import { handleControllerHook,controllerManagedTool } from './controller-hooks.mjs';
 import { hash, object, redact, sleep, withLock } from './util.mjs';
@@ -285,6 +286,58 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       return [record.advisory===true?text:null,record.filed===true&&record.advisory===true&&record.outcome==='retry'?RETRY_FILED_SENTENCE:null,goalText].filter(Boolean).join(' ');
     }catch{return null;}
   };
+  // A Main prompt that is the host's task-notification for a background worker. It belongs to this session's
+  // own delegation when the launch acknowledgement named this agent for this Agent call and the SubagentStop
+  // event of that agent carried a report with the same hash; the stop hook runs just before this prompt, so a
+  // short grace covers a record that is still being written. Returns the parsed notification, or null (the
+  // prompt is then handled exactly as any other later prompt). Never throws.
+  const promptNotification=async()=>{
+    try{
+      const n=parseTaskNotification(e.prompt);
+      if(!n)return null;
+      const until=performance.now()+HANDBACK_GRACE_MS;
+      for(;;){
+        const task=await store.taskForAgent(n.agentId);
+        const stop=await store.getEvent('agent_stopped',n.agentId);
+        if(task?.taskId===n.toolUseId&&object(stop)&&stop.agentId===n.agentId&&stop.reportHash===n.reportHash)return n;
+        if(performance.now()>=until)return null;
+        await sleep(HANDBACK_POLL_MS);
+      }
+    }catch{return null;}
+  };
+  // The report check for a corroborated task-notification, once per report. Returns the text for Main or null.
+  // A replay of the same notification rebuilds the same text from the recorded numbers; nothing is judged twice.
+  const superviseNotification=async n=>{
+    const taskId=n.toolUseId;let mode='off';
+    const note=async data=>{try{await store.record('supervisor',{taskId,mode,...data,source:'task_notification',agentId:n.agentId,reportHash:n.reportHash},taskId);}catch{/* advisory bookkeeping only */}};
+    const shown=(r)=>[r.advisory===true?supervisorSentence(r.outcome,r.confidence,r.evidence):null,
+      r.filed===true&&r.advisory===true&&r.outcome==='retry'?RETRY_FILED_SENTENCE:null,
+      r.step!==undefined?goalSentence(r.step,r.goalVerdict):null].filter(Boolean).join(' ');
+    try{
+      mode=kernel().point(SUPERVISOR_POINT).mode;
+      if(mode==='off'||n.status!=='completed'||!cfg.safety.allowEgress)return null;
+      const prior=await store.getTask(taskId);
+      if(!prior?.route)return null; // custom, nested and otherwise preserved delegations were never sent to a judge
+      const logged=await store.getEvent('supervisor',taskId);
+      if(object(logged)&&logged.reportHash===n.reportHash){
+        if(logged.status!=='judged'||logged.apply!==true||!visible)return null;
+        return shown(logged)||null;
+      }
+      const text=n.report.trim();
+      if(!text)return null;
+      if(secretLike(text,apiKey)||secretLike(text,runtimeEnv?.OPENAI_API_KEY||'')){await note({status:'skipped',reason:'secret_guard'});return null;}
+      // A resumed agent notifies again with a new report; one routed delegation gets a fixed number of judged reports.
+      if(!await new HandbackLedger(store.dir).slot(taskId,HANDBACK_MAX_JUDGED_PER_TASK)){await note({status:'skipped',reason:'handback_limit'});return null;}
+      const {decision,a,goals}=await judgeReport(text,prior);
+      const filed=await fileGoalFailure(taskId,prior,decision,a,goals);
+      const record={status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,decisionId:decision.decisionId,apply:decision.apply===true,...goals,...filed};
+      await note(record);
+      return decision.apply===true&&visible?shown(record)||null:null;
+    }catch(error){
+      await note({status:'unavailable',code:errorCode(error)});
+      return null;
+    }
+  };
   try{
     if(cfg.mode==='controller')return runtime==='claude'?await handleControllerHook(e,cfg,store,{project,apiKey,client,runtimeEnv}):{};
     if(e.event==='SessionStart'){
@@ -307,6 +360,14 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         return visible?contextOutput(e.event,'Match the structure to the size of the job; use the shallowest that fits. (0) A small direct answer: answer it yourself. (1) A job one worker can finish: delegate it to one native Agent/Task call and take its report; no plan is needed. (2) A job with several parts: first delegate the planning to a native planning agent and take back a plan whose steps each state a completion goal that can be checked, then delegate each step. (3) Only when a step is still too large for one worker: split that step into sub-steps, once; never deeper. These hooks choose the model tier of each call from the task itself, so do not set a model or effort; they do not choose a tier for a delegation made by a worker, so Main does the splitting. Check each report against its goal; when a job or step fails, delegate it again and the hooks move it one model tier up. Hooks evaluate supported calls. Active mode applies verified eligible profiles; advisory mode only advises and leaves the pending call unchanged. No Skill command is required. Parent Main owns sequencing, integration and real verification.'+planHint):{};
       };
       // null unless supervisor.outcome is active and this session holds the hand-back record of the report this prompt carries.
+      // A background worker's report delivered as a task-notification: like a corroborated hand-back it is a
+      // worker report, not a new instruction. It never becomes the goal and does not mark the session unverified.
+      const notification=await promptNotification();
+      if(notification){
+        await store.record('task_notification_prompt',{promptHash:hash(e.prompt||''),agentId:notification.agentId,taskId:notification.toolUseId});
+        const checked=await superviseNotification(notification);
+        return checked?contextOutput(e.event,checked):{};
+      }
       const handback=await promptHandback();
       let output;
       if(handback&&await corroborated(handback)){
