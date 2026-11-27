@@ -93,3 +93,8 @@ test('bounded restore context keeps valid JSON rather than cutting a task record
  for(let i=0;i<20;i++)await s.record('agent_started',{agentId:'agent-'+i+'-'.repeat(120),agentType:'worker'});
  const text=await s.restoreContext();assert.ok(text.length<=f.config.maxContextChars);const index=text.indexOf('{');assert.ok(index>0);assert.doesNotThrow(()=>JSON.parse(text.slice(index)));
 });
+
+test("the host's catch-all agent type is routed like general-purpose; an unknown type is still preserved",async t=>{const f=await fixture(t);
+ const of=kind=>{const raw=event(f.project);raw.tool_input.subagent_type=kind;return delegation(eventInput(raw,'claude'));};
+ assert.equal(of('claude').custom,false);assert.equal(of('general-purpose').custom,false);assert.equal(of('my-team-agent').custom,true);
+});

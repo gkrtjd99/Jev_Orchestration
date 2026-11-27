@@ -18,7 +18,8 @@ export function delegation(e){
   if(typeof e.input[key]!=='string'||!e.input[key].trim())return null;
   if(e.runtime==='codex'&&e.input.items!==undefined)return null;
   const kind=e.runtime==='claude'?(e.input.subagent_type||'general-purpose'):(e.input.agent_type||'default');
-  const known=e.runtime==='claude'?['general-purpose','Explore','Plan']:['default','worker','explorer'];
+  // 'claude' is the host's own catch-all agent type (the same tools as general-purpose); Main picks either.
+  const known=e.runtime==='claude'?['general-purpose','claude','Explore','Plan']:['default','worker','explorer'];
   const managed=/^jev4_(plan|research|documentation|implement|review)_[a-z0-9_]+$/.test(kind)||/^jev_(planner|reader|writer|reviewer|worker_(light|standard|strategic))$/.test(kind);
   return {key,text:e.input[key],kind,custom:!known.includes(kind)&&!managed,managed};
 }
