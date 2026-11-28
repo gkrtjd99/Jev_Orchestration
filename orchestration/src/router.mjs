@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { taskFeatures, taskClass, eligibleProfiles, optimizeCandidates, summarizeEvidence, candidateRubric, ROUTER_VERSION } from './optimizer.mjs';
-import { registryFingerprint } from './catalog.mjs';
+import { registryFingerprint, SLOTS } from './catalog.mjs';
 import { recoveryCandidates } from './recovery.mjs';
 import { readEvidence } from './feedback.mjs';
 import { adaptiveSettings, adaptiveStart, readObserved, exploreDraw } from './observed.mjs';
@@ -61,6 +61,12 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
     const choice=adaptiveStart({starts,lower:eligibility.lower,features,observed:seen,settings,draw:exploreDraw(delegation.text)});
     if(choice.action!=='none'){selected=choice.profile;reason=choice.action;adaptive={action:choice.action,...choice.basis};options.pool=[choice.profile];}
   }
+  // optimization.keepNativeFrom: a first attempt whose selected tier is at or above this one is not routed at all.
+  // The native call goes on exactly as Main wrote it; routing then only ever moves work DOWN to a cheaper tier.
+  // A retry is still routed, so the effort ladder keeps working for a task that failed lower down.
+  const keepFrom=config.optimization.keepNativeFrom;
+  if(keepFrom&&recovery.action==='none'&&SLOTS.indexOf(selected.slot)>=SLOTS.indexOf(keepFrom))
+    return {deferred:true,reason:'kept_native_tier',features,stageCount:1};
   const remaining=config.optimization.routeDeadlineMs-(performance.now()-began);
   const mechanicalFastPath=features.reasoning==='mechanical'&&features.complexity==='small'&&features.risk==='normal'&&!features.uncertain;
   if(mechanicalFastPath)reason='bounded_mechanical_policy_fast_path';

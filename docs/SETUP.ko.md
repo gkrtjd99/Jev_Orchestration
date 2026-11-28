@@ -56,6 +56,8 @@ Claude/Codex의 기존 로그인은 native Main/worker 실행용입니다. **Jev
 
 설정은 `optimization.adaptive`(`mode`: `off`·`record`·`active`, 기본 `active`; `exploreRate`, `minimumSamples`, `passFloor`, `failCeiling`, `window`)이고, `.env`의 `JEV_ADAPTIVE_MODE`로 mode만 바꿀 수 있습니다. `record`는 기록만 하고 라우팅은 그대로입니다. 기록은 상태 폴더의 `evaluations/observed.json`에 있고 과제 글이나 보고 글은 들어가지 않습니다. 현재 기록과 그 의미는 `node orchestration/scripts/observed.mjs --config <설치된 config.json>`으로 봅니다.
 
+줄인 구성(선택, 기본은 꺼짐): `optimization.keepNativeFrom`(`.env`의 `JEV_KEEP_NATIVE_FROM`, 예: `standard`)을 두면 첫 시도에서 그 등급 이상으로 판정된 작업은 훅이 아예 손대지 않고 원래 호출 그대로 지나간다. 즉 라우팅은 더 싼 등급으로 내리는 일만 한다(재시도는 그대로 라우팅된다). `optimization.raiseOnUncertainty`(`JEV_RAISE_ON_UNCERTAINTY=false`)를 끄면 판정이 망설여도 등급을 올리지 않는다.
+
 이 기록은 훅 자신의 보고 판정에서 나온 것이지 독립 채점이 아닙니다. 독립 채점 결과를 가져와(`scripts/feedback.mjs`) 후보가 측정돼 있으면 그쪽이 우선합니다. 판정 정확도는 [합성 보고 측정](../qa/kernel/results/judge-eval-20261127/README.md)을 보세요.
 
 ### 작업별 시작 등급

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import {safetyDefaults,applySafetyEnvironment,validateSafety,readPrivateEnv} from './safety.mjs';
 import path from 'node:path';
 import { assert, object, within, readJSON } from './util.mjs';
-import { defaultRegistry, validateRegistry, applyModelEnvironment } from './catalog.mjs';
+import { defaultRegistry, validateRegistry, applyModelEnvironment, SLOTS } from './catalog.mjs';
 import { kernelDefaults, mergeKernel, validateKernel, MODES, PROVIDERS } from './kernel/kernel.mjs';
 import { RETRIEVAL_MODES, skillRequests } from './kernel/skills.mjs';
 import { OPENAI_TIMEOUT_MIN_MS, OPENAI_TIMEOUT_MAX_MS } from './kernel/judges.mjs';
@@ -16,7 +16,7 @@ export function defaults(home) {
     requiredDocuments:[], maxDocuments:20, maxTaskChars:6000, maxContextChars:3500,
     nativeProfiles:true, customAgents:'preserve',
     registry:defaultRegistry(), installedProfiles:{claude:{},codex:{}},
-    optimization:{objective:'balanced',adaptive:adaptiveDefaults(),jevSelectProfile:false,maxCandidates:8,selectionConfidence:.65,selectionMargin:.15,
+    optimization:{objective:'balanced',adaptive:adaptiveDefaults(),keepNativeFrom:null,raiseOnUncertainty:true,jevSelectProfile:false,maxCandidates:8,selectionConfidence:.65,selectionMargin:.15,
       routeDeadlineMs:3000,maxRetryEscalations:3,minimumSamples:30,qualityFloor:.85,nonInferiorityTolerance:.02,objectiveSlack:.08,
       evidenceTtlDays:30,requiredContextTokens:null,evaluationContext:'native-default-unvalidated',requireConfirmedAvailability:true},
     circuit:{failureThreshold:3,cooldownMs:60000,maxRequestsPerSession:100},
@@ -63,6 +63,9 @@ export function validateConfig(c) {
   for(const k of ['selectionConfidence','selectionMargin','qualityFloor','nonInferiorityTolerance','objectiveSlack'])
     assert(typeof o[k]==='number'&&Number.isFinite(o[k])&&o[k]>=0&&o[k]<=1,`INVALID_OPTIMIZATION_${k}`);
   assert(typeof o.jevSelectProfile==='boolean'&&typeof o.requireConfirmedAvailability==='boolean','INVALID_OPTIMIZATION_SWITCH');
+  // Both are optional so that a config written before they existed stays valid.
+  assert(o.keepNativeFrom==null||SLOTS.includes(o.keepNativeFrom),'INVALID_OPTIMIZATION_keepNativeFrom');
+  assert(o.raiseOnUncertainty===undefined||typeof o.raiseOnUncertainty==='boolean','INVALID_OPTIMIZATION_raiseOnUncertainty');
   validateAdaptive(o.adaptive);
   assert(typeof o.evaluationContext==='string'&&o.evaluationContext.length>0&&o.evaluationContext.length<=200,'INVALID_EVALUATION_CONTEXT');
   assert(object(c.installedProfiles),'INSTALLED_PROFILE_REGISTRY_REQUIRED');
@@ -211,6 +214,8 @@ export async function loadConfig(file, env=process.env) {
   applyModelEnvironment(c,new Proxy({}, {get:(_,key)=>get(key)}));
   applyKernelEnvironment(c,get);
   if(get('JEV_ADAPTIVE_MODE'))c.optimization.adaptive={...adaptiveSettings(c),mode:get('JEV_ADAPTIVE_MODE')};
+  if(get('JEV_KEEP_NATIVE_FROM'))c.optimization.keepNativeFrom=get('JEV_KEEP_NATIVE_FROM')==='off'?null:get('JEV_KEEP_NATIVE_FROM');
+  if(get('JEV_RAISE_ON_UNCERTAINTY')){assert(['true','false'].includes(get('JEV_RAISE_ON_UNCERTAINTY')),'INVALID_OPTIMIZATION_raiseOnUncertainty');c.optimization.raiseOnUncertainty=get('JEV_RAISE_ON_UNCERTAINTY')==='true';}
   if(get('JEV_OBJECTIVE'))c.optimization.objective=get('JEV_OBJECTIVE');
   if(get('JEV_EVALUATION_CONTEXT'))c.optimization.evaluationContext=get('JEV_EVALUATION_CONTEXT');
   validateConfig(c);

@@ -50,7 +50,8 @@ export function taskFeatures(response,delegation,config) {
     const named=others.filter(([,q])=>q>=ALTERNATIVE_PROBABILITY);
     return (named.length?named:others).some(([option])=>higher({role:option}));
   };
-  const uncertain=(unsure('hard')&&higher({complexity:'broad',reasoning:'deep'}))||(unsure('sensitive')&&higher({risk:'sensitive'}))||(!fixed&&roleRaises());
+  // optimization.raiseOnUncertainty=false takes every answer at face value: hesitation never raises the tier.
+  const uncertain=config.optimization?.raiseOnUncertainty!==false&&((unsure('hard')&&higher({complexity:'broad',reasoning:'deep'}))||(unsure('sensitive')&&higher({risk:'sensitive'}))||(!fixed&&roleRaises()));
   return {...chosen,uncertain,informationUnclear:p('missing')>=UNSURE_FROM&&p('missing')<SETTLED_FROM};
 }
 export const taskClass = f => [f.role,f.complexity,f.reasoning,f.risk,f.information,f.uncertain?'uncertain':'clear'].join('|');

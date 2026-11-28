@@ -562,7 +562,8 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         };
         if(decision.deferred){
           // Shadow classification is log-only: nothing is shown to Main and no deferred task is stored.
-          if(decision.reason==='classification_point_shadow_only'){
+          // So is a task kept on its native tier (optimization.keepNativeFrom): the call is simply left alone.
+          if(decision.reason==='classification_point_shadow_only'||decision.reason==='kept_native_tier'){
             await recordSkills(false);
             await store.record('routing_skipped',{reason:decision.reason});
             return {};
