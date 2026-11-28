@@ -12,31 +12,46 @@ function plainSlot(f){
   if(f.role==='research'&&f.reasoning==='mechanical'&&f.complexity==='small')return 'micro';
   return 'light';
 }
+/** A yes/no answer is taken as yes from 0.5; from UNSURE_FROM up to there it is a 'no' the judge hesitates over. */
+export const UNSURE_FROM=0.3,SETTLED_FROM=0.7;
+/**
+ * The features the router works with, from the classification answers: the role (a choice) and four yes/no
+ * answers (questions.mjs): hard, sensitive, trivial, missing. The feature names and values are the ones the
+ * rest of the router, the stored routes and the evidence store have always used:
+ *   hard       -> complexity 'broad', reasoning 'deep'
+ *   trivial    -> complexity 'small', reasoning 'mechanical' (a task that is also hard is not trivial)
+ *   otherwise  -> complexity 'bounded', reasoning 'routine'
+ *   sensitive  -> risk 'sensitive'
+ *   missing    -> information 'missing' (settled from SETTLED_FROM; below that it is `informationUnclear`)
+ */
 export function taskFeatures(response,delegation,config) {
   const a=response.answers;
-  const pick=(k,fallback)=>a[k]?.choice??fallback;
-  const low=k=>Boolean(a[k])&&a[k].confidence<config.minimumConfidence;
+  const p=k=>typeof a[k]?.noul==='number'?a[k].noul:0;
+  const yes=k=>p(k)>=0.5,unsure=k=>p(k)>=UNSURE_FROM&&p(k)<0.5;
   const fixed=fixedRole(delegation);
-  const chosen={role:fixed||pick('role','implement'),complexity:pick('complexity','bounded'),risk:pick('risk','normal'),
-    reasoning:pick('reasoning','routine'),information:pick('information','sufficient'),reading:pick('reading','targeted')};
-  // `uncertain` raises the tier. An unsure answer counts only when it could change the tier: the judge hesitates
-  // between the chosen option and another one that leads to a HIGHER tier. Hesitating between two options of
-  // the same tier ('small' or 'bounded' for an implementation, 'routine' or 'deep') is no reason for a larger
-  // model: in the real sessions of 2026-11-27 that alone sent the easiest task to the standard tier.
-  // The alternatives are the other options from ALTERNATIVE_PROBABILITY on; when the answer names none (no
-  // distribution, or the rest is spread thin) every other option is one, which is the rule as it was.
-  // The role answer is not used when the delegation kind fixes the role. An unsure `information` answer is
-  // kept apart: a larger model does not supply missing context (qa/kernel/results/routing-exp-20261126).
+  // 'trivial' opens the cheapest tier, so it must be settled; a 'yes' the judge hesitates over is an ordinary task.
+  const hard=yes('hard'),trivial=p('trivial')>=SETTLED_FROM&&!hard;
+  const chosen={role:fixed||a.role?.choice||'implement',complexity:hard?'broad':trivial?'small':'bounded',risk:yes('sensitive')?'sensitive':'normal',
+    reasoning:hard?'deep':trivial?'mechanical':'routine',information:yes('missing')?'missing':'sufficient',reading:a.reading?.choice??'targeted'};
+  // `uncertain` raises the tier. An unsure answer counts only when it could change the tier: a 'no' the judge
+  // hesitates over whose 'yes' leads to a HIGHER tier (a hard implementation, a sensitive task), or a role
+  // answer that hesitates towards a role of a higher tier. Hesitating over anything that leaves the tier where
+  // it is is no reason for a larger model: in the real sessions of 2026-11-27 that alone sent the easiest task
+  // to the standard tier. For the role, the alternatives are the other options from ALTERNATIVE_PROBABILITY on;
+  // when the answer names none (no distribution, or the rest is spread thin) every other option is one.
+  // The role answer is not used when the delegation kind fixes the role. An unsure `missing` answer is kept
+  // apart: a larger model does not supply missing context (qa/kernel/results/routing-exp-20261126).
   const base=SLOTS.indexOf(plainSlot(chosen));
-  const raises=k=>{
-    if(!low(k))return false;
-    const others=Object.entries(a[k].probabilities||{}).filter(([option])=>option!==a[k].choice);
+  const higher=change=>SLOTS.indexOf(plainSlot({...chosen,...change}))>base;
+  const roleRaises=()=>{
+    if(!a.role||!(a.role.confidence<config.minimumConfidence))return false;
+    const others=Object.entries(a.role.probabilities||{}).filter(([option])=>option!==a.role.choice);
     if(!others.length)return true; // no distribution to read: unsure is unsure
-    const named=others.filter(([,p])=>p>=ALTERNATIVE_PROBABILITY);
-    return (named.length?named:others).some(([option])=>SLOTS.indexOf(plainSlot({...chosen,[k]:option}))>base);
+    const named=others.filter(([,q])=>q>=ALTERNATIVE_PROBABILITY);
+    return (named.length?named:others).some(([option])=>higher({role:option}));
   };
-  const uncertain=['complexity','risk','reasoning'].some(raises)||(!fixed&&raises('role'));
-  return {...chosen,uncertain,informationUnclear:low('information')};
+  const uncertain=(unsure('hard')&&higher({complexity:'broad',reasoning:'deep'}))||(unsure('sensitive')&&higher({risk:'sensitive'}))||(!fixed&&roleRaises());
+  return {...chosen,uncertain,informationUnclear:p('missing')>=UNSURE_FROM&&p('missing')<SETTLED_FROM};
 }
 export const taskClass = f => [f.role,f.complexity,f.reasoning,f.risk,f.information,f.uncertain?'uncertain':'clear'].join('|');
 export function targetPolicy(f) {

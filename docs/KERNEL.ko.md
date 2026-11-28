@@ -20,7 +20,7 @@
 | `delegation.classify` | active | 위임 작업의 역할·범위·위험·추론 수준·정보 충분성·문서 필요 | 위임 `PreToolUse` |
 | `delegation.profile` | active | 허용된 모델×effort 후보 중 프로필 선택 또는 보류 | 위임 `PreToolUse` |
 | `delegation.skills` | **off** | worker가 시작 전에 읽을 skill (load / consider) | 위임 `PreToolUse`, 분류와 병렬 |
-| `supervisor.outcome` | **off** | worker 보고의 분류(`complete`/`retry`/`replan`/`escalate`)와 근거 수준 | 보고가 응답에 들어 오는 runtime은 위임 `PostToolUse`, 비동기로 실행하는 runtime은 `SubagentHandback` `PostToolUse`. [Supervisor](#supervisor-supervisoroutcome) |
+| `supervisor.outcome` | **off** | worker 보고에 대한 예/아니오 세 가지(끝났는가, 막혔는가, 과제를 다시 짜야 하는가)와 근거 수준 | 보고가 응답에 들어 오는 runtime은 위임 `PostToolUse`, 비동기로 실행하는 runtime은 `SubagentHandback` `PostToolUse`. [Supervisor](#supervisor-supervisoroutcome) |
 | `failure.classify` | active | 실패한 위임의 실패 범주 | 위임 `PostToolUse`/`PostToolUseFailure` (실패 응답) |
 | `read.advice` | active | 읽으려는 문서의 종류와 읽기 방식 힌트 | Read `PreToolUse` |
 
@@ -380,14 +380,18 @@ node orchestration/scripts/skills.mjs --project /abs/project --task "..." \
 
 ## Supervisor (`supervisor.outcome`)
 
-worker가 돌려준 **보고 텍스트만** 읽고 두 가지를 묻습니다.
+worker가 돌려준 **보고 텍스트만** 읽고 네 가지를 묻습니다. 판정은 모두 예/아니오입니다.
 
 | 질문 | 형태 | 값 |
 |---|---|---|
-| `outcome` | choice | `complete`, `retry`, `replan`, `escalate` |
+| `finished` | noul | 보고가 맡은 일이 끝났음을 보여 주는가 |
+| `blocked` | noul | 작업자가 스스로 풀 수 없는 것(권한, 빠진 자료, 사람의 결정)에 막혔는가 |
+| `reframe` | noul | 과제 자체(요구 사항, 범위, 나눈 방식)를 다시 짜야 하는가 |
 | `evidence` | score | 0 근거 없음 / 1 부분적 / 2 구체적(변경 파일과 실행한 검사·결과) |
 
-**조언만 합니다.** 재시도, respawn, 차단, 권한 변경을 하지 않습니다. 단, `active`일 때는 **다음 위임의 등급 선택에 쓰이는 실패 기록**을 남깁니다: 계획 단계의 완료 목표를 보여 주지 못한 보고, 또는 단계가 없는 위임에서 확신 있게 `retry`로 분류된 보고입니다([SETUP의 "단계와 완료 목표"](SETUP.ko.md)). 기록만 하고 아무것도 다시 실행하지 않으며, `shadow`에서는 기록하지 않습니다. 표시 문구에도 "보고 텍스트에 대한 판단이지 작업에 대한 판단이 아니다"와 "Main이 실제 근거를 확인해야 한다"가 들어갑니다.
+결과 이름(`complete`/`retry`/`replan`/`escalate`)은 Jev에게 고르게 하지 않고 세 답에서 코드가 만듭니다(`supervisor.mjs`의 `reportOutcome`): 끝난 만큼 `complete`, 끝나지 않은 몫 가운데 막힌 만큼 `escalate`, 다시 짜야 하는 만큼 `replan`, 둘 다 아닌 만큼 `retry`이고, 가장 큰 몫이 이름과 확신이 됩니다. 넷 중 하나를 고르게 했을 때는 끝나지 않은 보고가 `retry`·`replan`·`escalate`에 모두 걸쳐 확률이 갈렸고, 실제 세션에서 분명히 미완료인 보고의 확신이 0.25~0.59로 나왔습니다. 합성 보고 90건 측정(2026-11-28)에서 미완료 보고 30건이 모두 실패로 기록되었고, 완료·재계획·상위 판단 보고 60건은 한 건도 실패로 기록되지 않았습니다. 재계획 보고 18건 중 5건은 이름이 `escalate`로 붙었습니다(두 답이 함께 높음). 둘 다 실패로 기록하지 않으므로 동작은 같습니다.
+
+**조언만 합니다.** 재시도, respawn, 차단, 권한 변경을 하지 않습니다. 단, `active`일 때는 **다음 위임의 등급 선택에 쓰이는 실패 기록**을 남깁니다: 계획 단계의 완료 목표를 보여 주지 못한 보고, 또는 단계가 없는 위임에서 분명히 끝나지 않았고(`finished` 0.3 이하) 막힌 것도 다시 짤 일도 아닌 보고입니다([SETUP의 "단계와 완료 목표"](SETUP.ko.md)). 기록만 하고 아무것도 다시 실행하지 않으며, `shadow`에서는 기록하지 않습니다. 표시 문구에도 "보고 텍스트에 대한 판단이지 작업에 대한 판단이 아니다"와 "Main이 실제 근거를 확인해야 한다"가 들어갑니다.
 
 판정 대상은 좁습니다. 아래를 모두 만족해야 judge를 호출합니다.
 
@@ -672,12 +676,12 @@ $C --task-hash 과제글.txt                                       # 검증 파�
 | `observed-load-after-injection` | 위 두 질문 | 같음 | **약함**, **판정의 영향을 받음** | prompt에 **그 판정이 만든 블록이 있던** 위임. 블록이 "이 skill을 load하라"고 하므로 load는 일부 판정이 만든 결과입니다. 이 라벨로 임계값을 맞추면 judge가 이미 고르는 것을 보상하게 됩니다 |
 | `external-verification-with-load` | `skill_<i>`, `need` | `true`만 | **약함**, 한쪽 | 블록 없는 위임에서, 그 skill이 load됐고 **그리고** 사용자의 외부 규칙 검사(`conventionPassed`)가 통과. 통과가 그 skill 덕분이라는 뜻이 아니며(귀속 없음), load되지 않았거나 검사가 실패한 경우에는 라벨을 쓰지 않습니다 |
 | `external-verification-with-load-after-injection` | 같음 | `true`만 | **약함**, 한쪽, **판정의 영향을 받음** | 같은 조건, 블록이 있던 위임 |
-| `external-verification` | `supervisor.outcome`의 `outcome` | `complete`만 | **검증됨**, 한쪽 | 외부 검증이 통과한 과제. **실패한 검증은 라벨을 쓰지 않습니다.** 실패는 `retry`·`replan`·`escalate` 중 무엇인지 알려 주지 않기 때문입니다. 그래서 이 출처의 라벨은 전부 `complete`이고, 그 위의 정확도는 "`complete`에 대한 재현율"이지 정확도가 아닙니다 |
+| `external-verification` | `supervisor.outcome`의 `finished` | 참·거짓 | **검증됨**, 양쪽 | 외부 검증 결과. 통과하면 `finished`의 정답이 참, 실패하면 거짓입니다. 질문이 "끝났는가"이므로 실패한 검증도 라벨이 됩니다. 결과가 정정되면 앞선 라벨을 회수하고 새 값을 씁니다 |
 | 그 밖(손으로 붙인 라벨) | 임의 | 임의 | **미분류** | 이 코드가 보증하지 않습니다 |
 
 **임계값을 볼 때 쓸 수 있는 라벨은 `observed-load`뿐입니다**(그것도 약한 라벨입니다). `-after-injection` 출처는 판정이 서브에이전트에게 할 일을 알려 준 뒤의 행동이라, 보고서에서 `--exclude-source observed-load-after-injection,external-verification-with-load-after-injection`으로 빼거나 `--source observed-load`로 따로 봐야 합니다. 블록 없는 라벨을 모으는 방법은 skill 지점을 `shadow`로 두는 것입니다. 블록이 있었는지 알 수 없는 기록(첫 prompt를 찾지 못함)에서는 라벨을 쓰지 않습니다(`skills_block_presence_unknown`).
 
-라벨을 쓰지 않는 경우는 이유별로 셉니다(`labels.unlabelled`): 위임을 대화 기록에 잇지 못함(`delegation_not_joined`), 질문→skill 대응을 증명할 수 없음(`skills_question_mapping_unproven`), 그 결정이 실행된 호출에 적용되지 않음(`skills_decision_not_applied_to_launched_call`), 반복 호출과 결정을 공유(`skills_decision_shared_with_repeated_call`), skill 접근이 판정 불가(`skills_access_indeterminate`), 블록 유무를 모름(`skills_block_presence_unknown`), 외부 검증 없음·실패(`supervisor_no_external_verification`, `supervisor_verification_failed_no_outcome_class`), 같은 과제의 이전 시도(`supervisor_earlier_attempt_of_task`), 이어진 agent의 이전 hand-back(`supervisor_earlier_handback`), log에 결정이 없음(`supervisor_decision_not_in_log`).
+라벨을 쓰지 않는 경우는 이유별로 셉니다(`labels.unlabelled`): 위임을 대화 기록에 잇지 못함(`delegation_not_joined`), 질문→skill 대응을 증명할 수 없음(`skills_question_mapping_unproven`), 그 결정이 실행된 호출에 적용되지 않음(`skills_decision_not_applied_to_launched_call`), 반복 호출과 결정을 공유(`skills_decision_shared_with_repeated_call`), skill 접근이 판정 불가(`skills_access_indeterminate`), 블록 유무를 모름(`skills_block_presence_unknown`), 외부 검증 없음·실패(`supervisor_no_external_verification`, (삭제됨: 실패한 검증도 이제 라벨이 됩니다)), 같은 과제의 이전 시도(`supervisor_earlier_attempt_of_task`), 이어진 agent의 이전 hand-back(`supervisor_earlier_handback`), log에 결정이 없음(`supervisor_decision_not_in_log`).
 
 **같은 라벨을 두 번 쓰지 않고, 근거가 사라진 라벨은 철회합니다.** (결정, 질문, 출처)마다 현재 유효한 라벨이 하나 있습니다(가장 최근 것). 새로 계산한 결과가 그것과 같으면 쓰지 않습니다(`labels.alreadyPresent`). log는 추가 전용이라 지울 수 없으므로, 수집기가 썼던 라벨을 이번 실행이 더는 도출하지 못하면 **철회 표시**를 씁니다: 같은 결정·질문에 출처가 `<출처>:retracted`인 라벨 한 줄입니다(`labels.retracted`). calibration은 표시보다 먼저 쓰인 그 출처의 라벨을 버리고(`applyRetractions`), 표시 뒤에 다시 쓰인 라벨은 유효합니다. 철회되는 경우: 검증 결과가 통과에서 실패로 고쳐짐(`external-verification`, `…-with-load…`), 기록이 이제 판정 불가로 읽힘, 블록 유무가 달라짐. 검증 파일 없이 돌린 실행은 검증에 기댄 라벨을 철회하지 **않습니다**(없다는 것은 반박이 아닙니다). 대화 기록에 잇지 못한 위임의 라벨도 건드리지 않습니다. 손으로 `decisions.mjs --action label --source <출처>:retracted`를 붙여도 같은 효과입니다.
 
@@ -879,7 +883,7 @@ Claude의 native 서브에이전트 프로필은 모델을 별칭(`opus`, `sonne
 - **`taskHash`는 추측한 과제 글을 확인하는 데 쓸 수 있습니다**(키 없는 해시). 실제 프로젝트의 관찰 기록·요약·검증 파일·평가 행을 공유하지 마세요.
 - **철회는 수집기가 다시 돌았을 때만 일어납니다.** 검증 결과를 고친 뒤 수집기를 그 세션에 다시 돌리지 않으면 옛 라벨이 남습니다. 대화 기록을 더는 구할 수 없으면 손으로 철회 표시를 붙여야 합니다.
 - **재발행 수정 이후 형태(`reissue`)의 end-to-end 수집은 실제 자료로 해 보지 못했습니다.** 재확인 세션은 대화 기록을 보관하지 않아 상태만 요약했습니다(테스트는 합성 기록으로 함). 그 세션의 supervisor 판정 3건도 외부 검증이 없어 라벨이 없습니다. `shadow` 모드 세션도 실제 자료가 없습니다(테스트만).
-- `supervisor.outcome`은 실제 자료에서 라벨이 한 건도 없습니다. `external-verification` 라벨은 통과한 과제만 생기므로, 실패 사례가 쌓이기 전에는 supervisor의 오판을 잴 수 없습니다.
+- `supervisor.outcome`은 실제 자료에서 라벨이 한 건도 없습니다. `external-verification` 라벨은 이제 통과와 실패 모두에서 생기지만(`finished`), 외부 검증 결과가 쌓이기 전에는 supervisor의 오판을 잴 수 없습니다.
 - judge 토큰은 decision log에 `usage`가 있을 때만 셉니다. 분류·프로필 판단의 id는 이 변경 이후의 `route` 이벤트에만 있습니다.
 
 ## 환경 변수

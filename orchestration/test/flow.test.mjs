@@ -8,27 +8,41 @@ import { fixture, event, mockClient } from './helpers.mjs';
 
 const config = defaults('/tmp/jev-flow-tests');
 const sure = config.minimumConfidence + 0.2, unsure = config.minimumConfidence - 0.2;
+const no = { type: 'noul', noul: 0.03 }, yes = { type: 'noul', noul: 0.95 }, hesitant = { type: 'noul', noul: 0.4 };
 const response = (overrides = {}) => ({ answers: {
-  role: { choice: 'implement', confidence: sure }, complexity: { choice: 'small', confidence: sure }, risk: { choice: 'normal', confidence: sure },
-  reasoning: { choice: 'routine', confidence: sure }, information: { choice: 'sufficient', confidence: sure }, reading: { choice: 'targeted', confidence: sure },
+  role: { choice: 'implement', confidence: sure }, hard: no, sensitive: no, trivial: no, missing: no, reading: { choice: 'targeted', confidence: sure },
   ...overrides } });
 const general = { kind: 'general-purpose' };
 
-test('an unsure information answer is recorded apart and does not raise the tier', () => {
-  for (const choice of ['sufficient', 'missing']) {
-    const f = taskFeatures(response({ information: { choice, confidence: unsure } }), general, config);
-    assert.deepEqual([f.information, f.uncertain, f.informationUnclear], [choice, false, true]);
+test('the yes/no answers become the features the router works with', () => {
+  const of = overrides => { const f = taskFeatures(response(overrides), general, config); return [f.complexity, f.reasoning, f.risk, f.information, targetPolicy(f).slot]; };
+  assert.deepEqual(of(), ['bounded', 'routine', 'normal', 'sufficient', 'light']);
+  assert.deepEqual(of({ hard: yes }), ['broad', 'deep', 'normal', 'sufficient', 'standard']);
+  assert.deepEqual(of({ sensitive: yes }), ['bounded', 'routine', 'sensitive', 'sufficient', 'standard']);
+  assert.deepEqual(of({ trivial: yes }), ['small', 'mechanical', 'normal', 'sufficient', 'light']);
+  assert.deepEqual(of({ trivial: yes, hard: yes }), ['broad', 'deep', 'normal', 'sufficient', 'standard']);
+  assert.deepEqual(of({ missing: yes }), ['bounded', 'routine', 'normal', 'missing', 'light']);
+  // A read-only mechanical lookup is the only thing the cheapest tier takes.
+  assert.deepEqual(of({ role: { choice: 'research', confidence: sure }, trivial: yes }), ['small', 'mechanical', 'normal', 'sufficient', 'micro']);
+});
+
+test('an unsure missing-information answer is recorded apart and does not raise the tier', () => {
+  for (const [noul, information] of [[0.35, 'sufficient'], [0.6, 'missing']]) {
+    const f = taskFeatures(response({ missing: { type: 'noul', noul } }), general, config);
+    assert.deepEqual([f.information, f.uncertain, f.informationUnclear], [information, false, true]);
     assert.equal(targetPolicy(f).slot, 'light');
   }
   const clear = taskFeatures(response(), general, config);
   assert.deepEqual([clear.uncertain, clear.informationUnclear], [false, false]);
+  const settled = taskFeatures(response({ missing: yes }), general, config);
+  assert.deepEqual([settled.information, settled.informationUnclear], ['missing', false]);
 });
 
 test('an unsure answer that a tier is derived from still raises the tier', () => {
-  for (const key of ['complexity', 'risk', 'reasoning', 'role']) {
-    const f = taskFeatures(response({ [key]: { ...response().answers[key], confidence: unsure } }), general, config);
-    assert.equal(f.uncertain, true, key);
-    assert.equal(targetPolicy(f).slot, 'standard', key);
+  for (const overrides of [{ hard: hesitant }, { sensitive: hesitant }, { role: { choice: 'implement', confidence: unsure } }]) {
+    const f = taskFeatures(response(overrides), general, config);
+    assert.equal(f.uncertain, true, Object.keys(overrides)[0]);
+    assert.equal(targetPolicy(f).slot, 'standard', Object.keys(overrides)[0]);
   }
 });
 
@@ -58,39 +72,42 @@ test('the first-prompt notice tells Main to use the shallowest structure that fi
 
 const spread = (choice, confidence, probabilities) => ({ choice, confidence, probabilities });
 
-test('hesitating between two options of the same tier does not raise it', () => {
-  // The easiest task of the real sessions: 'small' against 'bounded', nothing for 'broad'.
-  const easy = taskFeatures(response({ complexity: spread('small', 0.35, { small: 0.55, bounded: 0.42, broad: 0.03 }) }), general, config);
-  assert.deepEqual([easy.complexity, easy.uncertain, targetPolicy(easy).slot], ['small', false, 'light']);
-  // 'routine' against 'deep' is a question of effort, not of tier, for an implementation.
-  const depth = taskFeatures(response({ reasoning: spread('routine', 0.3, { mechanical: 0.02, routine: 0.5, deep: 0.45, novel: 0.03 }) }), general, config);
-  assert.deepEqual([depth.uncertain, targetPolicy(depth).slot], [false, 'light']);
+test('hesitating over something that leaves the tier where it is does not raise it', () => {
+  // The easiest task of the real sessions: is it mechanical or an ordinary small change? Both are the light tier.
+  const easy = taskFeatures(response({ trivial: { type: 'noul', noul: 0.55 } }), general, config);
+  assert.deepEqual([easy.complexity, easy.uncertain, targetPolicy(easy).slot], ['bounded', false, 'light']);
+  // A read-only job is the light tier whether it is hard or not.
+  const reading = taskFeatures(response({ role: { choice: 'research', confidence: sure }, hard: hesitant }), general, config);
+  assert.deepEqual([reading.uncertain, targetPolicy(reading).slot], [false, 'light']);
+  // A 'no' the judge is sure of raises nothing.
+  const plain = taskFeatures(response({ hard: { type: 'noul', noul: 0.2 }, sensitive: { type: 'noul', noul: 0.25 } }), general, config);
+  assert.deepEqual([plain.uncertain, targetPolicy(plain).slot], [false, 'light']);
 });
 
-test('hesitating towards an option of a higher tier raises it', () => {
+test('hesitating towards something of a higher tier raises it', () => {
   const cases = [
-    ['complexity', spread('bounded', 0.3, { small: 0.05, bounded: 0.6, broad: 0.35 })],   // may be cross-module work
-    ['risk', spread('normal', 0.4, { normal: 0.7, sensitive: 0.28, destructive: 0.02 })], // may be sensitive
-    ['role', spread('implement', 0.4, { plan: 0.02, research: 0.02, implement: 0.6, documentation: 0.01, review: 0.35 })],
+    ['hard', { hard: { type: 'noul', noul: 0.35 } }],            // may be cross-module work
+    ['sensitive', { sensitive: { type: 'noul', noul: 0.3 } }],   // may be sensitive
+    ['role', { role: spread('implement', 0.4, { plan: 0.02, research: 0.02, implement: 0.6, documentation: 0.01, review: 0.35 }) }],
   ];
-  for (const [key, answer] of cases) {
-    const f = taskFeatures(response({ [key]: answer }), general, config);
+  for (const [key, overrides] of cases) {
+    const f = taskFeatures(response(overrides), general, config);
     assert.deepEqual([f.uncertain, targetPolicy(f).slot], [true, 'standard'], key);
   }
-  // A read-only lookup that may not be mechanical after all leaves the micro tier.
-  const lookup = taskFeatures(response({ role: { choice: 'research', confidence: sure }, complexity: { choice: 'small', confidence: sure },
-    reasoning: spread('mechanical', 0.4, { mechanical: 0.6, routine: 0.38, deep: 0.01, novel: 0.01 }) }), general, config);
-  assert.equal(lookup.uncertain, true);
-  assert.notEqual(targetPolicy(lookup).slot, 'micro');
+  // A read-only lookup that may not be mechanical after all leaves the micro tier, for the next one up.
+  const lookup = taskFeatures(response({ role: { choice: 'research', confidence: sure }, trivial: { type: 'noul', noul: 0.6 } }), general, config);
+  assert.deepEqual([lookup.uncertain, targetPolicy(lookup).slot], [false, 'light']);
 });
 
-test('an unsure answer with no named alternative is read as before: any other option may be the right one', () => {
+test('an unsure role answer with no named alternative is read as before: any other role may be the right one', () => {
   // The rest is spread thin (nothing reaches the threshold), or the judge gave no distribution at all.
-  const thin = taskFeatures(response({ complexity: spread('bounded', 0.2, { small: 0.15, bounded: 0.7, broad: 0.15 }) }), general, config);
+  const thin = taskFeatures(response({ role: spread('implement', 0.2, { plan: 0.1, research: 0.1, implement: 0.6, documentation: 0.1, review: 0.1 }) }), general, config);
   assert.equal(thin.uncertain, true);
-  const none = taskFeatures(response({ complexity: { choice: 'small', confidence: unsure } }), general, config);
+  const none = taskFeatures(response({ role: { choice: 'implement', confidence: unsure } }), general, config);
   assert.equal(none.uncertain, true);
-  // A confident answer is never read for alternatives.
-  const confident = taskFeatures(response({ complexity: spread('bounded', sure, { small: 0.1, bounded: 0.55, broad: 0.35 }) }), general, config);
+  // Hesitating between roles of the same tier raises nothing; a confident answer is never read for alternatives.
+  const same = taskFeatures(response({ role: spread('implement', 0.3, { plan: 0.01, research: 0.02, implement: 0.55, documentation: 0.4, review: 0.02 }) }), general, config);
+  assert.equal(same.uncertain, false);
+  const confident = taskFeatures(response({ role: spread('implement', sure, { plan: 0.02, research: 0.02, implement: 0.6, documentation: 0.01, review: 0.35 }) }), general, config);
   assert.equal(confident.uncertain, false);
 });
