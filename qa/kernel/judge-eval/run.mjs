@@ -46,7 +46,7 @@ const outcomes = await pool(read('outcome-cases.json'), async c => {
   const a = supervisorAdvice(r.answers, kernel.kernel.supervisor);
   return { id: c.id, label: c.label, difficulty: c.difficulty, language: c.language, evidenceLabel: c.evidence, predicted: a.outcome, confidence: a.confidence,
     evidence: a.evidence, shown: a.advisory, finished: a.finished, verdict: a.verdict, filed: a.verdict === 'failed',
-    filedByChoiceAlone: a.outcome === 'retry' && a.advisory, probabilities: r.answers.outcome.probabilities ?? null, ms: r.ms };
+    blocked: r.answers.blocked.noul, reframe: r.answers.reframe.noul, shares: a.shares, ms: r.ms };
 });
 const goals = await pool(read('goal-cases.json'), async c => {
   const r = await judge(c.report, c.goals); if (!r.answers) return { id: c.id, error: r.error };
@@ -76,12 +76,9 @@ const summary = {
     completeJudgedUnfinished: rate(ok.filter(r => !notDone(r)), r => r.predicted !== 'complete'),
     filedAsFailure: { ofRetry: rate(ok.filter(r => r.label === 'retry'), r => r.filed), ofComplete: rate(ok.filter(r => r.label === 'complete'), r => r.filed),
       ofReplan: rate(ok.filter(r => r.label === 'replan'), r => r.filed), ofEscalate: rate(ok.filter(r => r.label === 'escalate'), r => r.filed) },
-    // What the product counts for a delegation without a plan step (supervisor.mjs reportVerdict), by true label,
-    // next to the rule it replaced (a confident 'retry' choice alone).
+    // What the product counts for a delegation without a plan step (supervisor.mjs reportVerdict), by true label.
     verdictByLabel: Object.fromEntries(SUPERVISOR_OUTCOMES.map(l => [l, Object.fromEntries(['passed', 'failed', 'none'].map(v => [v, ok.filter(r => r.label === l && (r.verdict ?? 'none') === v).length]))])),
-    filedByChoiceAlone: { ofRetry: rate(ok.filter(r => r.label === 'retry'), r => r.filedByChoiceAlone) },
-    byDifficultyOfRetry: Object.fromEntries([...new Set(ok.map(r => r.difficulty))].sort().map(d => [d, { filed: rate(ok.filter(r => r.label === 'retry' && r.difficulty === d), r => r.filed),
-      filedByChoiceAlone: rate(ok.filter(r => r.label === 'retry' && r.difficulty === d), r => r.filedByChoiceAlone) }])),
+    filedOfRetryByDifficulty: Object.fromEntries([...new Set(ok.map(r => r.difficulty))].sort().map(d => [d, rate(ok.filter(r => r.label === 'retry' && r.difficulty === d), r => r.filed)])),
     confidentAndWrong: rate(ok.filter(r => r.shown), r => r.predicted !== r.label),
     evidenceLevelExact: rate(ok, r => Math.round(r.evidence) === r.evidenceLabel),
     medianMs: median(ok.map(r => r.ms)),

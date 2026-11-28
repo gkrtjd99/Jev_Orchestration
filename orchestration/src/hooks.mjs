@@ -92,9 +92,9 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
   // host-reported failure, under the step, so the next delegation of the step is routed as a retry. Only an
   // applied (non-shadow) judgment counts. Nothing is retried or respawned here.
   // A delegation without a plan step (a job handed straight to one worker) has no goals to check. There the
-  // judge is asked whether the work is finished (supervisor.mjs reportVerdict): a report that clearly is not
-  // counts as a failed attempt and is filed under the task text, so the same task delegated again is routed as
-  // a retry. Returns {filed:true} or {}.
+  // judge is asked whether the work is finished (supervisor.mjs reportVerdict): a report that clearly is not,
+  // and that names no blocker and no need to reframe the task, counts as a failed attempt and is filed under
+  // the task text, so the same task delegated again is routed as a retry. Returns {filed:true} or {}.
   // What this delegation showed about its profile, for the self-adjusting start (observed.mjs): once per task.
   const observe=async(taskId,prior,passed)=>{
     if(adaptiveSettings(cfg).mode==='off'||!taskId||typeof prior?.route?.profileFingerprint!=='string')return;

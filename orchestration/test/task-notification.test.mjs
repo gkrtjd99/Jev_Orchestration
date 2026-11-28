@@ -20,14 +20,13 @@ const notification = ({ agent = AGENT, tool = 'tool-1', status = 'completed', re
 
 function judge(overrides = {}, { outcomeConfidence = 0.9 } = {}) {
   const calls = [];
-  return { calls, get reports() { return calls.filter(c => Object.hasOwn(c.questions, 'outcome')).length; }, async evaluate(state, questions) {
+  return { calls, get reports() { return calls.filter(c => Object.hasOwn(c.questions, 'finished')).length; }, async evaluate(state, questions) {
     calls.push({ state, questions });
-    const response = answer(questions, overrides);
+    const response = answer(questions, questions.finished ? { ...overrides, confidence: outcomeConfidence } : overrides);
     for (const [id, q] of Object.entries(questions)) if (q.type === 'score') {
       const score = overrides[id] ?? q.criteria.length - 1;
       response.answers[id] = { type: 'score', score, confidence: 1, probabilities: Object.fromEntries(q.criteria.map((_, i) => [String(i), i === score ? 1 : 0])) };
     }
-    if (response.answers.outcome) response.answers.outcome.confidence = outcomeConfidence;
     return { response, cached: false, latencyMs: 0 };
   } };
 }
@@ -76,7 +75,7 @@ test('a corroborated notification is judged once, files the failure, tells Main,
   assert.match(context(out), /^Jev supervisor \(advisory\): retry \(confidence 0\.90/);
   assert.ok(context(out).endsWith(RETRY_FILED_SENTENCE));
   assert.equal(client.reports, 1);
-  const sent = client.calls.find(c => Object.hasOwn(c.questions, 'outcome'));
+  const sent = client.calls.find(c => Object.hasOwn(c.questions, 'finished'));
   assert.deepEqual(sent.state, { report: REPORT });
   const [logged] = await eventsOf(f, 'supervisor');
   assert.deepEqual([logged.status, logged.source, logged.taskId, logged.agentId, logged.outcome, logged.filed, logged.reportHash], ['judged', 'task_notification', 'tool-1', AGENT, 'retry', true, hash(REPORT)]);
@@ -103,7 +102,7 @@ test('a notification of a step delegation is checked against the step goals', as
   const { f, client, deps } = await launched(t, { steps, task: 'Implement the notification toggle.\nJEV-STEP: toggle' });
   const out = await handleHook(prompt(f, notification()), 'claude', deps);
   assert.match(context(out), /Jev step check \(advisory\) for step toggle: the report does not show at least one completion goal/);
-  assert.deepEqual(client.calls.find(c => Object.hasOwn(c.questions, 'outcome')).state, { report: REPORT, goals: ['The unit tests pass.'] });
+  assert.deepEqual(client.calls.find(c => Object.hasOwn(c.questions, 'finished')).state, { report: REPORT, goals: ['The unit tests pass.'] });
   const [failure] = await eventsOf(f, 'failure');
   assert.deepEqual([failure.source, failure.step], ['report_goals', 'toggle']);
 });

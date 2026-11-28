@@ -276,7 +276,7 @@ test('a refused and re-issued delegation is joined from hook state through Main 
   const shown = f.judge.calls.filter(c => Object.hasOwn(c.questions, 'need')).map(c => c.state.skills.map(s => s.name));
   assert.deepEqual(event.asked.map(a => a.names).sort(), shown.sort());
   const outcome = labels.find(l => l.source === 'external-verification');
-  assert.deepEqual([byId.get(outcome.decisionId).pointId, outcome.questionId, outcome.outcome], ['supervisor.outcome', 'outcome', 'complete']);
+  assert.deepEqual([byId.get(outcome.decisionId).pointId, outcome.questionId, outcome.outcome], ['supervisor.outcome', 'finished', true]);
 
   const { observations } = await new ObservationLog(observationLogDir(f.config)).read();
   assert.equal(observations.length, 1);
@@ -347,12 +347,12 @@ test('a rewrite applied in place (no refusal) joins on the one call; the inline 
   assert.deepEqual(none.labels.unlabelled, { supervisor_no_external_verification: 1 });
   assert.deepEqual([Object.keys(none.labels.wouldWrite), none.labels.written], [['delegation.skills'], {}]);
 
-  // A failed external check: the report-check decision stays unlabelled (a failure does not tell retry from replan
-  // from escalate), no with-load label is written, and the evaluation row carries passed: false.
+  // A failed external check: the report check asked whether the work is finished, so it is labelled 'no'; no
+  // with-load label is written, and the evaluation row carries passed: false.
   const failed = verificationFor(TASK, { passed: false, conventionPassed: false });
   const summary = await run(f, { verification: failed, config: withContext(f.config) });
-  assert.deepEqual(summary.labels.written, { 'delegation.skills': { 'observed-load-after-injection': 4 } });
-  assert.deepEqual(summary.labels.unlabelled, { supervisor_verification_failed_no_outcome_class: 1 });
+  assert.deepEqual(summary.labels.written, { 'delegation.skills': { 'observed-load-after-injection': 4 }, 'supervisor.outcome': { 'external-verification': 1 } });
+  assert.deepEqual(summary.labels.unlabelled, {});
   assert.deepEqual(summary.warnings, {});
   const [o] = (await new ObservationLog(observationLogDir(f.config)).read()).observations;
   assert.deepEqual([o.calls.total, o.calls.refused, o.requested.routeSource, o.supervisor.source, o.verification.passed], [1, 0, 'own', 'inline', false]);
@@ -740,9 +740,9 @@ test('the calibration report keeps label sources apart and says which are weak',
   const data = await log.read();
   const report = calibrationReport(data);
   assert.deepEqual(report.labels.bySource.map(s => [s.source, s.strength, s.oneSided, s.labels]),
-    [['external-verification', 'verified', true, 1], ['external-verification-with-load-after-injection', 'weak', true, 2], ['human-review', 'unclassified', null, 1], ['observed-load-after-injection', 'weak', false, 4]]);
+    [['external-verification', 'verified', false, 1], ['external-verification-with-load-after-injection', 'weak', true, 2], ['human-review', 'unclassified', null, 1], ['observed-load-after-injection', 'weak', false, 4]]);
   assert.deepEqual([report.labels.weakSources, report.labels.oneSidedSources, report.labels.unclassifiedSources, report.labels.decisionInfluencedSources],
-    [['external-verification-with-load-after-injection', 'observed-load-after-injection'], ['external-verification', 'external-verification-with-load-after-injection'], ['human-review'],
+    [['external-verification-with-load-after-injection', 'observed-load-after-injection'], ['external-verification-with-load-after-injection'], ['human-review'],
       ['external-verification-with-load-after-injection', 'observed-load-after-injection']]);
   const skills = report.groups.find(g => g.pointId === 'delegation.skills');
   // The combined metrics use the latest label per question whatever its source, and are marked as mixed.
@@ -750,8 +750,8 @@ test('the calibration report keeps label sources apart and says which are weak',
   // Per source, a label of another source never replaces one: observed-load still has its own four.
   assert.deepEqual(skills.labelSources.map(s => [s.source, s.strength, s.labeled, s.metrics.tp + s.metrics.fn]),
     [['external-verification-with-load-after-injection', 'weak', 2, 2], ['human-review', 'unclassified', 1, 0], ['observed-load-after-injection', 'weak', 4, 2]]);
-  const supervisor = report.groups.find(g => g.pointId === 'supervisor.outcome' && g.type === 'choice');
-  assert.deepEqual([supervisor.metricsLabelStrength, supervisor.labelSources.map(s => [s.source, s.oneSided, s.metrics.accuracy])], ['verified', [['external-verification', true, 1]]]);
+  const supervisor = report.groups.find(g => g.pointId === 'supervisor.outcome' && g.type === 'noul');
+  assert.deepEqual([supervisor.metricsLabelStrength, supervisor.labelSources.map(s => [s.source, s.oneSided, s.metrics.tp])], ['verified', [['external-verification', false, 1]]]);
 
   const only = calibrationReport(data, { sources: ['observed-load-after-injection'] });
   assert.deepEqual([only.generatedFrom.labels, only.labels.excludedByFilter, only.labels.weakSources], [4, 4, ['observed-load-after-injection']]);
@@ -897,15 +897,16 @@ test('a run without the verification file does not replace a verified observatio
   const failed = verificationFor(TASK, { passed: false, conventionPassed: false });
   const corrected = await run(f, { verification: failed });
   assert.deepEqual(corrected.observations, { written: 1, alreadyPresent: 0, keptVerified: 0 });
-  assert.deepEqual(corrected.labels.written, {});
-  assert.deepEqual(corrected.labels.retracted, { 'delegation.skills': { 'external-verification-with-load-after-injection': 2 }, 'supervisor.outcome': { 'external-verification': 1 } });
+  // The report check is labelled again, now as not finished; the with-load labels are taken back.
+  assert.deepEqual(corrected.labels.written, { 'supervisor.outcome': { 'external-verification': 1 } });
+  assert.deepEqual(corrected.labels.retracted, { 'delegation.skills': { 'external-verification-with-load-after-injection': 2 } });
   assert.deepEqual([(await report()).all.verified, (await report()).all.passRate], [1, 0]);
   const data = await logOf(f).read();
   assert.equal(data.labels.filter(l => l.source.endsWith(':retracted')).length, 3);
   const after = calibrationReport(data);
-  assert.deepEqual(after.labels.bySource.map(s => [s.source, s.labels]), [['observed-load-after-injection', 4]]);
+  assert.deepEqual(after.labels.bySource.map(s => [s.source, s.labels]), [['external-verification', 1], ['observed-load-after-injection', 4]]);
   assert.deepEqual([after.labels.retracted, after.labels.retractionMarkers], [3, 3]);
-  assert.equal(after.groups.find(g => g.pointId === 'supervisor.outcome' && g.type === 'choice').counts.labeled, 0);
+  assert.equal(after.groups.find(g => g.pointId === 'supervisor.outcome' && g.type === 'noul').counts.labeled, 1);
   // Running the corrected file again changes nothing.
   const again = await run(f, { verification: failed });
   assert.deepEqual([again.labels.written, again.labels.retracted, again.observations], [{}, {}, { written: 0, alreadyPresent: 1, keptVerified: 0 }]);

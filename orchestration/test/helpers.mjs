@@ -49,8 +49,12 @@ export function answer(questions,overrides={}){
  const defaults={role:'implement',complexity:'bounded',risk:'normal',reading:'targeted',reasoning:'routine',information:'sufficient',failure:'environment',kind:'reference'};
  const answers={};
  for(const [key,q]of Object.entries(questions)){
-  // The report judge's yes/no "is the work finished" follows the outcome the fixture answers, unless set.
-  if(q.type==='noul'&&key==='finished'&&overrides[key]===undefined){answers[key]={type:'noul',noul:(overrides.outcome??Object.keys(questions.outcome?.criteria??{})[0])==='complete'?0.9:0.1};continue;}
+  // The report judge asks three yes/no questions. A fixture names the outcome it wants (`outcome`, default
+  // 'complete') and how sure it is (`confidence`); the three answers that lead there are filled in, unless set.
+  if(q.type==='noul'&&['finished','blocked','reframe'].includes(key)&&overrides[key]===undefined&&questions.finished){
+   const outcome=overrides.outcome??'complete',c=overrides.confidence??1;
+   const noul=key==='finished'?(outcome==='complete'?c:outcome==='retry'?Math.round((1-c)*1e6)/1e6:0):(key==='blocked'&&outcome==='escalate')||(key==='reframe'&&outcome==='replan')?c:0;
+   answers[key]={type:'noul',noul};continue;}
   if(q.type==='noul'){answers[key]={type:'noul',noul:overrides[key]??0.1};continue;}
   const selected=overrides[key]??defaults[key]??Object.keys(q.criteria)[0];
   const probabilities=Object.fromEntries(Object.keys(q.criteria).map(k=>[k,k===selected?1:0]));

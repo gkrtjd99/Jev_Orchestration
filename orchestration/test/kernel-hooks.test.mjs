@@ -14,7 +14,7 @@ import { performance } from 'node:perf_hooks';
 import { VERSION, writeJSON, readJSON, sleep } from '../src/util.mjs';
 import { kernelDefaults } from '../src/kernel/kernel.mjs';
 import { DecisionLog, decisionLogDir } from '../src/kernel/log.mjs';
-import { supervisorQuestions, supervisorAdvice, reportVerdict, reportText, RETRY_FILED_SENTENCE } from '../src/kernel/supervisor.mjs';
+import { supervisorQuestions, supervisorAdvice, reportOutcome, reportVerdict, reportText, RETRY_FILED_SENTENCE } from '../src/kernel/supervisor.mjs';
 
 const TASK = 'Implement the notification toggle.';
 const GENERIC = 'Native delegation result observed. A spawn acknowledgement is not task completion, and a worker report is not proof of test success. Reconcile native status and verify evidence before integration.';
@@ -50,7 +50,7 @@ function client(overrides = {}, { failOn = null, delayMs = 0, delayOn = null } =
   };
 }
 const isSkills = questions => Object.hasOwn(questions, 'need');
-const isSupervisor = questions => Object.hasOwn(questions, 'outcome');
+const isSupervisor = questions => Object.hasOwn(questions, 'finished');
 
 async function addSkill(project, folder, description, root = path.join(project, '.claude', 'skills')) {
   await fs.mkdir(path.join(root, folder), { recursive: true });
@@ -491,18 +491,22 @@ test('supervisor helpers validate answers and extract report text', () => {
   const advice = supervisorAdvice(answers, { maxReportChars: 1600, confidence: 0.65 });
   assert.deepEqual([advice.outcome, advice.confidence, advice.evidence, advice.advisory], ['complete', 0.7, 2, true]);
   assert.equal(supervisorAdvice(answers, { confidence: 0.71 }).advisory, false);
-  assert.throws(() => supervisorAdvice({ outcome: { type: 'choice', choice: 'approve', confidence: 1 }, evidence: answers.evidence }, { confidence: 0.5 }), code('INVALID_SUPERVISOR_ANSWERS'));
-  assert.throws(() => supervisorAdvice({ outcome: answers.outcome }, { confidence: 0.5 }), code('INVALID_SUPERVISOR_ANSWERS'));
-  assert.throws(() => supervisorAdvice({ outcome: answers.outcome, evidence: answers.evidence }, { confidence: 0.5 }), code('INVALID_SUPERVISOR_ANSWERS'));
-  assert.deepEqual([advice.finished, advice.verdict], [0.9, 'passed']);
-  // The yes/no answer decides; a confident choice only vetoes.
-  assert.deepEqual([['retry', false, 0.1], ['escalate', false, 0.3], ['retry', true, 0.1], ['complete', false, 0.2], ['retry', false, 0.9], ['complete', true, 0.7]]
-    .map(x => reportVerdict(...x)), ['failed', 'failed', 'failed', 'failed', 'passed', 'passed']);
-  assert.deepEqual([['retry', false, 0.5], ['complete', true, 0.1], ['replan', true, 0.1], ['escalate', true, 0.1], ['retry', true, 0.9], ['retry', false, undefined]]
-    .map(x => reportVerdict(...x)), [null, null, null, null, null, null]);
+  assert.throws(() => supervisorAdvice({ ...answers, finished: { type: 'choice', choice: 'complete', confidence: 1 } }, { confidence: 0.5 }), code('INVALID_SUPERVISOR_ANSWERS'));
+  for (const missing of ['finished', 'blocked', 'reframe', 'evidence']) {
+    const { [missing]: _, ...rest } = answers;
+    assert.throws(() => supervisorAdvice(rest, { confidence: 0.5 }), code('INVALID_SUPERVISOR_ANSWERS'));
+  }
+  assert.deepEqual([advice.finished, advice.verdict], [0.7, 'passed']);
+  // The outcome name is put together from the three yes/no answers: finished, blocked, reframe.
+  const named = (...x) => { const r = reportOutcome(...x); return [r.outcome, Math.round(r.confidence * 100) / 100]; };
+  assert.deepEqual([named(0.95, 0, 0), named(0.02, 0.05, 0.05), named(0.02, 0.9, 0.1), named(0.02, 0.1, 0.9), named(0.05, 0.45, 0)],
+    [['complete', 0.95], ['retry', 0.93], ['escalate', 0.88], ['replan', 0.88], ['retry', 0.52]]);
+  // Only a clearly unfinished report that names no blocker and no reframing is a failed attempt.
+  assert.deepEqual([['retry', 0.1], ['retry', 0.3], ['complete', 0.9], ['retry', 0.7]].map(x => reportVerdict(...x)), ['failed', 'failed', 'passed', 'passed']);
+  assert.deepEqual([['retry', 0.5], ['escalate', 0.02], ['replan', 0.02], ['complete', 0.6], ['retry', undefined]].map(x => reportVerdict(...x)), [null, null, null, null, null]);
   assert.throws(() => supervisorAdvice(answers, {}), code('INVALID_SUPERVISOR_CONFIG'));
   const q = supervisorQuestions();
-  assert.deepEqual(Object.keys(q.outcome.criteria), ['complete', 'retry', 'replan', 'escalate']);
+  assert.deepEqual(Object.entries(q).map(([k, v]) => [k, v.type]), [['finished', 'noul'], ['blocked', 'noul'], ['reframe', 'noul'], ['evidence', 'score']]);
   assert.equal(q.evidence.criteria.length, 3);
   assert.equal(reportText('plain'), 'plain');
   assert.equal(reportText({ content: [{ type: 'text', text: 'a' }, { type: 'image', data: 'x' }, { type: 'text', text: 'b' }] }), 'a\nb');

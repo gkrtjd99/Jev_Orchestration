@@ -34,7 +34,7 @@ function judged(questions, overrides = {}) {
   }
   return response;
 }
-const kind = questions => (Object.hasOwn(questions, 'need') ? 'skills' : Object.hasOwn(questions, 'outcome') ? 'supervisor'
+const kind = questions => (Object.hasOwn(questions, 'need') ? 'skills' : Object.hasOwn(questions, 'finished') ? 'supervisor'
   : Object.hasOwn(questions, 'failure') ? 'failure' : Object.hasOwn(questions, 'profile') ? 'profile' : 'classify');
 function client(overrides = {}) {
   const calls = [];

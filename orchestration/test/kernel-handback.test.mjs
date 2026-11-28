@@ -43,7 +43,7 @@ function judged(questions, overrides = {}) {
   }
   return response;
 }
-const isSupervisor = questions => Object.hasOwn(questions, 'outcome');
+const isSupervisor = questions => Object.hasOwn(questions, 'finished');
 /** Counting judge. `perReport(report)` returns overrides for one supervisor call; `fail`/`delayMs` apply to supervisor calls only. */
 function client(overrides = {}, { fail = null, delayMs = 0, perReport = null } = {}) {
   const calls = [];
@@ -286,24 +286,24 @@ test('point shadow: judged and logged, never delivered, and the hand-back prompt
 
 test('low confidence is recorded but not delivered', async t => {
   const f = await setup(t);
-  const judge = client({ outcome: 'replan', confidence: 0.4, finished: 0.5 });
+  const judge = client({ finished: 0.4, reframe: 1, blocked: 0 });
   const deps = { config: f.config, client: judge };
   await delegate(f, deps);
   await handleHook(handback(f.project), 'claude', deps);
-  assert.deepEqual((await eventsOf(f, 'supervisor')).map(x => [x.status, x.outcome, x.confidence, x.advisory]), [['judged', 'replan', 0.4, false]]);
+  assert.deepEqual((await eventsOf(f, 'supervisor')).map(x => [x.status, x.outcome, x.confidence, x.advisory]), [['judged', 'replan', 0.6, false]]);
   assert.deepEqual(await handleHook(handbackPrompt(f.project), 'claude', deps), {});
   assert.equal((await eventsOf(f, 'supervisor_delivered')).length, 0);
 });
 
 // ---------------------------------------------------------------- default config
 
-test('an unfinished report with an unsure outcome is filed, and only the filing sentence is delivered', async t => {
+test('an unfinished report whose outcome name is unsure is filed, and only the filing sentence is delivered', async t => {
   const f = await setup(t);
-  const judge = client({ outcome: 'escalate', confidence: 0.3, finished: 0.05 });
+  const judge = client({ finished: 0.05, blocked: 0.45, reframe: 0 });
   const deps = { config: f.config, client: judge };
   await delegate(f, deps);
   await handleHook(handback(f.project), 'claude', deps);
-  assert.deepEqual((await eventsOf(f, 'supervisor')).map(x => [x.status, x.outcome, x.advisory, x.finished, x.filed]), [['judged', 'escalate', false, 0.05, true]]);
+  assert.deepEqual((await eventsOf(f, 'supervisor')).map(x => [x.status, x.outcome, x.advisory, x.finished, x.filed]), [['judged', 'retry', false, 0.05, true]]);
   assert.equal((await eventsOf(f, 'failure')).length, 1);
   const out = await handleHook(handbackPrompt(f.project), 'claude', deps);
   assert.equal(out.hookSpecificOutput.additionalContext, RETRY_FILED_SENTENCE);

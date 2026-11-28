@@ -728,14 +728,13 @@ export function joinSession({ scope, runtime, events, tasks = new Map(), main = 
       const target = judged.at(-1);
       if (judged.length > 1) bump(unlabelled, 'supervisor_earlier_handback', judged.length - 1);
       const logged = decisionsById.get(target.decisionId);
-      if (taskVerified) settled.push({ decisionId: target.decisionId, point: SUPERVISOR_POINT, questionIds: ['outcome'], sources: [SOURCE_EXTERNAL] });
+      if (taskVerified) settled.push({ decisionId: target.decisionId, point: SUPERVISOR_POINT, questionIds: ['finished'], sources: [SOURCE_EXTERNAL] });
       if (!taskVerified) bump(unlabelled, 'supervisor_no_external_verification');
       else if (!verified) bump(unlabelled, 'supervisor_earlier_attempt_of_task');
-      // A failed check says the work is not complete; it does not say whether to retry, replan or escalate.
-      else if (!verified.passed) bump(unlabelled, 'supervisor_verification_failed_no_outcome_class');
       else if (!isLast) bump(unlabelled, 'supervisor_earlier_attempt_of_task');
-      else if (!logged || !Object.hasOwn(logged.answers ?? {}, 'outcome')) bump(unlabelled, 'supervisor_decision_not_in_log');
-      else label(target.decisionId, 'outcome', 'complete', SOURCE_EXTERNAL, SUPERVISOR_POINT);
+      else if (!logged || !Object.hasOwn(logged.answers ?? {}, 'finished')) bump(unlabelled, 'supervisor_decision_not_in_log');
+      // The judge is asked whether the work is finished, so a check that failed is a label too.
+      else label(target.decisionId, 'finished', verified.passed, SOURCE_EXTERNAL, SUPERVISOR_POINT);
     }
   }
 
@@ -1048,6 +1047,9 @@ export async function collect({ stateDir, transcriptsDir = null, verification: v
       const key = labelKey(l.decisionId, l.questionId, l.source);
       derived.add(key);
       if (standing.has(key) && standing.get(key) === l.outcome) { summary.labels.alreadyPresent++; continue; }
+      // A label whose value changed (a corrected verification result): the one that stood is taken back first,
+      // so that exactly one label of this source stands for the question.
+      if (standing.has(key) && !dryRun) await log.label(l.decisionId, { questionId: l.questionId, outcome: standing.get(key), source: l.source + RETRACTION_SUFFIX });
       standing.set(key, l.outcome);
       if (!dryRun) await log.label(l.decisionId, { questionId: l.questionId, outcome: l.outcome, source: l.source });
       const wrote = dryRun ? summary.labels.wouldWrite : summary.labels.written;

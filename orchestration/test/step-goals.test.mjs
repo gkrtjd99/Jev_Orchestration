@@ -33,12 +33,11 @@ function judge(overrides = {}, { outcomeConfidence = null } = {}) {
   const calls = [];
   return { calls, async evaluate(state, questions) {
     calls.push({ state, questions });
-    const response = answer(questions, overrides);
+    const response = answer(questions, outcomeConfidence !== null && questions.finished ? { ...overrides, confidence: outcomeConfidence } : overrides);
     for (const [id, q] of Object.entries(questions)) if (q.type === 'score') {
       const score = overrides[id] ?? q.criteria.length - 1;
       response.answers[id] = { type: 'score', score, confidence: 1, probabilities: Object.fromEntries(q.criteria.map((_, i) => [String(i), i === score ? 1 : 0])) };
     }
-    if (outcomeConfidence !== null && response.answers.outcome) response.answers.outcome.confidence = outcomeConfidence;
     return { response, cached: false, latencyMs: 0 };
   } };
 }
@@ -126,7 +125,7 @@ test('a step whose report misses a goal goes one step up (more effort on the sam
   assert.match(prompt, /Completion goals of step toggle/);
   assert.match(prompt, /1\. The setting persists across a reload\.\n2\. The unit tests pass\./);
   // The judge is asked the outcome questions plus one question per goal, over the report and the goals.
-  const sent = client.calls.find(c => Object.hasOwn(c.questions, 'outcome'));
+  const sent = client.calls.find(c => Object.hasOwn(c.questions, 'finished'));
   assert.deepEqual(sent.state, { report: 'Changed src/toggle.js.', goals: STEPS[0].doneWhen });
   assert.deepEqual(Object.keys(sent.questions), [...Object.keys(supervisorQuestions()), 'goal_0', 'goal_1']);
   assert.match(first.text, /Jev step check \(advisory\) for step toggle: the report does not show at least one completion goal/);
@@ -188,7 +187,7 @@ test('a step line that names no step of the plan, or a session without a plan, r
   const unknown = await attempt(f, client, 'tool-1', 'Implement the notification toggle.\nJEV-STEP: nothing');
   assert.equal(unknown.route.step, undefined);
   assert.ok(!unknown.routed.hookSpecificOutput.updatedInput.prompt.includes('Completion goals'));
-  const sent = client.calls.find(c => Object.hasOwn(c.questions, 'outcome'));
+  const sent = client.calls.find(c => Object.hasOwn(c.questions, 'finished'));
   assert.deepEqual(Object.keys(sent.state), ['report']);
 });
 
