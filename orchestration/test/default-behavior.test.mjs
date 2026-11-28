@@ -45,7 +45,8 @@ test('the default config differs from the pre-kernel tree only in the intended p
   // the light/high profile, and the 2026-11-27 tier table set the four tiers of each runtime (current model
   // ids, micro enabled at one effort, Terra as the Codex light tier). Any other registry change fails here.
   // The 2026-11-27 effort ladder then replaced every effort mapping: one starting effort per model and the
-  // efforts a failed attempt climbs to.
+  // efforts a failed attempt climbs to. Since 2026-11-29 Sonnet starts at high again (its supported efforts are
+  // the pre-kernel ones, so that line is no difference).
   const SRC = '"quality-first-policy-2026-09-25" -> "effort-ladder-2026-11-27"';
   const OLD = { light: ['{"brief":"high","balanced":"xhigh","deep":"xhigh","exhaustive":"max"}', '["high","xhigh","max"]'],
     standard: ['{"brief":"high","balanced":"high","deep":"xhigh","exhaustive":"max"}', '["high","xhigh","max"]'],
@@ -53,10 +54,10 @@ test('the default config differs from the pre-kernel tree only in the intended p
   const entry = (id, ladder, names) => { const slot = id.split('-')[1], map = Object.fromEntries(ladder.map((e, i) => [['brief', 'balanced', 'deep'][i], e]));
     return [...(names ? [`${id}.backend: "${names[0]}" -> "${names[1]}"`] : []), `${id}.capabilitySource: ${SRC}`,
       `${id}.effortByIntent: ${OLD[slot][0]} -> ${JSON.stringify(map)}`, ...(names ? [`${id}.model: "${names[0]}" -> "${names[1]}"`] : []),
-      `${id}.supportedEfforts: ${OLD[slot][1]} -> ${JSON.stringify(ladder)}`]; };
+      ...(OLD[slot][1] === JSON.stringify(ladder) ? [] : [`${id}.supportedEfforts: ${OLD[slot][1]} -> ${JSON.stringify(ladder)}`])]; };
   assert.deepEqual(report.defaultRegistryDifferences, [
     `revision: ${SRC}`,
-    ...entry('claude-light', ['xhigh', 'max'], ['claude-sonnet-5', 'claude-sonnet-5-5']),
+    ...entry('claude-light', ['high', 'xhigh', 'max'], ['claude-sonnet-5', 'claude-sonnet-5-5']),
     'claude-micro.backend: "haiku" -> "claude-haiku-5-5"', `claude-micro.capabilitySource: ${SRC}`, 'claude-micro.effortByIntent: {"brief":null} -> {"brief":"xhigh"}',
     'claude-micro.enabled: false -> true', 'claude-micro.model: "haiku" -> "claude-haiku-5-5"', 'claude-micro.supportedEfforts: [null] -> ["xhigh"]',
     ...entry('claude-standard', ['high', 'xhigh']),

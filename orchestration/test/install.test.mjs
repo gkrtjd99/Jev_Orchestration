@@ -23,21 +23,21 @@ test('reinstall is idempotent and does not duplicate hooks',async t=>{
  const f=await fixture(t);await install({home:f.home,project:f.project,yes:true});const before=await fs.readFile(path.join(f.home,'.claude','settings.json'),'utf8');
  const r=await install({home:f.home,project:f.project,yes:true});assert.equal(r.files.length,0);assert.equal(await fs.readFile(path.join(f.home,'.claude','settings.json'),'utf8'),before);
 });
-// 3.3.0: an installation that stored a registry with light/high keeps it on reinstall (no silent migration); the
+// 3.3.0: an installation that stored a registry with a light effort below the default start keeps it on reinstall (no silent migration); the
 // installer only reports it. A default install reports nothing.
-test('reinstall over a stored light/high registry keeps it and reports it',async t=>{
+test('reinstall over a stored registry with a light effort below the default start keeps it and reports it',async t=>{
  const f=await fixture(t);const fresh=await install({home:f.home,project:f.project,runtime:'claude',yes:true});assert.equal(fresh.notices,undefined);
- const old=defaultRegistry();for(const m of old.models.filter(x=>x.slot==='light')){m.effortByIntent.brief='high';m.supportedEfforts=['high',...m.supportedEfforts];}
+ const old=defaultRegistry();for(const m of old.models.filter(x=>x.slot==='light')){m.effortByIntent.brief='medium';m.supportedEfforts=['medium',...m.supportedEfforts];}
  const registryFile=path.join(f.root,'old-registry.json');await writeJSON(registryFile,old);
  const first=await install({home:f.home,project:f.project,runtime:'claude',yes:true,registryFile});
  assert.deepEqual(first.notices,[{code:'LIGHT_EFFORT_BELOW_XHIGH',models:['claude-light']}]);
  const again=await install({home:f.home,project:f.project,runtime:'claude',yes:true});
  assert.deepEqual(again.notices,first.notices);assert.equal(again.files.length,0);
  const c=await readJSON(path.join(f.home,'.config','jev-hooks','config.json'));
- assert.deepEqual(c.registry.models.find(m=>m.id==='claude-light').supportedEfforts,['high','xhigh','max']);
- const high=profileCatalog(c.registry,'claude').find(p=>p.role==='research'&&p.slot==='light'&&p.effort==='high');
+ assert.deepEqual(c.registry.models.find(m=>m.id==='claude-light').supportedEfforts,['medium','high','xhigh','max']);
+ const high=profileCatalog(c.registry,'claude').find(p=>p.role==='research'&&p.slot==='light'&&p.effort==='medium');
  assert.ok(await fs.stat(c.installedProfiles.claude[high.profileId].path));
- // Only an explicit --registry replaces it; then the light/high profile files are removed and nothing is reported.
+ // Only an explicit --registry replaces it; then the light/medium profile files are removed and nothing is reported.
  const current=path.join(f.root,'current-registry.json');await writeJSON(current,defaultRegistry());
  const updated=await install({home:f.home,project:f.project,runtime:'claude',yes:true,registryFile:current});
  assert.equal(updated.notices,undefined);await assert.rejects(fs.stat(c.installedProfiles.claude[high.profileId].path),e=>e.code==='ENOENT');

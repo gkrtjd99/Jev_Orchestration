@@ -34,7 +34,7 @@ Claude/Codex의 기존 로그인은 native Main/worker 실행용입니다. **Jev
 | 등급 | 시작 effort | 실패하면 |
 |---|---|---|
 | micro (Haiku / Luna) | Haiku `xhigh`, Luna `max` | 다음 모델로 |
-| light (Sonnet / Terra) | `xhigh` | `max`, Terra는 그다음 `ultra`, 그다음 다음 모델 |
+| light (Sonnet / Terra) | Sonnet `high`, Terra `xhigh` | Sonnet은 `xhigh`, `max`; Terra는 `max`, `ultra`; 그다음 다음 모델 (Sonnet 시작은 2026-11-29에 `high`로 낮춤) |
 | standard (Opus / Sol) | `high` | `xhigh`, 그다음 다음 모델 |
 | strategic (Fable / Astra) | `medium` | `high`, 그다음 `xhigh` |
 

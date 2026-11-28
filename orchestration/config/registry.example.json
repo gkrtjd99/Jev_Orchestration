@@ -36,12 +36,14 @@
       "availability": "declared",
       "capabilitySource": "effort-ladder-2026-11-27",
       "supportedEfforts": [
+        "high",
         "xhigh",
         "max"
       ],
       "effortByIntent": {
-        "brief": "xhigh",
-        "balanced": "max"
+        "brief": "high",
+        "balanced": "xhigh",
+        "deep": "max"
       },
       "roles": [
         "research",

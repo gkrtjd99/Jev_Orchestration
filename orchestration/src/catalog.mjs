@@ -29,11 +29,12 @@ export function defaultRegistry() {
     // (the intent names are the rungs: brief is where every delegation starts). Decided 2026-11-27:
     //   micro      full effort or not at all; a failure moves to the next model (Luna max, Haiku xhigh: the
     //              highest effort that was measured for Haiku)
-    //   light      xhigh, then max, then ultra where the runtime has it
+    //   light      Terra: xhigh, then max, then ultra. Sonnet: high, then xhigh, then max (lowered 2026-11-29: the
+    //              real-session comparison of 2026-11-28 that showed a saving ran Sonnet from high)
     //   standard   high, then xhigh
     //   strategic  medium, then high, then xhigh
     const effortByIntent = slot === 'micro' ? {brief:runtime === 'codex' ? 'max' : 'xhigh'}
-      : slot === 'light' ? (runtime === 'codex' ? {brief:'xhigh',balanced:'max',deep:'ultra'} : {brief:'xhigh',balanced:'max'})
+      : slot === 'light' ? (runtime === 'codex' ? {brief:'xhigh',balanced:'max',deep:'ultra'} : {brief:'high',balanced:'xhigh',deep:'max'})
       : slot === 'standard' ? {brief:'high',balanced:'xhigh'}
       : {brief:'medium',balanced:'high',deep:'xhigh'};
     models.push({id:`${runtime}-${slot}`,runtime,slot,model,backend:model,enabled:true,

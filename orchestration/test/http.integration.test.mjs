@@ -74,7 +74,7 @@ for(const rt of ['claude','codex'])test(rt+' real hook subprocess receives stdin
  const f=await fixture(t),s=await server(t);const cfg=liveLocalConfig(f,s);cfg.timeoutMs=1000;
  const file=path.join(f.home,'config.json');await writeJSON(file,cfg);
  const result=await child(process.execPath,[entry,'--runtime',rt,'--config',file],{input:JSON.stringify(event(f.project,rt)),env:{...process.env,TYPESAFE_API_KEY:'fixture-key'}});
- assert.equal(result.code,0,result.stderr);const o=JSON.parse(result.stdout);assert.equal(o.hookSpecificOutput.hookEventName,'PreToolUse');if(rt==='claude'){assert.match(o.hookSpecificOutput.updatedInput.subagent_type,/^jev4_implement_light_xhigh_/);assert.equal(o.hookSpecificOutput.updatedInput.model,undefined);}else{assert.equal(o.hookSpecificOutput.updatedInput.model,'gpt-6.1-terra');assert.equal(o.hookSpecificOutput.updatedInput.reasoning_effort,'xhigh');}assert.equal(s.requests.length,2);
+ assert.equal(result.code,0,result.stderr);const o=JSON.parse(result.stdout);assert.equal(o.hookSpecificOutput.hookEventName,'PreToolUse');if(rt==='claude'){assert.match(o.hookSpecificOutput.updatedInput.subagent_type,/^jev4_implement_light_high_/);assert.equal(o.hookSpecificOutput.updatedInput.model,undefined);}else{assert.equal(o.hookSpecificOutput.updatedInput.model,'gpt-6.1-terra');assert.equal(o.hookSpecificOutput.updatedInput.reasoning_effort,'xhigh');}assert.equal(s.requests.length,2);
 });
 test('actual hook subprocess cache persists over independent process lifetimes',async t=>{
  const f=await fixture(t),s=await server(t);const cfg=liveLocalConfig(f,s);cfg.timeoutMs=1000;const file=path.join(f.home,'config.json');await writeJSON(file,cfg);

@@ -94,7 +94,7 @@ test('a corroborated notification is judged once, files the failure, tells Main,
   again.tool_input.prompt = 'Implement the notification toggle.';
   await handleHook(again, 'claude', deps);
   const route = (await store(f).getTask('tool-2')).route;
-  assert.deepEqual([route.tier, route.effort, route.recoveryAction], ['light', 'max', 'more_effort_same_model']);
+  assert.deepEqual([route.tier, route.effort, route.recoveryAction], ['light', 'xhigh', 'more_effort_same_model']);
 });
 
 test('a notification of a step delegation is checked against the step goals', async t => {

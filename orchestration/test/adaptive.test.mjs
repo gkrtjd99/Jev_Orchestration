@@ -37,7 +37,7 @@ test('the settings are off by default and a config written before them gets the 
 test('with no record the start is the policy start; a small share of ordinary tasks tries one tier lower', async t => {
   const f = await fixture(t);
   assert.deepEqual(start(f, {}), ['standard', 'high', 'none']);
-  assert.deepEqual(start(f, {}, { draw: 0.05 }), ['light', 'xhigh', 'exploring_lower_tier']);
+  assert.deepEqual(start(f, {}, { draw: 0.05 }), ['light', 'high', 'exploring_lower_tier']);
   // Never for a sensitive task or an unsure classification, and not when only recording.
   assert.deepEqual(start(f, {}, { draw: 0.05, features: { ...broad, risk: 'sensitive' } }), ['standard', 'high', 'none']);
   assert.deepEqual(start(f, {}, { draw: 0.05, features: { ...broad, uncertain: true } }), ['standard', 'high', 'none']);
@@ -50,9 +50,9 @@ test('with no record the start is the policy start; a small share of ordinary ta
 
 test('a lower tier that passed often enough becomes the start; one that did not is no longer tried', async t => {
   const f = await fixture(t), { lower } = shape(f);
-  assert.deepEqual([lower.slot, lower.effort], ['light', 'xhigh']);
-  assert.deepEqual(start(f, record(lower, 'implement|broad', passes(10))), ['light', 'xhigh', 'start_lowered']);
-  assert.deepEqual(start(f, record(lower, 'implement|broad', [...passes(8), ...fails(2)])), ['light', 'xhigh', 'start_lowered']);
+  assert.deepEqual([lower.slot, lower.effort], ['light', 'high']);
+  assert.deepEqual(start(f, record(lower, 'implement|broad', passes(10))), ['light', 'high', 'start_lowered']);
+  assert.deepEqual(start(f, record(lower, 'implement|broad', [...passes(8), ...fails(2)])), ['light', 'high', 'start_lowered']);
   assert.deepEqual(start(f, record(lower, 'implement|broad', [...passes(7), ...fails(3)]), { draw: 0.05 }), ['standard', 'high', 'none']);
   // Too few outcomes: still a trial, not a decision. Another kind of task does not count.
   assert.deepEqual(start(f, record(lower, 'implement|broad', passes(9))), ['standard', 'high', 'none']);
@@ -62,9 +62,9 @@ test('a lower tier that passed often enough becomes the start; one that did not 
 test('a tier that keeps failing a kind of task is skipped, one tier at a time', async t => {
   const f = await fixture(t), bounded = { ...broad, complexity: 'bounded' };
   const { starts } = shape(f, bounded);
-  assert.deepEqual(starts.map(p => [p.slot, p.effort]), [['light', 'xhigh'], ['standard', 'high'], ['strategic', 'medium']]);
+  assert.deepEqual(starts.map(p => [p.slot, p.effort]), [['light', 'high'], ['standard', 'high'], ['strategic', 'medium']]);
   assert.deepEqual(start(f, record(starts[0], 'implement|bounded', [...fails(6), ...passes(4)]), { features: bounded }), ['standard', 'high', 'start_raised']);
-  assert.deepEqual(start(f, record(starts[0], 'implement|bounded', [...fails(5), ...passes(5)]), { features: bounded }), ['light', 'xhigh', 'none']);
+  assert.deepEqual(start(f, record(starts[0], 'implement|bounded', [...fails(5), ...passes(5)]), { features: bounded }), ['light', 'high', 'none']);
   const both = { ...record(starts[0], 'implement|bounded', fails(10)), ...record(starts[1], 'implement|bounded', fails(10)) };
   assert.deepEqual(start(f, both, { features: bounded }), ['strategic', 'medium', 'start_raised']);
   // Also for a sensitive task: moving up is always allowed.
@@ -105,10 +105,10 @@ test('the hooks keep what each delegation showed, and the next delegation of tha
   f.config.optimization.adaptive = { ...adaptiveDefaults(), mode: 'active', minimumSamples: 3, window: 10 };
   f.config.optimization.keepNativeFrom = null; // the raised start is routed, not left on the native call
   await handleHook({ ...event(f.project), hook_event_name: 'UserPromptSubmit', prompt: 'Work through the list.' }, 'claude', { config: f.config });
-  // Three bounded implementations fail at light xhigh (each a different task, so no retry ladder is involved).
+  // Three bounded implementations fail at light high (each a different task, so no retry ladder is involved).
   for (const i of [1, 2, 3]) {
     const route = await run(f, 'fail-' + i, `Implement part ${i} of the importer.`, { complexity: 'bounded' }, 'retry');
-    assert.deepEqual([route.tier, route.effort, route.adaptive], ['light', 'xhigh', undefined]);
+    assert.deepEqual([route.tier, route.effort, route.adaptive], ['light', 'high', undefined]);
   }
   const light = profileCatalog(f.config.registry, 'claude').find(p => p.slot === 'light' && p.role === 'implement' && p.rung === 0);
   assert.deepEqual(observedRate(await readObserved(f.config), light, 'implement|bounded'), { n: 3, passed: 0, rate: 0 });
@@ -120,7 +120,7 @@ test('the hooks keep what each delegation showed, and the next delegation of tha
   const standard = profileCatalog(f.config.registry, 'claude').find(p => p.slot === 'standard' && p.role === 'implement' && p.rung === 0);
   assert.deepEqual(observedRate(await readObserved(f.config), standard, 'implement|bounded'), { n: 1, passed: 1, rate: 1 });
   const small = await run(f, 'small-1', 'Rename one helper.', { complexity: 'small' }, 'complete');
-  assert.deepEqual([small.tier, small.effort], ['light', 'xhigh']);
+  assert.deepEqual([small.tier, small.effort], ['light', 'high']);
   // An outcome is counted once per delegation, and reports that say nothing about the model are not counted.
   const store = new SessionStore(f.config, f.project, 'claude', 'session-test');
   assert.equal((await store.events()).filter(e => e.type === 'observation').length, 5);
@@ -136,7 +136,7 @@ test('mode off keeps nothing; mode record keeps outcomes and routes as without i
     await handleHook({ ...event(f.project), hook_event_name: 'UserPromptSubmit', prompt: 'Work through the list.' }, 'claude', { config: f.config });
     for (const i of [1, 2, 3, 4]) {
       const route = await run(f, 'fail-' + i, `Implement part ${i} of the importer.`, { complexity: 'bounded' }, 'retry');
-      assert.deepEqual([route.tier, route.effort, route.adaptive], ['light', 'xhigh', undefined], mode);
+      assert.deepEqual([route.tier, route.effort, route.adaptive], ['light', 'high', undefined], mode);
     }
     assert.equal(Object.keys(await readObserved(f.config)).length, mode === 'off' ? 0 : 1, mode);
   }
