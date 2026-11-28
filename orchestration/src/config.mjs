@@ -16,7 +16,7 @@ export function defaults(home) {
     requiredDocuments:[], maxDocuments:20, maxTaskChars:6000, maxContextChars:3500,
     nativeProfiles:true, customAgents:'preserve',
     registry:defaultRegistry(), installedProfiles:{claude:{},codex:{}},
-    optimization:{objective:'balanced',adaptive:adaptiveDefaults(),keepNativeFrom:null,raiseOnUncertainty:true,jevSelectProfile:false,maxCandidates:8,selectionConfidence:.65,selectionMargin:.15,
+    optimization:{objective:'balanced',adaptive:adaptiveDefaults(),keepNativeFrom:'standard',raiseOnUncertainty:false,jevSelectProfile:false,maxCandidates:8,selectionConfidence:.65,selectionMargin:.15,
       routeDeadlineMs:3000,maxRetryEscalations:3,minimumSamples:30,qualityFloor:.85,nonInferiorityTolerance:.02,objectiveSlack:.08,
       evidenceTtlDays:30,requiredContextTokens:null,evaluationContext:'native-default-unvalidated',requireConfirmedAvailability:true},
     circuit:{failureThreshold:3,cooldownMs:60000,maxRequestsPerSession:100},

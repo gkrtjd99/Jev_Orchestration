@@ -26,7 +26,7 @@ export const ADAPTIVE_MODES = ['off', 'record', 'active'];
  * failCeiling  a tier is skipped below this pass rate
  * window     how many of the latest outcomes are kept per profile and kind (older ones are forgotten)
  */
-export const adaptiveDefaults = () => ({ mode: 'active', exploreRate: 0.1, minimumSamples: 10, passFloor: 0.8, failCeiling: 0.5, window: 40 });
+export const adaptiveDefaults = () => ({ mode: 'off', exploreRate: 0.1, minimumSamples: 10, passFloor: 0.8, failCeiling: 0.5, window: 40 });
 /** The settings in force; a config written before they existed gets the defaults. */
 export const adaptiveSettings = config => ({ ...adaptiveDefaults(), ...(object(config?.optimization?.adaptive) ? config.optimization.adaptive : {}) });
 export function validateAdaptive(a) {

@@ -64,7 +64,7 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
   // optimization.keepNativeFrom: a first attempt whose selected tier is at or above this one is not routed at all.
   // The native call goes on exactly as Main wrote it; routing then only ever moves work DOWN to a cheaper tier.
   // A retry is still routed, so the effort ladder keeps working for a task that failed lower down.
-  const keepFrom=config.optimization.keepNativeFrom;
+  const keepFrom=config.optimization.keepNativeFrom===undefined?'standard':config.optimization.keepNativeFrom; // null turns it off
   if(keepFrom&&recovery.action==='none'&&SLOTS.indexOf(selected.slot)>=SLOTS.indexOf(keepFrom))
     return {deferred:true,reason:'kept_native_tier',features,stageCount:1};
   const remaining=config.optimization.routeDeadlineMs-(performance.now()-began);

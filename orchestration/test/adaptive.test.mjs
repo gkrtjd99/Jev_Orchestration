@@ -23,9 +23,9 @@ const start = (f, observed, { features = broad, draw = 0.99, mode = 'active' } =
   return [r.profile.slot, r.profile.effort, r.action];
 };
 
-test('the settings are on by default and a config written before them gets the defaults', () => {
+test('the settings are off by default and a config written before them gets the defaults', () => {
   const c = defaults('/tmp/home-for-test');
-  assert.deepEqual(c.optimization.adaptive, { mode: 'active', exploreRate: 0.1, minimumSamples: 10, passFloor: 0.8, failCeiling: 0.5, window: 40 });
+  assert.deepEqual(c.optimization.adaptive, { mode: 'off', exploreRate: 0.1, minimumSamples: 10, passFloor: 0.8, failCeiling: 0.5, window: 40 });
   delete c.optimization.adaptive;
   assert.deepEqual(adaptiveSettings(c), adaptiveDefaults());
   for (const bad of [{ mode: 'on' }, { exploreRate: 0.9 }, { passFloor: 0.3, failCeiling: 0.5 }, { minimumSamples: 50, window: 40 }, { extra: 1 }]) {
@@ -102,7 +102,8 @@ async function run(f, id, prompt, classification, report, confidence, nouls) {
 test('the hooks keep what each delegation showed, and the next delegation of that kind starts from it', async t => {
   const f = await fixture(t);
   f.config.kernel.points['supervisor.outcome'].mode = 'active';
-  f.config.optimization.adaptive = { ...adaptiveDefaults(), minimumSamples: 3, window: 10 };
+  f.config.optimization.adaptive = { ...adaptiveDefaults(), mode: 'active', minimumSamples: 3, window: 10 };
+  f.config.optimization.keepNativeFrom = null; // the raised start is routed, not left on the native call
   await handleHook({ ...event(f.project), hook_event_name: 'UserPromptSubmit', prompt: 'Work through the list.' }, 'claude', { config: f.config });
   // Three bounded implementations fail at light xhigh (each a different task, so no retry ladder is involved).
   for (const i of [1, 2, 3]) {
@@ -144,7 +145,8 @@ test('mode off keeps nothing; mode record keeps outcomes and routes as without i
 test('a clearly unfinished report is a failed attempt even when its outcome name is unsure; a blocked one is not', async t => {
   const f = await fixture(t);
   f.config.kernel.points['supervisor.outcome'].mode = 'active';
-  f.config.optimization.adaptive = { ...adaptiveDefaults(), minimumSamples: 3, window: 10 };
+  f.config.optimization.adaptive = { ...adaptiveDefaults(), mode: 'active', minimumSamples: 3, window: 10 };
+  f.config.optimization.keepNativeFrom = null; // the raised start is routed, not left on the native call
   await handleHook({ ...event(f.project), hook_event_name: 'UserPromptSubmit', prompt: 'Work through the list.' }, 'claude', { config: f.config });
   const store = new SessionStore(f.config, f.project, 'claude', 'session-test');
   const count = async type => (await store.events()).filter(e => e.type === type).length;

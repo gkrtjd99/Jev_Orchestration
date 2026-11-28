@@ -7,6 +7,7 @@ import { handleHook } from '../src/hooks.mjs';
 import { fixture, event, mockClient } from './helpers.mjs';
 
 const config = defaults('/tmp/jev-flow-tests');
+config.optimization.raiseOnUncertainty = true; // these tests are about the raise, which is off by default
 const sure = config.minimumConfidence + 0.2, unsure = config.minimumConfidence - 0.2;
 const no = { type: 'noul', noul: 0.03 }, yes = { type: 'noul', noul: 0.95 }, hesitant = { type: 'noul', noul: 0.4 };
 const response = (overrides = {}) => ({ answers: {

@@ -54,9 +54,9 @@ Claude/Codex의 기존 로그인은 native Main/worker 실행용입니다. **Jev
 - 민감하거나 분류가 불확실한 작업은 내리지 않습니다(올리는 것은 항상 가능). 계획처럼 아래 등급이 그 역할을 맡지 못하면 내릴 곳이 없습니다.
 - effort는 조정하지 않습니다. 움직이는 것은 시작 등급뿐입니다.
 
-설정은 `optimization.adaptive`(`mode`: `off`·`record`·`active`, 기본 `active`; `exploreRate`, `minimumSamples`, `passFloor`, `failCeiling`, `window`)이고, `.env`의 `JEV_ADAPTIVE_MODE`로 mode만 바꿀 수 있습니다. `record`는 기록만 하고 라우팅은 그대로입니다. 기록은 상태 폴더의 `evaluations/observed.json`에 있고 과제 글이나 보고 글은 들어가지 않습니다. 현재 기록과 그 의미는 `node orchestration/scripts/observed.mjs --config <설치된 config.json>`으로 봅니다.
+설정은 `optimization.adaptive`(`mode`: `off`·`record`·`active`, 기본 `off`; `exploreRate`, `minimumSamples`, `passFloor`, `failCeiling`, `window`)이고, `.env`의 `JEV_ADAPTIVE_MODE`로 mode만 바꿀 수 있습니다. `record`는 기록만 하고 라우팅은 그대로입니다. 기록은 상태 폴더의 `evaluations/observed.json`에 있고 과제 글이나 보고 글은 들어가지 않습니다. 현재 기록과 그 의미는 `node orchestration/scripts/observed.mjs --config <설치된 config.json>`으로 봅니다.
 
-줄인 구성(선택, 기본은 꺼짐): `optimization.keepNativeFrom`(`.env`의 `JEV_KEEP_NATIVE_FROM`, 예: `standard`)을 두면 첫 시도에서 그 등급 이상으로 판정된 작업은 훅이 아예 손대지 않고 원래 호출 그대로 지나간다. 즉 라우팅은 더 싼 등급으로 내리는 일만 한다(재시도는 그대로 라우팅된다). `optimization.raiseOnUncertainty`(`JEV_RAISE_ON_UNCERTAINTY=false`)를 끄면 판정이 망설여도 등급을 올리지 않는다.
+기본 구성은 줄인 구성이다(2026-11-28 실제 세션 비교: 합성 과제 12개, Main Opus high, 훅 없음 평균 $3.33 대 줄인 구성 평균 $2.58, 모두 12/12 통과; 과제가 쉬운 편이고 조건당 2~3회뿐이다). `optimization.keepNativeFrom`(기본 `standard`, `.env`의 `JEV_KEEP_NATIVE_FROM`; `off`로 끔)은 첫 시도에서 그 등급 이상으로 판정된 작업을 훅이 아예 손대지 않고 원래 호출 그대로 지나가게 한다. 즉 라우팅은 더 싼 등급으로 내리는 일만 한다(재시도는 그대로 라우팅된다). 손대지 않은 호출은 Main의 모델을 물려받으므로, Main이 Opus보다 큰 모델이면 그 작업은 그 모델에서 돈다. `optimization.raiseOnUncertainty`(기본 `false`, `JEV_RAISE_ON_UNCERTAINTY=true`로 켬)를 켜야 판정이 망설일 때 등급을 올린다. 시작 등급 자동 조정(`JEV_ADAPTIVE_MODE`)과 보고 판정(`JEV_SUPERVISOR_MODE`)도 기본은 꺼져 있다. 이미 설치된 설정 파일에는 예전 값이 적혀 있으므로 다시 설치하거나 `.env`로 바꿔야 적용된다.
 
 이 기록은 훅 자신의 보고 판정에서 나온 것이지 독립 채점이 아닙니다. 독립 채점 결과를 가져와(`scripts/feedback.mjs`) 후보가 측정돼 있으면 그쪽이 우선합니다. 판정 정확도는 [합성 보고 측정](../qa/kernel/results/judge-eval-20261127/README.md)을 보세요.
 
