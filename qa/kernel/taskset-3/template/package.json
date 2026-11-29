@@ -1,0 +1,13 @@
+{
+  "name": "harborline",
+  "version": "0.14.0",
+  "private": true,
+  "type": "module",
+  "description": "Back office of a regional freight depot: stock, pricing, dock scheduling, route planning, imports and event processing",
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

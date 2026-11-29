@@ -1,0 +1,23 @@
+// Public API of the weburl subsystem. See README.md.
+export { ADDRESS_FIELDS, isAddress, normalizeAddress, normalizeAll, parseAddress } from './address.mjs';
+export { followRedirects, resolveAll, resolveReference } from './resolve.mjs';
+export { groupByOrigin, isTrustworthy, originOf, sameOrigin } from './origin.mjs';
+export { hostKind, isPrivateHost, matchesHostPattern } from './hosts.mjs';
+export { checkEndpoint, checkEndpoints, effectivePort } from './endpoint.mjs';
+export { countParams, formatQuery, getParam, getParams, hasParam, parseQuery, queryEntries, queryRecord } from './query.mjs';
+export { appendParam, mergeParams, removeParam, replaceQuery, setParam, sortParams, withoutTracking } from './params.mjs';
+export { canonicalLink, dedupeLinks, sameLink } from './canonical.mjs';
+export { CHANGE_FIELDS, applyChanges, applyRules } from './rewrite.mjs';
+export { documentName, documentPath, isDocumentUnder } from './files.mjs';
+export { requestOptions, requestTarget } from './request.mjs';
+export { describeAddress, maskParams, redactAddress } from './logging.mjs';
+export { mailLink, parseContact } from './contact.mjs';
+export { trackingLink, trackingReference } from './tracking.mjs';
+export { pageLink, pageLinks, pageOf } from './pagination.mjs';
+export { SIGNATURE_PARAMS, signLink, signatureOf, signingText } from './signing.mjs';
+export { allowEntry, coveringEntry, isAllowed } from './allowlist.mjs';
+export { displayLine, displayParts } from './display.mjs';
+export { pageBase, pageLinksOf } from './links.mjs';
+export { feedAddress, feedService } from './feeds.mjs';
+export { bypassEntriesFor, proxyFor } from './proxy.mjs';
+export { returnAddress, withReturn } from './returns.mjs';

@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "version": "2026-11-26.2",
+  "currency": "USD",
+  "unit": "per million tokens",
+  "checked": "2026-11-26",
+  "sources": {
+    "anthropic": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+    "openai": "https://developers.openai.com/api/docs/pricing"
+  },
+  "note": "List prices of the first-party APIs, standard (not batch, not fast or priority). They turn token counts of different models into one comparable number; they are not what the owner paid (subscription sessions are not billed per token). The agent that wrote this file did NOT open either pricing page: every number below was copied, and `basis` says from where. All of them are to be re-checked by the operator against the source pages before the freeze. `version` changes with every change of a number or a tier rule; every ledger line records the version and the hash of this file. A number that is not on the pricing page is `null`, never an estimate: a run that used tokens of that class then has no cost (null), and a tier multiplier of `null` gives a lower and an upper bound.",
+  "basisLegend": {
+    "doc": "copied from docs/ROUTING_EVIDENCE.ko.md section 1, to be re-checked by the operator",
+    "cost-exp": "copied from qa/kernel/cost-exp/prices.json, to be re-checked by the operator",
+    "brief": "copied from the instructions given to the agent that wrote this file (the number is in neither repository document), to be re-checked by the operator",
+    "derived": "NOT copied: computed as 1.25 x input (5-minute write) and 2 x input (1-hour write), the ratio the other three Claude models have in qa/kernel/cost-exp/prices.json. To be replaced by the operator with the number on the pricing page"
+  },
+  "models": {
+    "claude-fable-5-2": { "vendor": "anthropic", "input": 8, "output": 40, "cacheRead": 0.2, "cacheWrite5m": 10, "cacheWrite1h": 16, "tier": null },
+    "claude-opus-5-5": { "vendor": "anthropic", "input": 4, "output": 20, "cacheRead": 0.2, "cacheWrite5m": 5, "cacheWrite1h": 8, "tier": null },
+    "claude-sonnet-5-5": { "vendor": "anthropic", "input": 2, "output": 10, "cacheRead": 0.1, "cacheWrite5m": 2.5, "cacheWrite1h": 4, "tier": null },
+    "claude-haiku-5-5": { "vendor": "anthropic", "input": 0.1, "output": 0.5, "cacheRead": 0.01, "cacheWrite5m": 0.125, "cacheWrite1h": 0.2,
+      "tier": { "metric": "promptTokens", "above": 100000, "multiplier": { "input": 5, "output": 5, "cacheRead": 5, "cacheWrite5m": 5, "cacheWrite1h": 5 } } },
+    "gpt-6.2-astra": { "vendor": "openai", "input": 8, "output": 40, "cachedInput": 0.4, "cacheWrite": 10,
+      "tier": { "metric": "inputTokens", "above": 272000, "multiplier": { "input": 2, "cachedInput": null, "output": 1.5, "cacheWrite": null } } },
+    "gpt-6.2-sol": { "vendor": "openai", "input": 2, "output": 10, "cachedInput": 0.1, "cacheWrite": 2.5,
+      "tier": { "metric": "inputTokens", "above": 272000, "multiplier": { "input": 2, "cachedInput": null, "output": 1.5, "cacheWrite": null } } },
+    "gpt-6.1-terra": { "vendor": "openai", "input": 1, "output": 5, "cachedInput": 0.05, "cacheWrite": 1.25,
+      "tier": { "metric": "inputTokens", "above": 272000, "multiplier": { "input": 2, "cachedInput": null, "output": 1.5, "cacheWrite": null } } },
+    "gpt-6-luna": { "vendor": "openai", "input": 0.1, "output": 0.5, "cachedInput": 0.01, "cacheWrite": 0.125,
+      "tier": { "metric": "inputTokens", "above": 272000, "multiplier": { "input": 2, "cachedInput": null, "output": 1.5, "cacheWrite": null } } }
+  },
+  "basis": {
+    "claude-fable-5-2": { "input": "doc", "output": "doc", "cacheRead": "cost-exp", "cacheWrite5m": "cost-exp", "cacheWrite1h": "cost-exp", "tier": "doc" },
+    "claude-opus-5-5": { "input": "doc", "output": "doc", "cacheRead": "cost-exp", "cacheWrite5m": "cost-exp", "cacheWrite1h": "cost-exp", "tier": "doc" },
+    "claude-sonnet-5-5": { "input": "doc", "output": "doc", "cacheRead": "cost-exp", "cacheWrite5m": "cost-exp", "cacheWrite1h": "cost-exp", "tier": "doc" },
+    "claude-haiku-5-5": { "input": "doc", "output": "doc", "cacheRead": "brief", "cacheWrite5m": "derived", "cacheWrite1h": "derived", "tier": "doc" },
+    "gpt-6.2-astra": { "input": "doc", "output": "doc", "cachedInput": "brief", "cacheWrite": "brief", "tier": "doc" },
+    "gpt-6.2-sol": { "input": "doc", "output": "doc", "cachedInput": "brief", "cacheWrite": "brief", "tier": "doc" },
+    "gpt-6.1-terra": { "input": "doc", "output": "doc", "cachedInput": "brief", "cacheWrite": "brief", "tier": "doc" },
+    "gpt-6-luna": { "input": "doc", "output": "doc", "cachedInput": "brief", "cacheWrite": "brief", "tier": "doc" }
+  },
+  "tierNotes": {
+    "anthropic": "Haiku 5.5: a request whose prompt (input + cache reads + cache writes) is above 100,000 tokens is billed at 5 times the base price, the whole request. Exactly 100,000 is the base price. The other three Claude models have no tier. Basis of the 'prompt = all input incl. cache reads and writes' reading and of 'the output is multiplied too': brief.",
+    "openai": "GPT-6 family: a request whose input is above 272,000 tokens is billed at 2 times input and 1.5 times output, the whole request (docs/ROUTING_EVIDENCE.ko.md section 1 states these two multipliers and no other). Exactly 272,000 is the base price. The multipliers of cached input and of cache writes in the tier are not stated in any source the writing agent had: `null` makes the tools emit a lower bound (1 x) and an upper bound (2 x, the largest stated multiplier) for those parts. The cache-write price is the 30-minute price (brief)."
+  }
+}

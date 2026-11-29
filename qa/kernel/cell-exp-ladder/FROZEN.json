@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "note": "SHA-256 of the fixed inputs of the cell experiment. Written once, before the first counted run.",
+  "PROTOCOL.md:rules": "4a4d7655c275a637ebd100782ede20d72e05da2f6dc54e806f655e07fce25fad",
+  "PROTOCOL.md": "81d6d3d317701f7428c9f3ed188740ede366b84389dc06544941afb02c8d14d2",
+  "cells": {
+    "benchmark": "842cefc999886b77b6c93cfba96c2ca3f7f751515dcab63d6828bbba36b213c6",
+    "models": {
+      "haiku": "e73ab54fde4f8da0cc3c093708f2c92ce7affe7a8c2ca48f751c73ab066a7f42",
+      "sonnet": "c711bfe17c164085e142aad1683ad494f9d3b0043157799338629ea8ef9fc8b1",
+      "opus": "45733dd7707577a45969c856187ae713a478e2359640cef53bd3b323acc91b6c",
+      "fable": "07d071a969e68e250143cf6da31d0e93e0bd5486a69f3c62fcd3ab9668e37424",
+      "luna": "a97e7bf616b8647481729d5bb64adf3987dca864c46da8538d6466ebbb01d872",
+      "terra": "2b8125366fc1727d8529bedd64890322df357db695d0598cc1def69b7d2d3360",
+      "sol": "56da83f42e39ebdb2ebf45b905aa429a628381663432a3c1448a1a4efac9ebcd",
+      "astra": "e4accabec1f0b04585fda01116e6668945945bf90c50a1f17afae46a3522b205",
+      "terra2": "0cff4f6530f3ce804feeab49dda2c482388969993e7915729185580acde28d67"
+    },
+    "hypotheses": {
+      "H1": "eeca2b18dbafd860fdd2ac89455e93240022c43500836440d5abbf6efa1d2fde",
+      "H2": "fd9ba9c9c85d15b128e3e882bf3c9648ec24da7ca55dc36930b12ef487fda17e",
+      "H3": "41fb3a43b81297195510c4f8b83e112dd571edd0f0a78ea0cd6a44bcb3fb292f",
+      "H4": "edcbf81d2e2cf247f9a902b45a417ae9442404c0482bcc245519d080d29fefa4",
+      "H5": "86888fc1d0d1295b085314de7c4f5e0444ec8baa721bce6b68c43e788bf294fe",
+      "H6": "6a388170f10257d5926214d19a45922d1e75e4f5f49d4048c26d9a624d13dd5d",
+      "H7": "585ac849bf0f281f9f48430c149415a6504b55755702f472af7f0f00088caf07"
+    }
+  },
+  "prices": {
+    "rest": "b39372d28cf72e7b6e33731110aca821ee2fca2223a37cec10b27c3c1e913ad5",
+    "models": {
+      "claude-fable-5-2": "32ed45b900cfe553d8ac0d17bac17d21f6b051af59d96b60edf47a858443aa28",
+      "claude-opus-5-5": "4e178da30bc3eef57c9b6b04e6573b6940f701b10a6450f611df24a7e94cb1f4",
+      "claude-sonnet-5-5": "2fd020c5b78b705bbcc57381c90be695fb3dcffb7bd99f4cd3441204d3c0ef1d",
+      "claude-haiku-5-5": "b9d518d4ae10df8cf5d487185f60c325e9d5686bb38b7bdd18319f76925d2a52",
+      "gpt-6.2-astra": "e0e8e57bb9ca1164f5f145e4b8e27c57a5903b33c51f264064c78af73e184d21",
+      "gpt-6.2-sol": "5901253ad5bad86e4ab141c463983ab5c0397d65152ac500531a48662af66030",
+      "gpt-6.1-terra": "cc7280d19b1a93d1342b51964dfaae60d1a9f88322941d7113f7b717d14deddb",
+      "gpt-6-luna": "d44855a2e0dbb6b98ca9d9906466960aaf3975a8aac78b4a46e942fb5b07c868"
+    }
+  },
+  "prompt.txt": "a8aeaf3be2c6f1e316a26f66db3408eb4588e8968b2d6926ce6047db889de9d7",
+  "version.json": "c4bdf549c0c1bff9ff03f91750b5873836b05cc7abf5d409e54d9dceb92af627",
+  "tools": {
+    "audit.mjs": "6b6f717bde6d9a4eebcdb23fc236e0a1e23d79ea34e78fc4880eb43bff493e3d",
+    "claude-usage.mjs": "8786803b9f7fbfe5dbe8943f2527204abc80f2903c30a857ea9698587696567b",
+    "codex-usage.mjs": "248f0bb712477b7b935144b6e259bb2bd73c274adc06b231f234daf2a73bb82a",
+    "lib.mjs": "1c10e5567c3ab08aab52841ae534e469b09e10c4dea7e4b81c065bf2b931516a",
+    "outer-sandbox.mjs": "5c28f8f498b3f180471b8c3d08656ee89839554201b93fc3f5fdf9e376c045fb",
+    "report.mjs": "6977a03bcbf3355611effa0bf3ad565d532029cee2fd7a8a7b9ed649ee2eb655",
+    "run-cell.mjs": "188dc6f98b33af55250761c9b42da0568cae708ebe748e2c3378cb7cb3fcd202",
+    "run-stage.mjs": "5f69cdcd6b394a7ed06fe619514deb53b21576aa475a0ca9e3b1508da49df230",
+    "sandbox-selftest.mjs": "4df1cbeff509164f721daf62829cf1febee91fe3981a180b76421bd246bc1cfd"
+  },
+  "dependencies": {
+    "../cost-exp/usage.mjs": "65036483bebb465ebbd69b728d9573534963b7f96f2b769d7466567cd9766362"
+  },
+  "taskset2": {
+    "freezeId": "d2223e39cd4f",
+    "FROZEN.json": "d2223e39cd4ff351255dbe651c17ac9cd2eba49d1586d8ba2219c487c74690ec",
+    "tasks-dev.json": "6a6935c3a3a9d91714a764b99aff73be8d3530ccb1c103fb0b87058e1852645f",
+    "checkers/check.mjs": "90057d671587fd87960d669e2f46239a7e34249e6331c749913db6c65b6a749f",
+    "template": "daa27973e57265db5f36bff3895f4969432798438e27aa7b2d387878bcdc3ea6",
+    "checkers": "dcc91f53277a6337f668d9d5e4e4268a6c24dbfd607fee9e863ab6e36b26b50a",
+    "candidates": "d8fdd92285e894313644091112880ec7da199a4aabf0ab7e20ee1c2ce2ffa15c"
+  }
+}
