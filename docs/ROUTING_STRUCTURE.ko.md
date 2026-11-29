@@ -36,7 +36,7 @@
   | 등급 | 시작 effort | 실패하면 |
   |---|---|---|
   | micro (Haiku / Luna) | Haiku `xhigh`, Luna `max` | 다음 모델로 |
-  | light (Sonnet / Terra) | Sonnet `high`, Terra `xhigh` | Sonnet은 `xhigh`, `max`; Terra는 `max`, `ultra`; 그다음 다음 모델 (Sonnet 시작은 2026-11-29에 `high`로 낮춤) |
+  | light (Sonnet / Terra) | Sonnet `high`, Terra `xhigh` | Sonnet은 `xhigh`, `max`; Terra는 `max`; 그다음 다음 모델 (2026-11-29: Sonnet 시작을 `high`로 낮추고, `max`보다 나은 적이 없던 Terra `ultra`를 뺌) |
   | standard (Opus / Sol) | `high` | `xhigh`, 그다음 다음 모델 |
   | strategic (Fable / Astra) | `medium` | `high`, 그다음 `xhigh` |
 

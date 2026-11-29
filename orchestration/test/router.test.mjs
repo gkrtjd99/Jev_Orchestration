@@ -33,7 +33,7 @@ test('the micro tier runs at one effort only: Haiku xhigh, Luna max',()=>{const 
 test('the default registry declares one effort ladder per model',()=>{
   const r=defaultRegistry(),ladder=id=>Object.values(r.models.find(x=>x.id===id).effortByIntent);
   assert.deepEqual(ladder('codex-micro'),['max']);assert.deepEqual(ladder('claude-micro'),['xhigh']);
-  assert.deepEqual(ladder('codex-light'),['xhigh','max','ultra']);assert.deepEqual(ladder('claude-light'),['high','xhigh','max']);
+  assert.deepEqual(ladder('codex-light'),['xhigh','max']);assert.deepEqual(ladder('claude-light'),['high','xhigh','max']);
   for(const rt of ['claude','codex']){assert.deepEqual(ladder(rt+'-standard'),['high','xhigh']);assert.deepEqual(ladder(rt+'-strategic'),['medium','high','xhigh']);}
   for(const rt of ['claude','codex'])for(const p of profileCatalog(r,rt))assert.equal(p.rung,ladder(p.modelKey).indexOf(p.effort),p.profileId);
 });
@@ -118,9 +118,9 @@ test('a failed attempt climbs the effort ladder of its model first, then goes to
   const f=await fixture(t);const client=mockClient({failure:'implementation'}),deps={config:f.config,client};const first=event(f.project,'codex');
   const fail=e=>handleHook({...e,hook_event_name:'PostToolUseFailure',error:'Implementation error',tool_response:{is_error:true}},'codex',deps);
   const seen=[];let e=first;
-  for(const id of [first.tool_use_id,'retry-2','retry-3','retry-4']){e={...first,tool_use_id:id};const o=await handleHook(e,'codex',deps);
+  for(const id of [first.tool_use_id,'retry-2','retry-3']){e={...first,tool_use_id:id};const o=await handleHook(e,'codex',deps);
     seen.push([o.hookSpecificOutput.updatedInput.model,o.hookSpecificOutput.updatedInput.reasoning_effort]);await fail(e);}
-  assert.deepEqual(seen,[['gpt-6.1-terra','xhigh'],['gpt-6.1-terra','max'],['gpt-6.1-terra','ultra'],['gpt-6.2-sol','high']]);
+  assert.deepEqual(seen,[['gpt-6.1-terra','xhigh'],['gpt-6.1-terra','max'],['gpt-6.2-sol','high']]);
   const different=structuredClone(first);different.tool_use_id='unrelated';different.tool_input.message='Implement a completely different task.';
   const other=await handleHook(different,'codex',deps);
   assert.equal(other.hookSpecificOutput.updatedInput.model,'gpt-6.1-terra');assert.equal(other.hookSpecificOutput.updatedInput.reasoning_effort,'xhigh');});

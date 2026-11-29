@@ -138,13 +138,11 @@
       "capabilitySource": "effort-ladder-2026-11-27",
       "supportedEfforts": [
         "xhigh",
-        "max",
-        "ultra"
+        "max"
       ],
       "effortByIntent": {
         "brief": "xhigh",
-        "balanced": "max",
-        "deep": "ultra"
+        "balanced": "max"
       },
       "roles": [
         "research",

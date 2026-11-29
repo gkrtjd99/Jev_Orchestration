@@ -62,7 +62,7 @@ test('the default config differs from the pre-kernel tree only in the intended p
     'claude-micro.enabled: false -> true', 'claude-micro.model: "haiku" -> "claude-haiku-5-5"', 'claude-micro.supportedEfforts: [null] -> ["xhigh"]',
     ...entry('claude-standard', ['high', 'xhigh']),
     ...entry('claude-strategic', ['medium', 'high', 'xhigh'], ['claude-fable-5-1', 'claude-fable-5-2']),
-    ...entry('codex-light', ['xhigh', 'max', 'ultra'], ['gpt-6-luna', 'gpt-6.1-terra']),
+    ...entry('codex-light', ['xhigh', 'max'], ['gpt-6-luna', 'gpt-6.1-terra']),
     'codex-micro: only in current',
     ...entry('codex-standard', ['high', 'xhigh'], ['gpt-6-sol', 'gpt-6.2-sol']),
     ...entry('codex-strategic', ['medium', 'high', 'xhigh'], ['gpt-6-astra', 'gpt-6.2-astra']),

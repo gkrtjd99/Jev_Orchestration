@@ -51,10 +51,10 @@ test('a failed attempt climbs one step at a time: the next effort of its model, 
    assert.equal(new Set(r.candidates.map(p=>p.slot+p.effort)).size,1);current=r.candidates[0];steps.push([current.slot,current.effort,r.action]);}};
  const up='more_effort_same_model',next='escalate_to_next_tier',end='no_supported_escalation_remaining';
  assert.deepEqual(walk('claude',fts),[['light','high','none'],['light','xhigh',up],['light','max',up],['standard','high',next],['standard','xhigh',up],['strategic','medium',next],['strategic','high',up],['strategic','xhigh',up],end]);
- assert.deepEqual(walk('codex',fts),[['light','xhigh','none'],['light','max',up],['light','ultra',up],['standard','high',next],['standard','xhigh',up],['strategic','medium',next],['strategic','high',up],['strategic','xhigh',up],end]);
+ assert.deepEqual(walk('codex',fts),[['light','xhigh','none'],['light','max',up],['standard','high',next],['standard','xhigh',up],['strategic','medium',next],['strategic','high',up],['strategic','xhigh',up],end]);
  // The micro tier has one effort: its failure goes straight to the next model. Research stops at standard.
  const lookup={...fts,role:'research',complexity:'small',reasoning:'mechanical'};
- assert.deepEqual(walk('codex',lookup),[['micro','max','none'],['light','xhigh',next],['light','max',up],['light','ultra',up],['standard','high',next],['standard','xhigh',up],end]);
+ assert.deepEqual(walk('codex',lookup),[['micro','max','none'],['light','xhigh',next],['light','max',up],['standard','high',next],['standard','xhigh',up],end]);
  assert.deepEqual(walk('claude',lookup).slice(0,2),[['micro','xhigh','none'],['light','high',next]]);});
 
 test('unknown user agent in the reserved-looking namespace is not silently replaced',async t=>{const f=await fixture(t),d=deps(f),e=event(f.project);e.tool_input.subagent_type='jev4_implement_owner_special';const o=await handleHook(e,'claude',d);assert.equal(d.client.count,0);assert.equal(o.hookSpecificOutput.updatedInput,undefined);assert.match(o.hookSpecificOutput.additionalContext,/UNREGISTERED_PROFILE/);});
