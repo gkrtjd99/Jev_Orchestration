@@ -12,6 +12,7 @@
 | 이 지침의 `GUIDANCE_ONLY` | 얇은 지침만 사용; Jev는 `NOT_RUN`. 실제 Jev 보조 실행으로 세지 않음 |
 | 이 경로의 `ADVICE` | 계획 초안에 Jev 권고를 제공; 적용은 Astra의 별도 판단과 Workflow 요청 |
 | 기존 native `active`/`advisory` | 이미 제안된 native Agent/Task 경계에서 hook 재작성/권고. Workflow 내부 worker는 직접 제어하지 못함 |
+| `active` + `JEV_WORKFLOW_POLICY=route` | Workflow 실행 전 스크립트를 검사해 배정 없는 `agent()`가 있으면 거부. Main은 `bin/jev-route.mjs`로 받은 프로필 이름을 `agentType`에 써 넣음 |
 | 기존 `controller` | 별도 계획·수용 규약을 강제하고 Workflow를 차단하는 native 위임 경로. 이 경로와 병용하지 않음 |
 
 `ADVICE`는 권고를 얻었다는 뜻이지 채택·실제 model/effort 적용·품질 통과가 아닙니다. 정적 지침의 효과와 실제 Jev 판단의 효과도 나눠 측정해야 합니다.

@@ -1,0 +1,85 @@
+{
+  "schema": 2,
+  "note": "The one place where models, their efforts (cells), stages, task sizes and hypothesis pairs of the cell experiment are declared. Every tool reads this file; nothing here is repeated in code. A cell is <model key>-<effort>. Adding a model is one entry under models (ADDING_A_MODEL.md) and needs no code change. What defines the benchmark itself (taskFile, tasks, sizes, run.timeoutMinutes, run.autoCompactTokens, cli) is part of the benchmark fingerprint in version.json; models and hypotheses are not.",
+  "taskFile": "../taskset-2/tasks-dev.json",
+  "tasks": ["h01", "h03", "h05", "h07", "h09", "h11", "h13", "h15", "h16", "h18"],
+  "sizes": {
+    "small": ["h07", "h09", "h11"],
+    "medium": ["h01", "h03", "h05", "h13", "h18"],
+    "large": ["h15", "h16"]
+  },
+  "smokeTask": "h07",
+  "run": {
+    "timeoutMinutes": 45,
+    "autoCompactTokens": 250000,
+    "parallel": { "claude": 1, "codex": 1 },
+    "maxInfraRetries": 1,
+    "stopModelAfterConsecutiveInfraFailures": 2,
+    "stage3MaxRuns": 40
+  },
+  "cli": {
+    "outer": { "kind": "sandbox-exec", "tools": ["node", "npm", "npx", "git", "python3"], "env": { "GIT_CONFIG_GLOBAL": "/dev/null", "NPM_CONFIG_UPDATE_NOTIFIER": "false", "DISABLE_AUTOUPDATER": "1" } },
+    "claude": {
+      "tools": ["Bash", "Read", "Edit", "Write", "Glob", "Grep"],
+      "bash": "outer-sandbox",
+      "permissionMode": "acceptEdits",
+      "settingSources": "local",
+      "restricted": true,
+      "denyRead": true,
+      "denyReadKeeps": ["shell-snapshots", "session-env", "settings.json", "policy-limits.json", "policy-limits.json.signature.json", "policy-limits.json.stamp.json", "remote-settings.json", "remote-settings.json.signature.json", "remote-settings.json.synced-at", "plugins", "cache", ".claude.json", "dev-mods"],
+      "homeWrites": ["shell-snapshots", "session-env"],
+      "homeMustBeEmpty": ["dev-mods"],
+      "builtinPlugins": ["cc-plugin-sec-default", "cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy", "cc-plugin-plugin-authoring", "cc-plugin-easel"],
+      "loginStore": ["Library/Keychains/login.keychain-db"],
+      "loginCheck": ["auth", "status"],
+      "network": { "allow": ["api.anthropic.com", "platform.claude.com"], "vendorSuffixes": ["anthropic.com", "claude.ai", "claude.com"], "expectedRefused": ["http-intake.logs.us5.datadoghq.com"] }
+    },
+    "codex": {
+      "sandbox": "danger-full-access",
+      "approvalPolicy": "never",
+      "session": "persisted",
+      "extraConfig": ["history.persistence=\"none\"", "web_search=\"disabled\"",
+        "features.apps=false", "features.plugins=false", "features.remote_plugin=false", "features.plugin_sharing=false", "features.tool_suggest=false", "features.skill_mcp_dependency_install=false",
+        "analytics.enabled=false", "otel.metrics_exporter=\"none\""],
+      "homeKeeps": ["auth.json", "auth.json.lock", "auth.lock", "installation_id", "models_cache.json", "version.json", "skills"],
+      "homeNotExpected": ["plugins", "cache"],
+      "loginCheck": ["login", "status"],
+      "network": { "allow": ["chatgpt.com", "auth.openai.com", "api.openai.com"], "vendorSuffixes": ["openai.com", "chatgpt.com", "oaistatic.com", "openai.org"], "expectedRefused": ["ab.chatgpt.com"] }
+    }
+  },
+  "models": {
+    "haiku": { "id": "claude-haiku-5-5", "cli": "claude", "vendor": "anthropic", "tier": "micro", "price": "claude-haiku-5-5",
+      "efforts": [{ "effort": "xhigh", "stage": 1 }, { "effort": "high", "stage": 2 }] },
+    "sonnet": { "id": "claude-sonnet-5-5", "cli": "claude", "vendor": "anthropic", "tier": "light", "price": "claude-sonnet-5-5",
+      "efforts": [{ "effort": "xhigh", "stage": 1 }, { "effort": "high", "stage": 2 }] },
+    "opus": { "id": "claude-opus-5-5", "cli": "claude", "vendor": "anthropic", "tier": "standard", "price": "claude-opus-5-5",
+      "efforts": [{ "effort": "high", "stage": 1 }, { "effort": "medium", "stage": 2 }] },
+    "fable": { "id": "claude-fable-5-2", "cli": "claude", "vendor": "anthropic", "tier": "strategic", "price": "claude-fable-5-2",
+      "efforts": [{ "effort": "high", "stage": 1 }] },
+    "luna": { "id": "gpt-6-luna", "cli": "codex", "vendor": "openai", "tier": "micro", "price": "gpt-6-luna",
+      "efforts": [{ "effort": "max", "stage": 1 }, { "effort": "xhigh", "stage": 2 }] },
+    "terra": { "id": "gpt-6.1-terra", "cli": "codex", "vendor": "openai", "tier": "light", "price": "gpt-6.1-terra",
+      "efforts": [{ "effort": "xhigh", "stage": 1 }, { "effort": "high", "stage": 2 }] },
+    "sol": { "id": "gpt-6.2-sol", "cli": "codex", "vendor": "openai", "tier": "standard", "price": "gpt-6.2-sol",
+      "efforts": [{ "effort": "high", "stage": 1 }, { "effort": "medium", "stage": 2 }] },
+    "astra": { "id": "gpt-6.2-astra", "cli": "codex", "vendor": "openai", "tier": "strategic", "price": "gpt-6.2-astra",
+      "efforts": [{ "effort": "high", "stage": 1 }] }
+  },
+  "hypotheses": [
+    { "id": "H1", "rule": "higherEffortWorthIt", "tasks": "all", "claim": "light: xhigh is worth it over high",
+      "pairs": [{ "base": "sonnet-high", "test": "sonnet-xhigh" }, { "base": "terra-high", "test": "terra-xhigh" }] },
+    { "id": "H2", "rule": "cheaperAndNotWorse", "tasks": "small", "claim": "micro at its top effort passes small tasks like light, at 1/1.2 of the cost or less",
+      "pairs": [{ "base": "sonnet-xhigh", "test": "haiku-xhigh" }, { "base": "terra-xhigh", "test": "luna-max" }] },
+    { "id": "H3", "rule": "morePasses", "tasks": "all", "claim": "Luna: max passes more than xhigh",
+      "pairs": [{ "base": "luna-xhigh", "test": "luna-max" }] },
+    { "id": "H4", "rule": "lowerEffortNotWorse", "tasks": "all", "claim": "standard: medium does not pass less than high (then medium, otherwise high)",
+      "pairs": [{ "base": "opus-high", "test": "opus-medium" }, { "base": "sol-high", "test": "sol-medium" }] },
+    { "id": "H5", "rule": "notWorseAndCostBelow", "tasks": "all", "claim": "Codex light: Sol medium is not worse than Terra xhigh and costs less than 1.2 times as much",
+      "pairs": [{ "base": "terra-xhigh", "test": "sol-medium" }] },
+    { "id": "H6", "rule": "samePasses", "tasks": "all", "claim": "strategic is not needed on these tasks",
+      "pairs": [{ "base": "opus-high", "test": "fable-high" }, { "base": "sol-high", "test": "astra-high" }] },
+    { "id": "H7", "rule": "referenceOnly", "tasks": ["h15"], "claim": "the 250k compaction condition lowers the cost of the large task",
+      "pairs": [{ "base": null, "test": "fable-high" }],
+      "reference": { "source": "qa/kernel/results/cost-exp-20261126/README.md", "what": "h15, claude-fable-5-2 at effort medium, default compaction, three sub-agent runs", "usd": [8.80, 10.17, 11.87] } }
+  ]
+}

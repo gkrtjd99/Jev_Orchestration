@@ -11,6 +11,11 @@
 //   3. Hook outputs, the ordered judge calls and the session event types stored after each step are
 //      compared byte for byte (as JSON text).
 //
+// The model registry is an input of that scenario, not kernel behaviour: both trees run with the SAME registry,
+// the default registry of the base tree. The default registries of the two trees are compared separately and
+// every difference is printed (`defaultRegistryDifferences`); a registry difference alone does not change the
+// exit code, and test/default-behavior.test.mjs states exactly which registry differences are intended.
+//
 // Exit codes: 0 identical, 1 at least one difference, 2 the comparison could not run (broken tree, crash),
 // 3 the base commit is not available here (not a git checkout, shallow clone). Nothing leaves the machine.
 //
@@ -40,11 +45,13 @@ const FIXED_TIME = new Date('2026-01-01T00:00:00Z');
 const ENV_STRIP = /^(?:JEV_|TYPESAFE_|ANTHROPIC_|CLAUDE_|CODEX_|OPENAI_|OTEL_)/;
 
 const COVERED = [
+  'both trees run with one registry, the default registry of the base tree (the default registries themselves are compared and listed separately)',
   `hook modes ${MODES.join('/')} x runtimes ${RUNTIMES.join('/')} x ${STEPS.length} events (${STEPS.join('; ')})`,
   `two settings profiles (${VARIANTS.join(', ')}), both with the default kernel config`,
   'per step: the exact hook output, the ordered judge calls (state, questions, scope) and the multiset of session event types stored so far',
 ];
 const NOT_COVERED = [
+  'hook behaviour under the current default registry where it differs from the base one: see defaultRegistryDifferences in this report',
   'any non-default kernel config (skills, supervisor, openai/local judges, shadow/off points, escalation)',
   'controller mode, hook mode off, PreCompact/SessionEnd, plan context, retry escalation, failureMode=block',
   'real Jev/OpenAI calls, HTTP timeouts, cache and circuit behaviour: the judge is an in-process mock',
@@ -67,7 +74,7 @@ function mockAnswer(questions) {
   return { model: 'compare-fixture-not-live', answers, usage: { input_tokens: 12, output_tokens: 0 } };
 }
 
-async function buildFixture(tree, work, variant, mode) {
+async function buildFixture(tree, work, variant, mode, registry) {
   const load = name => import(pathToFileURL(path.join(tree, 'src', name)).href);
   const [{ defaults }, { profileDefinitions }, { profileCatalog }, { hash }] =
     await Promise.all([load('config.mjs'), load('profiles.mjs'), load('catalog.mjs'), load('util.mjs')]);
@@ -84,6 +91,7 @@ async function buildFixture(tree, work, variant, mode) {
     await fs.utimes(file, FIXED_TIME, FIXED_TIME);
   }
   const config = defaults(home);
+  config.registry = structuredClone(registry);
   config.allowedProjects = [project];
   config.mode = mode;
   if (variant === 'judged') {
@@ -144,12 +152,12 @@ function events(project, runtime, session) {
   ];
 }
 
-async function scenario(tree, work) {
+async function scenario(tree, work, registry) {
   const load = name => import(pathToFileURL(path.join(tree, 'src', name)).href);
   const [{ handleHook }, { SessionStore }] = await Promise.all([load('hooks.mjs'), load('state.mjs')]);
   const records = [];
   for (const variant of VARIANTS) for (const mode of MODES) for (const runtime of RUNTIMES) {
-    const { project, config } = await buildFixture(tree, work, variant, mode);
+    const { project, config } = await buildFixture(tree, work, variant, mode, registry);
     const session = `compare-${variant}-${mode}-${runtime}`;
     const calls = [];
     const client = {
@@ -189,10 +197,26 @@ function firstDifference(a, b) {
   return `first difference at character ${i}\n      base:    ${cut(a)}\n      current: ${cut(b)}`;
 }
 
-function runScenario(script, tree, work, home) {
+/** Field-level differences between two default registries, as sorted lines: "<model id>.<field>: <base> -> <current>". */
+export function registryDifferences(base, current) {
+  const lines = [];
+  const text = v => (v === undefined ? '(absent)' : JSON.stringify(v));
+  if (base.revision !== current.revision) lines.push(`revision: ${text(base.revision)} -> ${text(current.revision)}`);
+  const [a, b] = [base, current].map(r => new Map(r.models.map(m => [m.id, m])));
+  for (const id of [...new Set([...a.keys(), ...b.keys()])].sort()) {
+    const [x, y] = [a.get(id), b.get(id)];
+    if (!x || !y) { lines.push(`${id}: ${x ? 'only in base' : 'only in current'}`); continue; }
+    for (const field of [...new Set([...Object.keys(x), ...Object.keys(y)])].sort())
+      if (JSON.stringify(x[field]) !== JSON.stringify(y[field])) lines.push(`${id}.${field}: ${text(x[field])} -> ${text(y[field])}`);
+  }
+  return lines;
+}
+
+function runScenario(script, tree, work, home, registryFile) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !ENV_STRIP.test(k)));
   env.HOME = home;
-  const r = spawnSync(process.execPath, [script, '--scenario', '--tree', tree, '--work', work], { env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  const mode = registryFile ? ['--scenario', '--registry', registryFile] : ['--default-registry'];
+  const r = spawnSync(process.execPath, [script, ...mode, '--tree', tree, '--work', work], { env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0) fail(2, `scenario failed for ${tree} (exit ${r.status}):\n${r.stderr}`);
   try { return JSON.parse(r.stdout); } catch { fail(2, `scenario for ${tree} did not print JSON`); }
 }
@@ -226,8 +250,13 @@ async function main(args) {
     const work = path.join(temp, 'work');
     const home = path.join(temp, 'process-home');
     await fs.mkdir(home);
-    const before = runScenario(script, baseTree, work, home);
-    const after = runScenario(script, current, work, home);
+    // The registry both trees run with, and what the current default registry changed relative to it.
+    const baseRegistry = runScenario(script, baseTree, work, home);
+    const defaultRegistryDifferences = registryDifferences(baseRegistry, runScenario(script, current, work, home));
+    const registryFile = path.join(temp, 'registry.json');
+    await fs.writeFile(registryFile, JSON.stringify(baseRegistry));
+    const before = runScenario(script, baseTree, work, home, registryFile);
+    const after = runScenario(script, current, work, home, registryFile);
 
     const expected = VARIANTS.length * MODES.length * RUNTIMES.length * STEPS.length;
     if (before.length !== expected || after.length !== expected) fail(2, `expected ${expected} records, got ${before.length} (base) and ${after.length} (current)`);
@@ -253,6 +282,7 @@ async function main(args) {
       status: differences.length ? 'different' : 'identical',
       base, current: head + (dirty ? ' + uncommitted changes in ' + prefix : ''), node: process.version,
       comparedOutputs: expected, comparedJudgeCalls: judgeCalls, perVariant, thrownOutputs: thrown,
+      registry: 'default registry of the base tree, for both trees', defaultRegistryDifferences,
       differences, covered: COVERED, notCovered: NOT_COVERED,
     };
     if (args.json) process.stdout.write(JSON.stringify(report, null, 2) + '\n');
@@ -266,6 +296,8 @@ async function main(args) {
       out.push(`  outputs that were a thrown error: ${thrown}`);
       out.push(`  differences: ${differences.length}`);
       for (const d of differences) out.push(`  - [${d.field}] ${d.id}\n      ${d.detail}`);
+      out.push(`  default registry, base -> current (both trees ran with the base one): ${defaultRegistryDifferences.length} difference(s)`);
+      for (const line of defaultRegistryDifferences) out.push('  - ' + line);
       out.push('Covered:');
       for (const line of COVERED) out.push('  - ' + line);
       out.push('NOT covered (no claim is made about these):');
@@ -285,20 +317,26 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (!argv[i].startsWith('--')) fail(2, `unexpected argument ${argv[i]}`);
     const key = argv[i].slice(2);
-    if (!['base', 'json', 'keep', 'scenario', 'tree', 'work'].includes(key)) fail(2, `unknown option --${key}`);
+    if (!['base', 'json', 'keep', 'scenario', 'default-registry', 'registry', 'tree', 'work'].includes(key)) fail(2, `unknown option --${key}`);
     out[key] = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : true;
   }
   return out;
 }
 
 const args = parse(process.argv.slice(2));
-if (args.scenario) {
+if (args['default-registry']) {
+  if (typeof args.tree !== 'string' || !path.isAbsolute(args.tree)) fail(2, '--default-registry needs an absolute --tree');
+  for (const k of Object.keys(process.env)) if (ENV_STRIP.test(k)) delete process.env[k];
+  const { defaultRegistry } = await import(pathToFileURL(path.join(args.tree, 'src', 'catalog.mjs')).href);
+  process.stdout.write(JSON.stringify(defaultRegistry()));
+} else if (args.scenario) {
   if (typeof args.tree !== 'string' || typeof args.work !== 'string' || !path.isAbsolute(args.tree) || !path.isAbsolute(args.work))
     fail(2, '--scenario needs absolute --tree and --work');
+  if (typeof args.registry !== 'string' || !path.isAbsolute(args.registry)) fail(2, '--scenario needs an absolute --registry');
   // Synthetic runs must not inherit operator model/API configuration.
   for (const k of Object.keys(process.env)) if (ENV_STRIP.test(k)) delete process.env[k];
   process.umask(0o077);
-  const records = await scenario(args.tree, args.work);
+  const records = await scenario(args.tree, args.work, JSON.parse(await fs.readFile(args.registry, 'utf8')));
   process.stdout.write(JSON.stringify(records));
 } else {
   await main(args);

@@ -1,0 +1,60 @@
+{
+  "change": "r1",
+  "runId": "544e78f73e72f514",
+  "audit": {
+    "verdict": "needs-review",
+    "basis": "outer-sandbox",
+    "toolUses": 26,
+    "pathsChecked": 67,
+    "commandsChecked": 18,
+    "contaminated": {},
+    "unclassified": {
+      "filesystem root named": 1
+    },
+    "narrowed": {},
+    "covered": {
+      "inline code": 1,
+      "dynamic path": 1
+    },
+    "ownScratch": 0,
+    "denied": {
+      "uses": 0,
+      "sandboxBlocked": 0,
+      "categories": {}
+    },
+    "outer": {
+      "holds": true,
+      "missing": [],
+      "deniedAttempts": {}
+    },
+    "enforcement": {
+      "holds": false,
+      "missing": [
+        "this CLI has no enforced read restriction"
+      ],
+      "deniedAttempts": 0,
+      "unsandboxedCommands": 0
+    },
+    "findings": [
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 27
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "command_execution",
+        "row": 27
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 27,
+        "was": "parent directory"
+      }
+    ]
+  }
+}

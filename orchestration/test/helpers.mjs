@@ -23,6 +23,9 @@ export async function fixture(t){
  await fs.writeFile(path.join(project,'docs','history.md'),'Old background.');
  const config=defaults(home);config.allowedProjects=[project];
  config.mode='active';config.safety.allowEgress=true;config.safety.codexRewriteApproved=true;
+ // The second judgement (a tier chosen among the starting profiles) is off by default; the suite keeps it on so
+ // that the optional selector path stays covered. Tests of the default set it back to false.
+ config.optimization.jevSelectProfile=true;
  for(const m of config.registry.models){m.availability='confirmed';}
 
  for(const rt of ['claude','codex']){
@@ -46,6 +49,20 @@ export function answer(questions,overrides={}){
  const defaults={role:'implement',complexity:'bounded',risk:'normal',reading:'targeted',reasoning:'routine',information:'sufficient',failure:'environment',kind:'reference'};
  const answers={};
  for(const [key,q]of Object.entries(questions)){
+  // The report judge asks three yes/no questions. A fixture names the outcome it wants (`outcome`, default
+  // 'complete') and how sure it is (`confidence`); the three answers that lead there are filled in, unless set.
+  if(q.type==='noul'&&['finished','blocked','reframe'].includes(key)&&overrides[key]===undefined&&questions.finished){
+   const outcome=overrides.outcome??'complete',c=overrides.confidence??1;
+   const noul=key==='finished'?(outcome==='complete'?c:outcome==='retry'?Math.round((1-c)*1e6)/1e6:0):(key==='blocked'&&outcome==='escalate')||(key==='reframe'&&outcome==='replan')?c:0;
+   answers[key]={type:'noul',noul};continue;}
+  // The classification asks four yes/no questions. A fixture may still name the features it wants in the words
+  // the router uses (complexity, reasoning, risk, information); the yes/no answers that lead there are filled
+  // in, unless set. A `confidence` below 0.55 makes every one of them an answer the judge hesitates over.
+  if(q.type==='noul'&&['hard','sensitive','trivial','missing'].includes(key)&&overrides[key]===undefined&&questions.role){
+   const want={hard:overrides.complexity==='broad',sensitive:overrides.risk!==undefined&&overrides.risk!=='normal',
+    trivial:overrides.complexity==='small'||overrides.reasoning==='mechanical',missing:overrides.information==='missing'}[key];
+   const sure=!(overrides.confidence<0.55);
+   answers[key]={type:'noul',noul:want?(sure?0.95:0.6):(sure?0.02:0.4)};continue;}
   if(q.type==='noul'){answers[key]={type:'noul',noul:overrides[key]??0.1};continue;}
   const selected=overrides[key]??defaults[key]??Object.keys(q.criteria)[0];
   const probabilities=Object.fromEntries(Object.keys(q.criteria).map(k=>[k,k===selected?1:0]));

@@ -1,0 +1,51 @@
+{
+ "schema": 1,
+ "note": "Post-hoc list-price conversion of the first routing experiment (arm-*.json of this folder). The summaries do not split cache writes by lifetime, so each cost is a range: all writes at the 5-minute price .. all at the 1-hour price. 12 tasks (the 11 the analyser linked plus the unlinked task 12). Judge requests are not priced.",
+ "arms": {
+  "N": {
+   "subagentModels": [
+    "claude-fable-5-2"
+   ],
+   "cacheWrite5m": {
+    "subagentsUsd": 5.18,
+    "mainUsd": 1.46,
+    "totalUsd": 6.63
+   },
+   "cacheWrite1h": {
+    "subagentsUsd": 6.91,
+    "mainUsd": 1.86,
+    "totalUsd": 8.76
+   }
+  },
+  "R": {
+   "subagentModels": [
+    "claude-opus-5-5"
+   ],
+   "cacheWrite5m": {
+    "subagentsUsd": 6.98,
+    "mainUsd": 2.54,
+    "totalUsd": 9.53
+   },
+   "cacheWrite1h": {
+    "subagentsUsd": 8.47,
+    "mainUsd": 3.16,
+    "totalUsd": 11.63
+   }
+  },
+  "L": {
+   "subagentModels": [
+    "claude-fable-5-2"
+   ],
+   "cacheWrite5m": {
+    "subagentsUsd": 5.11,
+    "mainUsd": 1.51,
+    "totalUsd": 6.62
+   },
+   "cacheWrite1h": {
+    "subagentsUsd": 6.7,
+    "mainUsd": 1.93,
+    "totalUsd": 8.63
+   }
+  }
+ }
+}

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "note": "SHA-256 of the fixed inputs of the cost experiment. null = the file did not exist when this was written.",
+  "prices.json": "1cc8308287141f30c61f452c24de84566b4435a57d6660be6f0ab5636f5cac3f",
+  "session-prefix.txt": "efa6f1c343f692581e210bfa7a0286f77db1e2f24a94aafbc48e9df95048d7e8",
+  "session-prompt.txt": "27f4ee82818eb4b7438100de934c2b7dfac5d80e0baf0165df909dc4b88d205a",
+  "tools": {
+    "build-session-prompt.mjs": "daf654971dc18e925e0e1413a2a0c6c858ab8a7cbc4613d5411c3091841fecf3",
+    "make-arm-config.mjs": "85c2d959d0f3bf863d27e4791a60ac746d30da0a4423a0d98c32335acb26a3f8",
+    "patch-arm-l.mjs": "926f0c5738ef2ac21535e2e3e68beef64fb94548548785a87bc545bc8d9f011b",
+    "preflight.mjs": "d7e303a904afc0b20d702a3b329b5a3077bdb32dbedb4850092bd89c357195a5",
+    "project-hooks.mjs": "0528b746518c29ab0a6bdad65f75fd8365e8c2fb8fa2df6adc5e541fd0ac4e30",
+    "usage.mjs": "65036483bebb465ebbd69b728d9573534963b7f96f2b769d7466567cd9766362",
+    "verify-arm-install.mjs": "8fc0444eaf068d1f07753b9ccfd9464764bd7b831b5f05a7485855d1c1507f1b"
+  },
+  "analysisTools": {
+    "analyze.mjs": "781d5d5707945332509b5dc5cabbf1ab8ba13169561b89098770c1ceb9c28530",
+    "compare.mjs": "01b70b45fa4a133e9c4e560ba9e38b653f239cabcb8ab493b4a0aa07b50296a9"
+  },
+  "taskset2": {
+    "FROZEN.json": "d2223e39cd4ff351255dbe651c17ac9cd2eba49d1586d8ba2219c487c74690ec",
+    "tasks-dev.json": "6a6935c3a3a9d91714a764b99aff73be8d3530ccb1c103fb0b87058e1852645f",
+    "main-prompt-dev.txt": "a51ad3254a837b88fe2fb99e6776df03c6267dad29b20d6a7528cabf97a24b2d",
+    "checkers/check.mjs": "90057d671587fd87960d669e2f46239a7e34249e6331c749913db6c65b6a749f"
+  },
+  "baseRegistry": "777082e9b4c43cc46f1f6314a008ac9a4e17bb84857a9a9fb96563916c9d9de5"
+}

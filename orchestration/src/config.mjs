@@ -2,10 +2,11 @@ import fs from 'node:fs/promises';
 import {safetyDefaults,applySafetyEnvironment,validateSafety,readPrivateEnv} from './safety.mjs';
 import path from 'node:path';
 import { assert, object, within, readJSON } from './util.mjs';
-import { defaultRegistry, validateRegistry, applyModelEnvironment } from './catalog.mjs';
+import { defaultRegistry, validateRegistry, applyModelEnvironment, SLOTS } from './catalog.mjs';
 import { kernelDefaults, mergeKernel, validateKernel, MODES, PROVIDERS } from './kernel/kernel.mjs';
 import { RETRIEVAL_MODES, skillRequests } from './kernel/skills.mjs';
 import { OPENAI_TIMEOUT_MIN_MS, OPENAI_TIMEOUT_MAX_MS } from './kernel/judges.mjs';
+import { validateAdaptive, adaptiveSettings, adaptiveDefaults } from './observed.mjs';
 export function defaults(home) {
   return {
     schema: 4, mode: 'shadow', safety:safetyDefaults(), enabledRuntimes: ['claude','codex'],
@@ -15,8 +16,8 @@ export function defaults(home) {
     requiredDocuments:[], maxDocuments:20, maxTaskChars:6000, maxContextChars:3500,
     nativeProfiles:true, customAgents:'preserve',
     registry:defaultRegistry(), installedProfiles:{claude:{},codex:{}},
-    optimization:{objective:'balanced',jevSelectProfile:true,maxCandidates:8,selectionConfidence:.65,selectionMargin:.15,
-      routeDeadlineMs:3000,maxRetryEscalations:2,minimumSamples:30,qualityFloor:.85,nonInferiorityTolerance:.02,objectiveSlack:.08,
+    optimization:{objective:'balanced',adaptive:adaptiveDefaults(),keepNativeFrom:'standard',raiseOnUncertainty:false,jevSelectProfile:false,maxCandidates:8,selectionConfidence:.65,selectionMargin:.15,
+      routeDeadlineMs:3000,maxRetryEscalations:3,minimumSamples:30,qualityFloor:.85,nonInferiorityTolerance:.02,objectiveSlack:.08,
       evidenceTtlDays:30,requiredContextTokens:null,evaluationContext:'native-default-unvalidated',requireConfirmedAvailability:true},
     circuit:{failureThreshold:3,cooldownMs:60000,maxRequestsPerSession:100},
     kernel:kernelDefaults(),
@@ -62,6 +63,10 @@ export function validateConfig(c) {
   for(const k of ['selectionConfidence','selectionMargin','qualityFloor','nonInferiorityTolerance','objectiveSlack'])
     assert(typeof o[k]==='number'&&Number.isFinite(o[k])&&o[k]>=0&&o[k]<=1,`INVALID_OPTIMIZATION_${k}`);
   assert(typeof o.jevSelectProfile==='boolean'&&typeof o.requireConfirmedAvailability==='boolean','INVALID_OPTIMIZATION_SWITCH');
+  // Both are optional so that a config written before they existed stays valid.
+  assert(o.keepNativeFrom==null||SLOTS.includes(o.keepNativeFrom),'INVALID_OPTIMIZATION_keepNativeFrom');
+  assert(o.raiseOnUncertainty===undefined||typeof o.raiseOnUncertainty==='boolean','INVALID_OPTIMIZATION_raiseOnUncertainty');
+  validateAdaptive(o.adaptive);
   assert(typeof o.evaluationContext==='string'&&o.evaluationContext.length>0&&o.evaluationContext.length<=200,'INVALID_EVALUATION_CONTEXT');
   assert(object(c.installedProfiles),'INSTALLED_PROFILE_REGISTRY_REQUIRED');
   assert(object(c.circuit)&&Number.isInteger(c.circuit.failureThreshold)&&c.circuit.failureThreshold>=1&&c.circuit.failureThreshold<=10,'INVALID_CIRCUIT');
@@ -208,13 +213,19 @@ export async function loadConfig(file, env=process.env) {
   if(get('JEV_READ_ADVICE')) {assert(['true','false'].includes(get('JEV_READ_ADVICE')),'INVALID_READ_ADVICE');c.readAdvice=get('JEV_READ_ADVICE')==='true';}
   applyModelEnvironment(c,new Proxy({}, {get:(_,key)=>get(key)}));
   applyKernelEnvironment(c,get);
+  if(get('JEV_ADAPTIVE_MODE'))c.optimization.adaptive={...adaptiveSettings(c),mode:get('JEV_ADAPTIVE_MODE')};
+  if(get('JEV_KEEP_NATIVE_FROM'))c.optimization.keepNativeFrom=get('JEV_KEEP_NATIVE_FROM')==='off'?null:get('JEV_KEEP_NATIVE_FROM');
+  if(get('JEV_RAISE_ON_UNCERTAINTY')){assert(['true','false'].includes(get('JEV_RAISE_ON_UNCERTAINTY')),'INVALID_OPTIMIZATION_raiseOnUncertainty');c.optimization.raiseOnUncertainty=get('JEV_RAISE_ON_UNCERTAINTY')==='true';}
   if(get('JEV_OBJECTIVE'))c.optimization.objective=get('JEV_OBJECTIVE');
   if(get('JEV_EVALUATION_CONTEXT'))c.optimization.evaluationContext=get('JEV_EVALUATION_CONTEXT');
   validateConfig(c);
   const runtimeEnv={...env};
   for(const key of ['JEV_CONTROLLER_CRITIQUE','JEV_OTEL_ENABLED','JEV_OTEL_ENDPOINT','JEV_OTEL_PROJECT_ID','JEV_OTEL_INGEST_TOKEN',
     'OTEL_RESOURCE_ATTRIBUTES','OTEL_EXPORTER_OTLP_HEADERS','OPENAI_API_KEY'])if(get(key))runtimeEnv[key]=get(key);
-  return {config:c,apiKey:get('TYPESAFE_API_KEY')||'',runtimeEnv};
+  // The key in the private .env wins over the ambient one. That file is what the installer wrote and the doctor
+  // checks; a hook inherits whatever shell or app started the session, and a stale exported key there turned
+  // every routed delegation of such a session into HTTP 401. The ambient key is used only when the file has none.
+  return {config:c,apiKey:disk.TYPESAFE_API_KEY?.trim()||env.TYPESAFE_API_KEY?.trim()||'',runtimeEnv};
 }
 export async function projectFor(config,cwd) {
   if(typeof cwd!=='string'||!path.isAbsolute(cwd))return null;

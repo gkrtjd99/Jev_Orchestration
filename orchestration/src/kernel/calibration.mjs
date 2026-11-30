@@ -25,10 +25,9 @@ function argmax(p) {
  *   external-verification-with-load  the skill was loaded AND the task passed the user's external convention
  *                                    check. Still weak for "was the skill needed": the pass is not attributed
  *                                    to the skill. One-sided: it only ever says true.
- *   external-verification            a user-supplied external check passed, so the outcome is 'complete'.
- *                                    Verified, but one-sided: a failed check is left unlabelled, so every
- *                                    label of this source is 'complete' and accuracy over them is recall on
- *                                    'complete', not accuracy.
+ *   external-verification            the result of a user-supplied external check, for the report judge's
+ *                                    "is the work finished" answer: true when the check passed, false when it
+ *                                    failed. Verified, and it says both.
  * Any other source (labels attached by hand) is 'unclassified': this code cannot vouch for it either way.
  *
  * decisionInfluenced: the "-after-injection" variants are written when the subagent's prompt carried the skills
@@ -43,7 +42,7 @@ export const LABEL_SOURCES = Object.freeze({
   'observed-load-after-injection': Object.freeze({ strength: 'weak', oneSided: false, decisionInfluenced: true }),
   'external-verification-with-load': Object.freeze({ strength: 'weak', oneSided: true, decisionInfluenced: false }),
   'external-verification-with-load-after-injection': Object.freeze({ strength: 'weak', oneSided: true, decisionInfluenced: true }),
-  'external-verification': Object.freeze({ strength: 'verified', oneSided: true, decisionInfluenced: null }),
+  'external-verification': Object.freeze({ strength: 'verified', oneSided: false, decisionInfluenced: null }),
 });
 export const labelSourceInfo = source => (Object.hasOwn(LABEL_SOURCES, source) ? LABEL_SOURCES[source] : { strength: 'unclassified', oneSided: null, decisionInfluenced: null });
 

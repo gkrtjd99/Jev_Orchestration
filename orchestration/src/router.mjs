@@ -1,10 +1,12 @@
 import { performance } from 'node:perf_hooks';
 import { taskFeatures, taskClass, eligibleProfiles, optimizeCandidates, summarizeEvidence, candidateRubric, ROUTER_VERSION } from './optimizer.mjs';
-import { registryFingerprint } from './catalog.mjs';
+import { registryFingerprint, SLOTS } from './catalog.mjs';
 import { recoveryCandidates } from './recovery.mjs';
 import { readEvidence } from './feedback.mjs';
+import { adaptiveSettings, adaptiveStart, readObserved, exploreDraw } from './observed.mjs';
 import { routeQuestions, selectionQuestions } from './questions.mjs';
 import { hash, redact } from './util.mjs';
+import { stepSignature, taskTextSignature } from './plan-context.mjs';
 
 export function finalizeRoute(profile,features,docs,result,config,extra={}) {
   return {role:features.role,tier:profile.slot,model:profile.model,backend:profile.backend,effort:profile.effort,
@@ -15,7 +17,9 @@ export function finalizeRoute(profile,features,docs,result,config,extra={}) {
     proposed:{model:profile.model,effort:profile.effort},effective:{status:'not_observed'},
     registryFingerprint:registryFingerprint(config.registry),routerVersion:ROUTER_VERSION,...extra};
 }
-export async function routeTask({state,docs,delegation,config,runtime,project,client,scope,evidence:providedEvidence}) {
+/** From this probability on, a delegation is taken as the continuation of the open failed attempt. */
+export const CONTINUATION_MIN=0.7;
+export async function routeTask({state,docs,delegation,config,runtime,project,client,scope,evidence:providedEvidence,step=null,openRetry=null,observed:providedObserved=null,explore=true}) {
   const began=performance.now();
   if(delegation.text.length>config.maxTaskChars)return {deferred:true,reason:'task_exceeds_safe_classification_budget',stageCount:0};
   // A decision kernel exposes per-point judges; a plain client answers every point itself.
@@ -26,15 +30,19 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
   // One total budget for the classification stage, however many judges the point chains.
   // A kernel sizes it from the point's own judges (a per-provider timeout may exceed config.timeoutMs);
   // the route deadline is the ceiling either way.
-  const classify=await classifier.evaluate(state,routeQuestions(docs),scope,
+  const classify=await classifier.evaluate(state,routeQuestions(docs,{continuation:!!openRetry}),scope,
     {timeoutMs:client.budget?.('delegation.classify',config.optimization.routeDeadlineMs)??Math.min(config.timeoutMs,config.optimization.routeDeadlineMs)});
   // A shadow point is logged only: its answer must not steer a native call.
   if(classify.apply===false)return {deferred:true,reason:'classification_point_shadow_only',stageCount:1};
   const features=taskFeatures(classify.response,delegation,config);
   // Missing information is not cured by spending more on a model.
-  if(features.information==='missing'&&!features.uncertain)return {deferred:true,reason:'gather_missing_context',features,stageCount:1};
+  if(features.information==='missing'&&!features.informationUnclear)return {deferred:true,reason:'gather_missing_context',features,stageCount:1};
   const eligibility=eligibleProfiles(config.registry,runtime,features,config,{contextTokens:config.optimization.requiredContextTokens});
-  const recovery=recoveryCandidates(eligibility.candidates,state.retry,config,runtime);
+  // The same job in other words: a failed attempt is open, this delegation does not repeat its text, and the judge
+  // reads it as another attempt at that work or the rest of it. It is then routed, and filed, as that task's retry.
+  const continued=!state.retry&&!!openRetry&&classify.response.answers.continuation?.noul>=CONTINUATION_MIN;
+  const retry=state.retry||(continued?openRetry:null);
+  const recovery=recoveryCandidates(eligibility.candidates,retry,config,runtime);
   eligibility.candidates=recovery.candidates;
   if(recovery.deferred)return {deferred:true,reason:recovery.action,features,stageCount:1};
   if(!eligibility.candidates.length)return {deferred:true,reason:'no_compatible_profile',features,stageCount:1};
@@ -43,6 +51,24 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
     context:config.optimization.evaluationContext,projectHash:hash(project),classKey:taskClass(features),ttlDays:config.optimization.evidenceTtlDays});
   const options=optimizeCandidates(eligibility.candidates,statistics,config.optimization);
   let selected=options.baseline,reason=options.basis,stageCount=1,selector=null,profileDecisionId=null;
+  // Self-adjusting start (observed.mjs): only for a first attempt, and only when imported evidence has not
+  // already measured the candidates. A failed trial of a lower tier is taken back up by the effort ladder.
+  let adaptive=null;
+  const settings=adaptiveSettings(config);
+  if(settings.mode==='active'&&recovery.action==='none'&&options.basis!=='observed_quality_gated'){
+    let seen={};try{seen=providedObserved||await readObserved(config);}catch{/* routing goes on without the record */}
+    const starts=eligibility.candidates.filter(p=>p.start).sort((a,b)=>a.policyDistance-b.policyDistance);
+    // explore=false (a route asked for a Workflow's agent() call): no trial one tier lower, because no report or
+    // failure of that agent comes back to correct it. Starts measured from observations still apply.
+    const choice=adaptiveStart({starts,lower:eligibility.lower,features,observed:seen,settings,draw:explore?exploreDraw(delegation.text):1});
+    if(choice.action!=='none'){selected=choice.profile;reason=choice.action;adaptive={action:choice.action,...choice.basis};options.pool=[choice.profile];}
+  }
+  // optimization.keepNativeFrom: a first attempt whose selected tier is at or above this one is not routed at all.
+  // The native call goes on exactly as Main wrote it; routing then only ever moves work DOWN to a cheaper tier.
+  // A retry is still routed, so the effort ladder keeps working for a task that failed lower down.
+  const keepFrom=config.optimization.keepNativeFrom===undefined?'standard':config.optimization.keepNativeFrom; // null turns it off
+  if(keepFrom&&recovery.action==='none'&&SLOTS.indexOf(selected.slot)>=SLOTS.indexOf(keepFrom))
+    return {deferred:true,reason:'kept_native_tier',features,stageCount:1};
   const remaining=config.optimization.routeDeadlineMs-(performance.now()-began);
   const mechanicalFastPath=features.reasoning==='mechanical'&&features.complexity==='small'&&features.risk==='normal'&&!features.uncertain;
   if(mechanicalFastPath)reason='bounded_mechanical_policy_fast_path';
@@ -78,7 +104,9 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
   } else if(remaining<100)reason='route_deadline_incumbent';
   const route=finalizeRoute(selected,features,docs,classify.response,config,{decisionReason:reason,
     optimizationBasis:options.basis,recoveryAction:recovery.action,evidence:statistics[selected.profileId]||null,selector,
-    policyTarget:eligibility.target,stageCount,taskSignature:hash([state.promptRevision||'',state.planRevision||'',delegation.text]),
+    policyTarget:eligibility.target,stageCount,
+    // A delegation that names a plan step is filed under the step, so its next attempt is recognised even when the task text or the plan changed.
+    taskSignature:step?stepSignature(state.promptRevision,step):continued?openRetry.signature:taskTextSignature(delegation.text),...(step?{step}:{}),...(continued?{continued:true}:{}),...(adaptive?{adaptive}:{}),
     classification:{role:features.role,complexity:features.complexity,reasoning:features.reasoning,information:features.information},
     candidateIds:options.pool.map(p=>p.profileId),projectHash:hash(project),evaluationContext:config.optimization.evaluationContext});
   route.decisionId=hash({scope,task:state.task,profile:route.profile,registry:route.registryFingerprint,evidence:observed.revision,version:ROUTER_VERSION});

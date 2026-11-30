@@ -23,6 +23,25 @@ test('reinstall is idempotent and does not duplicate hooks',async t=>{
  const f=await fixture(t);await install({home:f.home,project:f.project,yes:true});const before=await fs.readFile(path.join(f.home,'.claude','settings.json'),'utf8');
  const r=await install({home:f.home,project:f.project,yes:true});assert.equal(r.files.length,0);assert.equal(await fs.readFile(path.join(f.home,'.claude','settings.json'),'utf8'),before);
 });
+// 3.3.0: an installation that stored a registry with a light effort below the default start keeps it on reinstall (no silent migration); the
+// installer only reports it. A default install reports nothing.
+test('reinstall over a stored registry with a light effort below the default start keeps it and reports it',async t=>{
+ const f=await fixture(t);const fresh=await install({home:f.home,project:f.project,runtime:'claude',yes:true});assert.equal(fresh.notices,undefined);
+ const old=defaultRegistry();for(const m of old.models.filter(x=>x.slot==='light')){m.effortByIntent.brief='medium';m.supportedEfforts=['medium',...m.supportedEfforts];}
+ const registryFile=path.join(f.root,'old-registry.json');await writeJSON(registryFile,old);
+ const first=await install({home:f.home,project:f.project,runtime:'claude',yes:true,registryFile});
+ assert.deepEqual(first.notices,[{code:'LIGHT_EFFORT_BELOW_XHIGH',models:['claude-light']}]);
+ const again=await install({home:f.home,project:f.project,runtime:'claude',yes:true});
+ assert.deepEqual(again.notices,first.notices);assert.equal(again.files.length,0);
+ const c=await readJSON(path.join(f.home,'.config','jev-hooks','config.json'));
+ assert.deepEqual(c.registry.models.find(m=>m.id==='claude-light').supportedEfforts,['medium','high','xhigh','max']);
+ const high=profileCatalog(c.registry,'claude').find(p=>p.role==='research'&&p.slot==='light'&&p.effort==='medium');
+ assert.ok(await fs.stat(c.installedProfiles.claude[high.profileId].path));
+ // Only an explicit --registry replaces it; then the light/medium profile files are removed and nothing is reported.
+ const current=path.join(f.root,'current-registry.json');await writeJSON(current,defaultRegistry());
+ const updated=await install({home:f.home,project:f.project,runtime:'claude',yes:true,registryFile:current});
+ assert.equal(updated.notices,undefined);await assert.rejects(fs.stat(c.installedProfiles.claude[high.profileId].path),e=>e.code==='ENOENT');
+});
 test('new allowed project extends config without importing its config',async t=>{
  const f=await fixture(t);await install({home:f.home,project:f.project,yes:true});const other=path.join(f.root,'other');await fs.mkdir(other);
  await install({home:f.home,project:other,runtime:'claude',yes:true});const c=await readJSON(path.join(f.home,'.config','jev-hooks','config.json'));assert.ok(c.allowedProjects.includes(f.project)&&c.allowedProjects.includes(other));assert.deepEqual(c.enabledRuntimes,['claude','codex']);
@@ -35,8 +54,8 @@ test('role model values come from explicit env example, never original reference
  assert.equal((await fs.stat(path.join(f.home,'.config','jev-hooks','.env'))).mode&0o777,0o600);
 });
 test('native profile name collision fails before any installation writes',async t=>{
- const f=await fixture(t);await fs.mkdir(path.join(f.home,'.claude','agents'),{recursive:true});await fs.writeFile(path.join(f.home,'.claude','agents',profileCatalog(defaultRegistry(),'claude').find(p=>p.role==='research'&&p.slot==='light'&&p.effort==='high').profileId+'.md'),'user-owned');
- await assert.rejects(install({home:f.home,project:f.project,yes:true}),/COLLISION/);await assert.rejects(fs.stat(path.join(f.home,'.codex')),e=>e.code==='ENOENT');assert.equal(await fs.readFile(path.join(f.home,'.claude','agents',profileCatalog(defaultRegistry(),'claude').find(p=>p.role==='research'&&p.slot==='light'&&p.effort==='high').profileId+'.md'),'utf8'),'user-owned');
+ const f=await fixture(t);await fs.mkdir(path.join(f.home,'.claude','agents'),{recursive:true});await fs.writeFile(path.join(f.home,'.claude','agents',profileCatalog(defaultRegistry(),'claude').find(p=>p.role==='research'&&p.slot==='light'&&p.effort==='xhigh').profileId+'.md'),'user-owned');
+ await assert.rejects(install({home:f.home,project:f.project,yes:true}),/COLLISION/);await assert.rejects(fs.stat(path.join(f.home,'.codex')),e=>e.code==='ENOENT');assert.equal(await fs.readFile(path.join(f.home,'.claude','agents',profileCatalog(defaultRegistry(),'claude').find(p=>p.role==='research'&&p.slot==='light'&&p.effort==='xhigh').profileId+'.md'),'utf8'),'user-owned');
 });
 test('malformed existing settings fail rather than resetting them',async t=>{
  const f=await fixture(t);await fs.mkdir(path.join(f.home,'.claude'));const p=path.join(f.home,'.claude','settings.json');await fs.writeFile(p,'{INVALID');await assert.rejects(install({home:f.home,project:f.project,yes:true}));assert.equal(await fs.readFile(p,'utf8'),'{INVALID');
@@ -47,7 +66,7 @@ test('symlinked settings are not overwritten',async t=>{
 test('uninstall preserves unrelated hooks and user edits to owned agent definitions',async t=>{
  const f=await fixture(t);await install({home:f.home,project:f.project,yes:true});
  const file=path.join(f.home,'.claude','settings.json');const c=await readJSON(file);c.model='keep';c.hooks.PreToolUse.push({matcher:'Read',hooks:[{type:'command',command:'keep-this'}]});await writeJSON(file,c);
- const own=path.join(f.home,'.claude','agents',profileCatalog(defaultRegistry(),'claude').find(p=>p.role==='research'&&p.slot==='light'&&p.effort==='high').profileId+'.md');await fs.appendFile(own,'user-edit');const r=await uninstall(f.home,true);assert.ok(r.preservedEditedFiles.includes(own));
+ const own=path.join(f.home,'.claude','agents',profileCatalog(defaultRegistry(),'claude').find(p=>p.role==='research'&&p.slot==='light'&&p.effort==='xhigh').profileId+'.md');await fs.appendFile(own,'user-edit');const r=await uninstall(f.home,true);assert.ok(r.preservedEditedFiles.includes(own));
  const x=await readJSON(file);assert.equal(x.model,'keep');assert.equal(x.hooks.PreToolUse.length,1);assert.equal(x.hooks.PreToolUse[0].hooks[0].command,'keep-this');assert.ok(await fs.stat(path.join(f.home,'.config','jev-hooks','.env')));
 });
 test('own native profiles reduce reader permissions instead of elevating writers',()=>{

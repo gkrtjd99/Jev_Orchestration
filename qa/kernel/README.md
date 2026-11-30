@@ -1,5 +1,7 @@
 # Decision kernel 평가 러너
 
+> 과제 묶음(`taskset-*`, `routing-exp`)의 held-out 과제, 숨겨진 검사, 답안은 공개 저장소에 없습니다. 무엇이 빠졌고 무엇이 그 때문에 동작하지 않는지는 [PRIVATE.ko.md](PRIVATE.ko.md)에 있습니다.
+
 `run-eval.mjs`는 `orchestration/src`의 **실제 제품 코드**(`createKernel`, `DecisionLog`, `loadSkillCatalog`, `selectSkills`, `skillContext`, `localSkillResolver`, `supervisorQuestions`, `supervisorAdvice`, `calibrationReport`, `defaults`)를 그대로 불러 `qa/kernel/data`의 합성 데이터로 skill 라우팅(`delegation.skills`)과 supervisor(`supervisor.outcome`)를 측정합니다. 판단 로직을 다시 구현하지 않습니다. 러너가 직접 계산하는 것은 채점과 통계뿐입니다.
 
 ## 실행

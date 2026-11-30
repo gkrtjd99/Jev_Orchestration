@@ -20,7 +20,7 @@
 | `delegation.classify` | active | 위임 작업의 역할·범위·위험·추론 수준·정보 충분성·문서 필요 | 위임 `PreToolUse` |
 | `delegation.profile` | active | 허용된 모델×effort 후보 중 프로필 선택 또는 보류 | 위임 `PreToolUse` |
 | `delegation.skills` | **off** | worker가 시작 전에 읽을 skill (load / consider) | 위임 `PreToolUse`, 분류와 병렬 |
-| `supervisor.outcome` | **off** | worker 보고의 분류(`complete`/`retry`/`replan`/`escalate`)와 근거 수준 | 보고가 응답에 들어 오는 runtime은 위임 `PostToolUse`, 비동기로 실행하는 runtime은 `SubagentHandback` `PostToolUse`. [Supervisor](#supervisor-supervisoroutcome) |
+| `supervisor.outcome` | **off** | worker 보고에 대한 예/아니오 세 가지(끝났는가, 막혔는가, 과제를 다시 짜야 하는가)와 근거 수준 | 보고가 응답에 들어 오는 runtime은 위임 `PostToolUse`, 비동기로 실행하는 runtime은 `SubagentHandback` `PostToolUse`. [Supervisor](#supervisor-supervisoroutcome) |
 | `failure.classify` | active | 실패한 위임의 실패 범주 | 위임 `PostToolUse`/`PostToolUseFailure` (실패 응답) |
 | `read.advice` | active | 읽으려는 문서의 종류와 읽기 방식 힌트 | Read `PreToolUse` |
 
@@ -380,14 +380,18 @@ node orchestration/scripts/skills.mjs --project /abs/project --task "..." \
 
 ## Supervisor (`supervisor.outcome`)
 
-worker가 돌려준 **보고 텍스트만** 읽고 두 가지를 묻습니다.
+worker가 돌려준 **보고 텍스트만** 읽고 네 가지를 묻습니다. 판정은 모두 예/아니오입니다.
 
 | 질문 | 형태 | 값 |
 |---|---|---|
-| `outcome` | choice | `complete`, `retry`, `replan`, `escalate` |
+| `finished` | noul | 보고가 맡은 일이 끝났음을 보여 주는가 |
+| `blocked` | noul | 작업자가 스스로 풀 수 없는 것(권한, 빠진 자료, 사람의 결정)에 막혔는가 |
+| `reframe` | noul | 과제 자체(요구 사항, 범위, 나눈 방식)를 다시 짜야 하는가 |
 | `evidence` | score | 0 근거 없음 / 1 부분적 / 2 구체적(변경 파일과 실행한 검사·결과) |
 
-**조언만 합니다.** 재시도, respawn, 차단, 권한 변경을 하지 않습니다. 표시 문구에도 "보고 텍스트에 대한 판단이지 작업에 대한 판단이 아니다"와 "Main이 실제 근거를 확인해야 한다"가 들어갑니다.
+결과 이름(`complete`/`retry`/`replan`/`escalate`)은 Jev에게 고르게 하지 않고 세 답에서 코드가 만듭니다(`supervisor.mjs`의 `reportOutcome`): 끝난 만큼 `complete`, 끝나지 않은 몫 가운데 막힌 만큼 `escalate`, 다시 짜야 하는 만큼 `replan`, 둘 다 아닌 만큼 `retry`이고, 가장 큰 몫이 이름과 확신이 됩니다. 넷 중 하나를 고르게 했을 때는 끝나지 않은 보고가 `retry`·`replan`·`escalate`에 모두 걸쳐 확률이 갈렸고, 실제 세션에서 분명히 미완료인 보고의 확신이 0.25~0.59로 나왔습니다. 합성 보고 90건 측정(2026-11-28)에서 미완료 보고 30건이 모두 실패로 기록되었고, 완료·재계획·상위 판단 보고 60건은 한 건도 실패로 기록되지 않았습니다. 재계획 보고 18건 중 5건은 이름이 `escalate`로 붙었습니다(두 답이 함께 높음). 둘 다 실패로 기록하지 않으므로 동작은 같습니다.
+
+**조언만 합니다.** 재시도, respawn, 차단, 권한 변경을 하지 않습니다. 단, `active`일 때는 **다음 위임의 등급 선택에 쓰이는 실패 기록**을 남깁니다: 계획 단계의 완료 목표를 보여 주지 못한 보고, 또는 단계가 없는 위임에서 분명히 끝나지 않았고(`finished` 0.3 이하) 막힌 것도 다시 짤 일도 아닌 보고입니다([SETUP의 "단계와 완료 목표"](SETUP.ko.md)). 기록만 하고 아무것도 다시 실행하지 않으며, `shadow`에서는 기록하지 않습니다. 표시 문구에도 "보고 텍스트에 대한 판단이지 작업에 대한 판단이 아니다"와 "Main이 실제 근거를 확인해야 한다"가 들어갑니다.
 
 판정 대상은 좁습니다. 아래를 모두 만족해야 judge를 호출합니다.
 
@@ -672,12 +676,12 @@ $C --task-hash 과제글.txt                                       # 검증 파�
 | `observed-load-after-injection` | 위 두 질문 | 같음 | **약함**, **판정의 영향을 받음** | prompt에 **그 판정이 만든 블록이 있던** 위임. 블록이 "이 skill을 load하라"고 하므로 load는 일부 판정이 만든 결과입니다. 이 라벨로 임계값을 맞추면 judge가 이미 고르는 것을 보상하게 됩니다 |
 | `external-verification-with-load` | `skill_<i>`, `need` | `true`만 | **약함**, 한쪽 | 블록 없는 위임에서, 그 skill이 load됐고 **그리고** 사용자의 외부 규칙 검사(`conventionPassed`)가 통과. 통과가 그 skill 덕분이라는 뜻이 아니며(귀속 없음), load되지 않았거나 검사가 실패한 경우에는 라벨을 쓰지 않습니다 |
 | `external-verification-with-load-after-injection` | 같음 | `true`만 | **약함**, 한쪽, **판정의 영향을 받음** | 같은 조건, 블록이 있던 위임 |
-| `external-verification` | `supervisor.outcome`의 `outcome` | `complete`만 | **검증됨**, 한쪽 | 외부 검증이 통과한 과제. **실패한 검증은 라벨을 쓰지 않습니다.** 실패는 `retry`·`replan`·`escalate` 중 무엇인지 알려 주지 않기 때문입니다. 그래서 이 출처의 라벨은 전부 `complete`이고, 그 위의 정확도는 "`complete`에 대한 재현율"이지 정확도가 아닙니다 |
+| `external-verification` | `supervisor.outcome`의 `finished` | 참·거짓 | **검증됨**, 양쪽 | 외부 검증 결과. 통과하면 `finished`의 정답이 참, 실패하면 거짓입니다. 질문이 "끝났는가"이므로 실패한 검증도 라벨이 됩니다. 결과가 정정되면 앞선 라벨을 회수하고 새 값을 씁니다 |
 | 그 밖(손으로 붙인 라벨) | 임의 | 임의 | **미분류** | 이 코드가 보증하지 않습니다 |
 
 **임계값을 볼 때 쓸 수 있는 라벨은 `observed-load`뿐입니다**(그것도 약한 라벨입니다). `-after-injection` 출처는 판정이 서브에이전트에게 할 일을 알려 준 뒤의 행동이라, 보고서에서 `--exclude-source observed-load-after-injection,external-verification-with-load-after-injection`으로 빼거나 `--source observed-load`로 따로 봐야 합니다. 블록 없는 라벨을 모으는 방법은 skill 지점을 `shadow`로 두는 것입니다. 블록이 있었는지 알 수 없는 기록(첫 prompt를 찾지 못함)에서는 라벨을 쓰지 않습니다(`skills_block_presence_unknown`).
 
-라벨을 쓰지 않는 경우는 이유별로 셉니다(`labels.unlabelled`): 위임을 대화 기록에 잇지 못함(`delegation_not_joined`), 질문→skill 대응을 증명할 수 없음(`skills_question_mapping_unproven`), 그 결정이 실행된 호출에 적용되지 않음(`skills_decision_not_applied_to_launched_call`), 반복 호출과 결정을 공유(`skills_decision_shared_with_repeated_call`), skill 접근이 판정 불가(`skills_access_indeterminate`), 블록 유무를 모름(`skills_block_presence_unknown`), 외부 검증 없음·실패(`supervisor_no_external_verification`, `supervisor_verification_failed_no_outcome_class`), 같은 과제의 이전 시도(`supervisor_earlier_attempt_of_task`), 이어진 agent의 이전 hand-back(`supervisor_earlier_handback`), log에 결정이 없음(`supervisor_decision_not_in_log`).
+라벨을 쓰지 않는 경우는 이유별로 셉니다(`labels.unlabelled`): 위임을 대화 기록에 잇지 못함(`delegation_not_joined`), 질문→skill 대응을 증명할 수 없음(`skills_question_mapping_unproven`), 그 결정이 실행된 호출에 적용되지 않음(`skills_decision_not_applied_to_launched_call`), 반복 호출과 결정을 공유(`skills_decision_shared_with_repeated_call`), skill 접근이 판정 불가(`skills_access_indeterminate`), 블록 유무를 모름(`skills_block_presence_unknown`), 외부 검증 없음(`supervisor_no_external_verification`; 실패한 검증은 이제 `finished` 거짓 라벨이 됩니다), 같은 과제의 이전 시도(`supervisor_earlier_attempt_of_task`), 이어진 agent의 이전 hand-back(`supervisor_earlier_handback`), log에 결정이 없음(`supervisor_decision_not_in_log`).
 
 **같은 라벨을 두 번 쓰지 않고, 근거가 사라진 라벨은 철회합니다.** (결정, 질문, 출처)마다 현재 유효한 라벨이 하나 있습니다(가장 최근 것). 새로 계산한 결과가 그것과 같으면 쓰지 않습니다(`labels.alreadyPresent`). log는 추가 전용이라 지울 수 없으므로, 수집기가 썼던 라벨을 이번 실행이 더는 도출하지 못하면 **철회 표시**를 씁니다: 같은 결정·질문에 출처가 `<출처>:retracted`인 라벨 한 줄입니다(`labels.retracted`). calibration은 표시보다 먼저 쓰인 그 출처의 라벨을 버리고(`applyRetractions`), 표시 뒤에 다시 쓰인 라벨은 유효합니다. 철회되는 경우: 검증 결과가 통과에서 실패로 고쳐짐(`external-verification`, `…-with-load…`), 기록이 이제 판정 불가로 읽힘, 블록 유무가 달라짐. 검증 파일 없이 돌린 실행은 검증에 기댄 라벨을 철회하지 **않습니다**(없다는 것은 반박이 아닙니다). 대화 기록에 잇지 못한 위임의 라벨도 건드리지 않습니다. 손으로 `decisions.mjs --action label --source <출처>:retracted`를 붙여도 같은 효과입니다.
 
@@ -741,6 +745,7 @@ node orchestration/scripts/feedback.mjs --file <후보 파일> --accept-evidence
 | `route_not_applied`, `route_mode_unknown` | 그 위임의 route가 **적용되지 않았음**. 전역 모드가 `active`가 아니면(`shadow` 등) route는 기록만 되고 호출은 Main이 발행한 그대로 실행됩니다. 그런 실행을 route의 프로필 실적으로 적지 않습니다. route 이벤트에 모드가 없으면 `route_mode_unknown` |
 | `agent_type_differs_from_profile`, `agent_type_unknown` | host가 기록한 agent type이 route의 프로필이 아니거나 기록이 없음. 모델과 effort가 우연히 같아도 그 프로필의 agent 정의가 실행된 것이 아닙니다 |
 | `delegation_not_routed`, `route_fields_missing`, `task_ran_under_several_profiles`, `task_hash_unknown` | 프로필이 없거나, 필드가 빠졌거나, 같은 과제가 여러 프로필로 실행됐거나, 원래 과제 글을 알 수 없음 |
+| `no_verification_entry` | 검증 파일을 줬지만 그 과제 글(또는 호출)에 대한 항목이 없음. 예: 위임된 글이 검증 파일을 만들 때 쓴 과제 글과 한 글자라도 다름 |
 | `importer_refuses:<코드>` | `--config`가 있을 때 가져오기 검증을 미리 돌려 본 결과. `STALE_EVIDENCE_PROFILE`은 지금 registry가 정의하는 프로필의 fingerprint가 세션 때의 것과 다르다는 뜻입니다(모델·effort·`resolvesTo` 선언 등 registry 항목이 바뀜). 이 이유는 다른 이유가 있어도 함께 셉니다 |
 
 행의 각 필드: `taskId`는 `taskHash`(과제 글이 같으면 같은 단위), `taskClass`·`projectHash`·`profileId`·`profileFingerprint`는 route에서, `effective`는 host 기록에서(`source: native-transcript`), `verification`은 검증 파일에서(`source: independent-validator`), `createdAt`은 서브에이전트 마지막 행의 시각입니다. `accounting: all-attempts-including-failures-and-router`는 다음을 뜻합니다. `attempts`는 그 과제의 **모든 `Agent` 호출 수**(거부된 호출 포함)이고, `durationMs`는 Main이 첫 호출을 발행한 시각부터 서브에이전트의 마지막 행까지(라우팅 hook, 거부, 재발행 왕복이 모두 안에 들어감)를 그 과제의 위임들에 대해 더하고, 서브에이전트가 끝난 뒤의 보고 판정 시간(decision log의 `latencyMs`)을 더한 값입니다. 이 중 하나라도 잴 수 없으면 행을 만들지 않습니다. 포함하지 **않는** 것: hand-back 뒤 Main이 보고를 읽는 turn, Post hook의 파일 입출력.
@@ -804,7 +809,9 @@ Claude의 native 서브에이전트 프로필은 모델을 별칭(`opus`, `sonne
 
 ### 요약과 관찰 보고서
 
-수집 명령은 JSON 요약을 출력합니다: 본 위임·이은 위임·못 이은 이유, 지점·출처별로 쓴 라벨 수(`labels.written`)·철회한 수(`labels.retracted`)·쓰지 않은 이유(`labels.unlabelled`)·판정 불가 접근의 종류(`labels.indeterminateAccess`), 질문 대응 결과(`skillQuestionMapping`), 관찰 기록 수, 평가 행 수(`evaluations.produced`, 일치 종류별 `producedByModelMatch`)와 보류 이유, 모델 일치 요약(`modelMatch`: 라우팅되고 이어진 위임의 종류별 수, 선언되지 않은 채 기록된 id의 목록 `undeclared`, host가 알려 준 모델 id와 서브에이전트 기록의 대조 결과 `resolvedModelCheck`), 검증 항목의 일치 수, 종류별 경고 수, 본 host 형태(`host.versions` 등), 위임 색인(`delegationIndex`: 해시만).
+`--dry-run`에서는 아무것도 쓰지 않으므로 `labels.written`, `labels.retracted`, `observations.written`이 비어 있고, 실제 실행이 쓸 수는 `labels.wouldWrite`, `labels.wouldRetract`, `observations.wouldWrite`에 따로 나옵니다(dry run에만 있는 필드). 검증 파일을 준 실행(항목이 0개인 파일 포함, `verification.given`이 true)에서는 검증 항목이 없는 과제도 `no_verification_entry`로 보류 수에 들어가므로 `produced + withheldTasks = tasks.seen`입니다. 검증 파일이 없으면 행을 만들려는 시도 자체가 없어 `withheldTasks`는 0이고, 그 과제들은 `tasks.withoutVerification`에만 나옵니다. 이 과제 수는 위임 수처럼 선택된 세션마다 더하므로, 한 기록의 호출이 여러 세션 상태에서 발견되면(경고 `transcript_calls_found_in_several_sessions`) 그만큼 불어납니다(`outcome-collector-5`부터. 그 전에는 검증 항목이 없는 과제가 어디에도 세어지지 않았고 dry run의 수가 `written`에 나왔습니다).
+
+수집 명령은 JSON 요약을 출력합니다: 본 위임·이은 위임·못 이은 이유, 지점·출처별로 쓴 라벨 수(`labels.written`)·철회한 수(`labels.retracted`)·쓰지 않은 이유(`labels.unlabelled`)·판정 불가 접근의 종류(`labels.indeterminateAccess`), 질문 대응 결과(`skillQuestionMapping`), 관찰 기록 수, 평가 행 수(`evaluations.produced`, 일치 종류별 `producedByModelMatch`)와 보류한 과제 수·이유(`withheldTasks`, `withheld`), 위임된 과제 글의 수와 그중 검증 항목이 없는 수(`evaluations.tasks.seen`, `withoutVerification`), 모델 일치 요약(`modelMatch`: 라우팅되고 이어진 위임의 종류별 수, 선언되지 않은 채 기록된 id의 목록 `undeclared`, host가 알려 준 모델 id와 서브에이전트 기록의 대조 결과 `resolvedModelCheck`), 검증 항목의 일치 수, 종류별 경고 수, 본 host 형태(`host.versions` 등), 위임 색인(`delegationIndex`: 해시만).
 
 `--report`는 관찰 기록(위임마다 최신 줄)을 요약합니다. **서술만 하고 아무것도 판정하지 않습니다.** 요청 대 실제 일치율(프로필, 모델 `exact`/`declared`/`declaredNotInForce`/`aliasUndeclared`/`mismatch`와 `acceptedRate`, effort. `acceptedRate`는 `exact`+`declared`의 비율로, **모델 id 비교만의 결과**입니다. 세션 때 유효했던 선언으로 비교하므로 선언 전 세션은 들어가지 않지만, 행이 되려면 검증 결과·context 등 나머지 조건도 필요하므로 "가져올 수 있는 행의 비율"은 아닙니다), 프로필별 위임 수와 검증 통과율(검증이 없으면 `null`), 위임당 평균 토큰·turn·tool 호출·시간(값이 있는 기록 수 `measured`와 함께), judge 요청 수, judge 토큰 비중(decision log에 `usage`가 없으면 `null`), 라우팅 hook 시간이 end-to-end 시간에서 차지하는 비중, 그리고 "블록이 있었나 × skill을 load했나" 교차표(판정 불가는 `loadUnknown`)입니다. `--config`로 부르면 평가 저장소의 행 수도 함께 나옵니다(`evidenceStore`: 전체, 현재/낡음, 일치 종류별 `exact`/`declared`/`unrecorded`, 프로필별, `mixedModelProfiles`).
 
@@ -876,7 +883,7 @@ Claude의 native 서브에이전트 프로필은 모델을 별칭(`opus`, `sonne
 - **`taskHash`는 추측한 과제 글을 확인하는 데 쓸 수 있습니다**(키 없는 해시). 실제 프로젝트의 관찰 기록·요약·검증 파일·평가 행을 공유하지 마세요.
 - **철회는 수집기가 다시 돌았을 때만 일어납니다.** 검증 결과를 고친 뒤 수집기를 그 세션에 다시 돌리지 않으면 옛 라벨이 남습니다. 대화 기록을 더는 구할 수 없으면 손으로 철회 표시를 붙여야 합니다.
 - **재발행 수정 이후 형태(`reissue`)의 end-to-end 수집은 실제 자료로 해 보지 못했습니다.** 재확인 세션은 대화 기록을 보관하지 않아 상태만 요약했습니다(테스트는 합성 기록으로 함). 그 세션의 supervisor 판정 3건도 외부 검증이 없어 라벨이 없습니다. `shadow` 모드 세션도 실제 자료가 없습니다(테스트만).
-- `supervisor.outcome`은 실제 자료에서 라벨이 한 건도 없습니다. `external-verification` 라벨은 통과한 과제만 생기므로, 실패 사례가 쌓이기 전에는 supervisor의 오판을 잴 수 없습니다.
+- `supervisor.outcome`은 실제 자료에서 라벨이 한 건도 없습니다. `external-verification` 라벨은 이제 통과와 실패 모두에서 생기지만(`finished`), 외부 검증 결과가 쌓이기 전에는 supervisor의 오판을 잴 수 없습니다.
 - judge 토큰은 decision log에 `usage`가 있을 때만 셉니다. 분류·프로필 판단의 id는 이 변경 이후의 `route` 이벤트에만 있습니다.
 
 ## 환경 변수
@@ -1103,12 +1110,17 @@ cd orchestration && npm run compare:default      # 또는 node scripts/compare-d
 
 - `git archive`로 kernel 이전 커밋(`005d2529`)의 `orchestration/`을 임시 디렉터리에 풀고, 같은 시나리오 코드를 이전 트리와 현재 작업 트리에 각각 별도 프로세스로 실행합니다. fixture는 두 번 모두 같은 정규 경로에 만들고 파일 시각을 고정합니다. judge는 프로세스 내부 mock이며 네트워크를 쓰지 않습니다.
 - 시나리오: hook 모드(`active`/`advisory`/`shadow`) × runtime(`claude`/`codex`) × 14개 이벤트 = 84개. 이벤트는 라우팅 9개(SessionStart, UserPromptSubmit, 위임 PreToolUse, 같은 `tool_use_id` 재호출, PostToolUse, PostToolUseFailure, Read 조언, custom agent, Workflow 경계)와 hand-back 순서 5개(비동기 접수 PostToolUse, SubagentStart, `SubagentHandback` PostToolUse, hand-back `UserPromptSubmit`, SubagentStop)입니다. 뒤의 5개는 supervisor의 hand-back 경로를 넣으면서 추가했고, 기본 설정에서는 judge를 부르지 않습니다. 이를 두 설정으로 돌립니다. `judged`는 judge 경로에 필요한 동의·capability 스위치(egress, Codex rewrite, 모델 confirmed, `readAdvice`)를 두 트리에 똑같이 켠 것이고, `untouched`는 `defaults(home)`에 프로젝트 허용 목록과 hook 모드만 넣은 것입니다. 두 설정 모두 `config.kernel`은 건드리지 않은 기본값입니다.
+- registry: 두 트리 모두 **기준 트리의 기본 registry**로 돌립니다. 모델 registry는 시나리오의 입력이지 kernel 동작이 아니기 때문입니다. 두 트리의 기본 registry 차이는 따로 비교해 `defaultRegistryDifferences`로 전부 출력하고, 이 차이만으로는 종료 코드가 바뀌지 않습니다. 3.3.0에서 기본 registry의 light가 `xhigh`·`max`만 선언하게 되면서 이 방식으로 바꿨습니다. `test/default-behavior.test.mjs`는 registry 차이가 정확히 그 4줄(`claude-light`·`codex-light`의 `effortByIntent`, `supportedEfforts`)인지 검사하므로 다른 registry 변경이 생기면 실패합니다.
 - 비교 대상: 단계별 hook 출력, judge 호출의 순서와 내용(state, questions, scope), 그 시점까지 저장된 세션 이벤트 type의 multiset. JSON 문자열로 byte 단위 비교합니다.
 - 종료 코드: `0` 일치, `1` 차이 있음(차이를 출력), `2` 실행 불가, `3` 기준 커밋 없음(git checkout이 아니거나 shallow clone). `test/default-behavior.test.mjs`가 이 스크립트를 실행하므로 `npm test`에도 포함됩니다. 기준 커밋이 없으면 그 테스트는 통과가 아니라 skip으로 보고됩니다.
 
 **실행 결과 (2026-11-25, Node v24.19.0, 기본 검색 방식 `full`과 supervisor hand-back 경로를 포함한 트리)**: hook 출력 168개(`judged` 84개 중 비어 있지 않은 것 40개, `untouched` 84개 중 42개)와 judge 호출 21건(`judged` 21, `untouched` 0)이 모두 일치했습니다. 차이 0건, 예외로 끝난 출력 0건. 이 문서를 갱신하며 HEAD `2d987ae`에서 다시 실행한 결과도 같습니다(`RESULT: IDENTICAL`, 출력 168개, judge 호출 21건, 종료 코드 0). 기본 검색 방식만 바꾼 트리(이벤트 9개, 출력 108개)에서도 차이 0건이었습니다. 변조 확인: hand-back 판정의 "지점 `off`이면 중단" 한 줄을 일부러 뺐을 때 `eventTypes` 차이 36건과 종료 코드 1이 나왔습니다(확인 후 원복). prompt 쪽의 "지점 `active`일 때만" 조건을 뺀 변조는 잡히지 않습니다. 기본 설정에서는 hand-back 기록이 만들어지지 않아 출력과 이벤트가 같고, 달라지는 것은 이 비교가 보지 않는 지연(유예 250ms)뿐이기 때문입니다. 이전 판에서 한 변조 확인(출력 문구 한 글자, 질문 문구 한 단어 → 각각 `output`, `judgeCalls` 차이)은 `bbb7452` 트리의 것입니다.
 
+**3.3.0 실행 결과 (2026-11-26, Node v24.19.0, 작업 트리)**: 기준 registry로 고정한 비교는 hook 출력 168개와 judge 호출 21건이 모두 일치했습니다(차이 0건, 예외 출력 0건, 종료 코드 0). 기본 registry 차이는 4줄로, `claude-light`와 `codex-light`의 `effortByIntent.brief`가 `high`에서 `xhigh`로, `supportedEfforts`가 `["high","xhigh","max"]`에서 `["xhigh","max"]`로 바뀐 것입니다. registry를 고정하지 않고(각 트리가 자기 기본 registry 사용) 돌리면 168개 중 14곳이 달랐습니다. 모두 `judged` 설정의 위임 `PreToolUse`와 그 재호출입니다. `delegation.profile` judge 호출에서 light 후보의 `deliberationIntents`가 `["balanced","deep"]`에서 `["brief","balanced","deep"]`으로 바뀌고(mode 3 × runtime 2 = 6곳), `decisionId`는 registry fingerprint를 넣어 계산하므로 hook 출력의 `decisionId`가 달라집니다(`active`·`advisory`의 위임과 재호출, 2 × 2 × 2 = 8곳. `shadow`는 출력이 없음). 고른 프로필(light `xhigh`)과 모델은 같았습니다.
+
 이 비교가 **다루지 않는 것**은 다음과 같고, 스크립트도 매번 출력합니다.
+
+- 현재 기본 registry가 기준 registry와 다른 부분에서의 hook 동작(위 `defaultRegistryDifferences`)
 
 - 기본값이 아닌 kernel 설정(skill, supervisor, `openai`/`local` judge, 지점 `shadow`/`off`, escalation)
 - `controller` 모드, hook 모드 `off`, PreCompact/SessionEnd, plan context, 재시도 escalation, `failureMode=block`
@@ -1121,7 +1133,7 @@ cd orchestration && npm run compare:default      # 또는 node scripts/compare-d
 
 | 항목 | 상태 |
 |---|---|
-| end-to-end 효과 (작업 품질, 시간, 비용) | 미측정 |
+| end-to-end 효과 (작업 품질, 시간, 비용) | 미측정. 모델·effort 라우팅 3-arm 실험 1회(실제 세션 3개, 합성 과제 12개, `qa/kernel/results/routing-exp-20261126/`)는 세 arm 모두 채점기 12/12(사전 등록 집계 11/12, 천장에 가까움)여서 품질 차이를 재지 못했습니다. 그 조건(기본값 fable medium → opus high/xhigh)에서 라우팅한 arm은 서브에이전트 출력 토큰 약 3.5배·시간 약 3.2배였고, 낮은 모델 실행은 0건이었습니다(불확실한 분류는 최소 standard) |
 | 실제 Claude Code 세션에서 skill이 주입된 서브에이전트 실행 | 배선은 확인. 전역 `active` 모드의 실제 세션 3개(pilot 2, 재확인 1), 권한 모드 `auto`에서만. pilot arm B는 skill 과제 6건 중 5건, 재확인은 skill 과제 2건 중 2건에 블록을 주입해 실행. 주입이 결과를 개선하는지는 미측정(위 항목). 재확인 세션의 작업 결과는 채점하지 않음 |
 | skill 선택 정확도 | 합성 데이터 두 세트(개발 160건, held-out 180건)에서 각 1회 측정. 모델이 만든 라벨, 사람 검토 없음. 실제 skill 폴더 미측정 |
 | `adaptive`/`full` 후보 검색에서의 judge 정확도·지연·토큰 | 개발 세트에서 실제 Jev로 1회(`dev-retrieval-decision-1`), held-out 세트에서 `lexical`과 `full`만 1회(`holdout-1-score-1`) 측정([결정 기록](#결정-기록)). `adaptive`의 held-out 수치, 72개보다 큰 카탈로그, 실제 skill 폴더, OpenAI judge는 미측정 |

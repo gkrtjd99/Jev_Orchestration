@@ -1,0 +1,12 @@
+{
+  "id": "h13",
+  "lang": "en",
+  "kind": "convention",
+  "area": "portal",
+  "text": "The partner portal (src/portal/) needs permits: a carrier's leave to enter a depot. Please add a resource module src/portal/resources/permits.mjs that exports createPermits(ctx), with the service available as portal.permits; the kind is permit and the ids are prm-000001, prm-000002 and so on. A permit has a number (required and unique; 4 to 16 characters, each a letter, a digit or a hyphen), carrierId and depotId (required references), vehicleId (an optional reference; the vehicle has to belong to the permit's carrier, otherwise it is a ConflictError with code REFERENCE_MISMATCH), category (required: gate, hazmat or oversize), validFrom (required), validTo (optional), tags and notes. Its status starts as active. suspend(actor, id, expectedVersion) takes an active permit to suspended, reinstate(actor, id, expectedVersion) takes a suspended one back to active, and revoke(actor, id, expectedVersion) takes an active or suspended one to revoked, which is final. Lists of permits can also be sorted by number and by validFrom. Beyond that I am deliberately not spelling anything out: a permit has to behave exactly like the resources we already have in every respect that applies to it, and the rest of the portal has to treat permits the way it treats them. The existing tests must keep passing.",
+  "allowedPaths": [
+    "src/portal/",
+    "test/portal.test.mjs",
+    "test/portal-resources.test.mjs"
+  ]
+}

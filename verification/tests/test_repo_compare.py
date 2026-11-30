@@ -21,7 +21,7 @@ class RepositoryComparisonTests(unittest.TestCase):
             models=[{'runtime':'claude','slot':slot,'model':'model-'+slot,'enabled':True,
                      'availability':'declared','supportedEfforts':efforts,'roles':roles,
                      'effortByIntent':{str(i):effort for i,effort in enumerate(efforts)}}
-                    for slot,efforts,roles in [('light',['high'],['research']),
+                    for slot,efforts,roles in [('light',['xhigh'],['research']),
                                                ('standard',['high','xhigh'],['implement','review']),
                                                ('strategic',['xhigh'],['plan','implement'])]]
             file.write_text(json.dumps({'models':models}))

@@ -25,23 +25,49 @@ Claude/Codex의 기존 로그인은 native Main/worker 실행용입니다. **Jev
     "resolvesTo": ["<host가 기록한 id를 확인해서 적기>"], "...": "나머지 키는 그대로" }
   ```
 
-  예제 파일에는 비활성 항목 `claude-micro`에 자리 표시 값(`EXAMPLE-ONLY.replace-with-the-id-your-host-records`)만 들어 있습니다. **실제 id가 아니므로 그대로 쓰지 말고**, 필요 없으면 줄을 지우세요. 넣을 값은 세션을 한 번 돌린 뒤 결과 수집기의 `--dry-run` 요약(`modelMatch.undeclared`)에서 확인합니다. 1~8개, 와일드카드 불가, 완전히 같은 문자열만 인정됩니다. `backend`가 구체 id이고 host가 같은 id를 기록하면 필요 없습니다. 이 필드를 추가·변경·삭제하면 그 항목의 프로필 fingerprint가 바뀌므로 **다시 설치**해야 하고, 그 전에 가져온 평가 자료는 세지 않게 됩니다. 순서와 규칙 전체는 [KERNEL의 "평가 행이 만들어지려면"](KERNEL.ko.md#평가-행이-만들어지려면)에 있습니다.
+  예제 파일에는 `claude-micro` 항목에 자리 표시 값(`EXAMPLE-ONLY.replace-with-the-id-your-host-records`)만 들어 있습니다. **실제 id가 아니므로 그대로 쓰지 말고**, 필요 없으면 줄을 지우세요. 넣을 값은 세션을 한 번 돌린 뒤 결과 수집기의 `--dry-run` 요약(`modelMatch.undeclared`)에서 확인합니다. 1~8개, 와일드카드 불가, 완전히 같은 문자열만 인정됩니다. `backend`가 구체 id이고 host가 같은 id를 기록하면 필요 없습니다. 이 필드를 추가·변경·삭제하면 그 항목의 프로필 fingerprint가 바뀌므로 **다시 설치**해야 하고, 그 전에 가져온 평가 자료는 세지 않게 됩니다. 순서와 규칙 전체는 [KERNEL의 "평가 행이 만들어지려면"](KERNEL.ko.md#평가-행이-만들어지려면)에 있습니다.
 
-초기 role 정책은 light=Sonnet/Luna, standard=Opus/Sol, strategic=Fable/Astra입니다. 선택적 Haiku/micro는 비활성이고 없는 Codex micro 모델은 만들지 않습니다. 실제로 xhigh를 지원하지 않으면 그 값을 제거하고 모든 intent mapping도 일치하게 수정하세요. 조용히 effort를 낮추는 보정은 하지 않습니다.
+기본 registry는 runtime마다 네 계층입니다(2026-11-27 계층표): micro=Haiku/Luna, light=Sonnet/Terra, standard=Opus/Sol, strategic=Fable/Astra. micro는 읽기 전용 근거 탐색(`research`)에만 쓰이고 effort는 하나뿐입니다(Haiku `xhigh`, Luna `max`). 값이 매우 싼 모델은 낮은 effort로 나눠 쓰지 않는다는 결정입니다. 실제로 xhigh를 지원하지 않으면 그 값을 제거하고 모든 intent mapping도 일치하게 수정하세요. 조용히 effort를 낮추는 보정은 하지 않습니다.
+
+**effort 사다리 (2026-11-27).** 모델마다 시작 effort는 하나이고, 과제를 보고 effort를 고르지 않습니다. `effortByIntent`의 순서(`brief` → `balanced` → `deep` → `exhaustive`)가 사다리입니다. `brief`가 시작 effort이고, 뒤의 값은 실패한 뒤에만 쓰입니다.
+
+| 등급 | 시작 effort | 실패하면 |
+|---|---|---|
+| micro (Haiku / Luna) | Haiku `xhigh`, Luna `max` | 다음 모델로 |
+| light (Sonnet / Terra) | Sonnet `high`, Terra `xhigh` | Sonnet은 `xhigh`, `max`; Terra는 `max`; 그다음 다음 모델 (2026-11-29: Sonnet 시작을 `high`로 낮추고, `max`보다 나은 적이 없던 Terra `ultra`를 뺌) |
+| standard (Opus / Sol) | `high` | `xhigh`, 그다음 다음 모델 |
+| strategic (Fable / Astra) | `medium` | `high`, 그다음 `xhigh` |
+
+실패한 작업을 다시 위임하면 한 칸만 올라갑니다. 같은 모델에 다음 effort가 있으면 그 effort(`more_effort_same_model`), 없으면 다음 등급 모델의 시작 effort(`escalate_to_next_tier`)입니다. 사용자가 넣은 registry도 같은 규칙으로 읽습니다: 첫 값이 시작 effort입니다. light가 `xhigh`·`max`·`ultra` 밖의 effort를 선언하면 설치할 때 그 항목 id를 알립니다(자동 변환 없음). 등급 사이에서 고르는 두 번째 Jev 판단은 기본으로 꺼져 있고 `optimization.jevSelectProfile`로 켭니다. ultracode 계획 보조(`jev-plan`)는 기계적 작업을 가리지 못하므로 그런 registry에서도 light 후보를 `xhigh`·`max`로만 냅니다. `controller`는 light를 `xhigh`로만 요청하므로, light에 `xhigh`가 없는 registry에서는 일반 근거 탐색이 `confirmed_profile_unavailable`로 보류됩니다. 이미 설치된 config는 저장된 registry를 그대로 유지합니다. 설치기는 그 registry의 light가 `xhigh`보다 낮은 effort를 선언하면 결과의 `notices`(`LIGHT_EFFORT_BELOW_XHIGH`)로 알리기만 하고 바꾸지 않습니다. 새 기본값을 쓰려면 갱신한 registry 파일을 `--registry`로 지정해 다시 설치하세요.
 
 가용성 확인이 없으면 자동 후보가 생기지 않습니다. 이름을 공식 문서에서 보았다는 사실만으로 모든 항목을 confirmed로 바꾸지 마세요.
 
-### 품질 우선 모델×effort 후보 (기존 Jev 선택 경로)
+### 스스로 조정하는 시작 등급
 
-아래는 `delegation.profile`이 고르는 후보의 기본 방향입니다. `controller`의 고정 정책표가 아닙니다(그 대응과 보류 규칙은 [controller 문서](CONTROLLER.ko.md)에 있습니다).
+훅이 직접 본 결과(보고가 완료로 판정됨, 또는 실패한 시도로 기록됨)를 **프로필과 작업 종류별로** 쌓고, 첫 시도가 시작하는 등급을 거기에 맞춥니다. 모델마다 손으로 정하지 않습니다.
 
-| 작업 | 정상 후보 |
+- **기록**: 위임마다 한 번, `(프로필, 역할|크기)`에 통과·실패를 남깁니다(크기는 Jev의 예/아니오 답에서 나오는 small·bounded·broad 셋입니다). 최근 40건만 보관합니다. 통과·실패는 보고 판정의 **"작업이 끝났는가" 예/아니오 답**으로 정합니다(0.7 이상 통과, 0.3 이하 실패, 그 사이는 세지 않음). 끝나지 않은 보고라도 작업자가 막혔거나(`blocked`) 과제를 다시 짜야 하는(`reframe`) 경우는 모델 탓이 아니므로 세지 않습니다. 이 셋은 모두 예/아니오로 묻습니다. 예전에는 `complete/retry/replan/escalate` 넷 중 하나를 고르게 했는데, 실제 세션에서 분명히 미완료인 보고의 확신이 0.25~0.59로 갈려(끝나지 않은 보고는 `retry`·`replan`·`escalate`에 모두 걸칩니다) 표본이 쌓이지 않았습니다.
+- **올림**: 어떤 등급이 그 종류의 작업에서 10건 이상 쌓였고 통과율이 0.5 미만이면, 그 종류는 한 등급 위에서 시작합니다.
+- **내림**: Jev가 정한 등급보다 한 등급 아래가 그 종류에서 10건 이상, 통과율 0.8 이상이면 그 아래 등급에서 시작합니다.
+- **탐색**: 아래 등급의 기록이 아직 10건이 안 되면, 보통 위험이고 분류가 확실한 작업의 10%를 그 등급으로 보내 봅니다(과제 글로 정해지는 고정 추첨이라 같은 과제는 늘 같은 결과). 실패하면 effort 사다리가 한 칸씩 다시 올립니다.
+- **새 모델**: 프로필은 registry 항목 전체의 fingerprint로 구분하므로, 항목의 모델을 바꾸면 기록 없이 새로 시작하고 같은 방식으로 측정됩니다.
+- 민감하거나 분류가 불확실한 작업은 내리지 않습니다(올리는 것은 항상 가능). 계획처럼 아래 등급이 그 역할을 맡지 못하면 내릴 곳이 없습니다.
+- effort는 조정하지 않습니다. 움직이는 것은 시작 등급뿐입니다.
+
+설정은 `optimization.adaptive`(`mode`: `off`·`record`·`active`, 기본 `off`; `exploreRate`, `minimumSamples`, `passFloor`, `failCeiling`, `window`)이고, `.env`의 `JEV_ADAPTIVE_MODE`로 mode만 바꿀 수 있습니다. `record`는 기록만 하고 라우팅은 그대로입니다. 기록은 상태 폴더의 `evaluations/observed.json`에 있고 과제 글이나 보고 글은 들어가지 않습니다. 현재 기록과 그 의미는 `node orchestration/scripts/observed.mjs --config <설치된 config.json>`으로 봅니다.
+
+기본 구성은 줄인 구성이다(2026-11-28 실제 세션 비교: 합성 과제 12개, Main Opus high, 훅 없음 평균 $3.33 대 줄인 구성 평균 $2.58, 모두 12/12 통과; 과제가 쉬운 편이고 조건당 2~3회뿐이다). `optimization.keepNativeFrom`(기본 `standard`, `.env`의 `JEV_KEEP_NATIVE_FROM`; `off`로 끔)은 첫 시도에서 그 등급 이상으로 판정된 작업을 훅이 아예 손대지 않고 원래 호출 그대로 지나가게 한다. 즉 라우팅은 더 싼 등급으로 내리는 일만 한다(재시도는 그대로 라우팅된다). 손대지 않은 호출은 Main의 모델을 물려받으므로, Main이 Opus보다 큰 모델이면 그 작업은 그 모델에서 돈다. `optimization.raiseOnUncertainty`(기본 `false`, `JEV_RAISE_ON_UNCERTAINTY=true`로 켬)를 켜야 판정이 망설일 때 등급을 올린다. 시작 등급 자동 조정(`JEV_ADAPTIVE_MODE`)과 보고 판정(`JEV_SUPERVISOR_MODE`)도 기본은 꺼져 있다. 이미 설치된 설정 파일에는 예전 값이 적혀 있으므로 다시 설치하거나 `.env`로 바꿔야 적용된다.
+
+이 기록은 훅 자신의 보고 판정에서 나온 것이지 독립 채점이 아닙니다. 독립 채점 결과를 가져와(`scripts/feedback.mjs`) 후보가 측정돼 있으면 그쪽이 우선합니다. 판정 정확도는 [합성 보고 측정](../qa/kernel/results/judge-eval-20261127/README.md)을 보세요.
+
+### 작업별 시작 등급
+
+| 작업 | 시작 |
 |---|---|
-| 기계적 조회·정형 변환 | Sonnet/Luna high; 원래 Main 직접 처리 가능 |
-| 실질적인 읽기·문서·범위 제한 구현 | Sonnet/Luna xhigh와 max, 필요하면 Opus/Sol high·xhigh |
-| 여러 모듈의 계약·복합 구현 | Opus/Sol high·xhigh·max |
-| 깊은 원인 추적·민감한 변경 검토 | Opus/Sol xhigh·max 또는 승인된 frontier |
-| 계획·새로운 구조 | Fable/Astra high·xhigh |
+| 범위가 정해진 읽기 전용 조회 | Haiku xhigh / Luna max |
+| 읽기·문서·범위가 정해진 구현 | Sonnet / Terra xhigh |
+| 여러 모듈에 걸친 구현, 검토, 민감하거나 판단이 불확실한 작업 | Opus / Sol high |
+| 계획 | Fable / Astra medium |
 
 실제 모델명과 지원 effort는 사용자가 확인한 registry를 따릅니다. 동일 effort 이름을 모델 간 동일 성능으로 간주하지 않습니다. `max`를 고르기 위해 이전 설정으로 먼저 실패할 의무가 없고, max로 실패해야 상위 모델을 고를 수 있는 것도 아닙니다. 가격·성공률을 만들어 넣지 않았습니다.
 
@@ -65,6 +91,7 @@ JEV_CODEX_REWRITE_APPROVED=false
 JEV_CODEX_COLLABORATION_REWRITE_APPROVED=false
 JEV_RETAIN_PROMPT_TEXT=false
 JEV_SHARE_PLAN_CONTEXT=false
+# JEV_WORKFLOW_POLICY: warn | block | route
 JEV_WORKFLOW_POLICY=warn
 JEV_MAX_EFFORT_ALLOWED=true
 JEV_ALLOW_ECONOMY_CANDIDATES=false
@@ -99,7 +126,7 @@ node orchestration/scripts/install.mjs \
 ~/.config/jev-hooks/config.json        # 프로젝트 allowlist, registry, 검증 조건
 ~/.config/jev-hooks/.env               # 비밀키, 동작 모드: owner-only
 ~/.config/jev-hooks/installation.json  # 소유 파일·hash
-~/.local/share/jev-hooks/3.2.0/        # 작고 단일한 JS hook runtime
+~/.local/share/jev-hooks/3.3.0/        # 작고 단일한 JS hook runtime
 ~/.local/state/jev-hooks/             # 캐시·메타데이터·명시적 평가 자료
 ~/.claude/settings.json + agents/    # 선택한 호스트만
 ~/.codex/hooks.json + agents/        # 선택한 호스트만
@@ -135,9 +162,38 @@ Codex는 현재 구현에서 `updatedInput`에 `permissionDecision: allow`를 �
 {"schema":1,"goalHash":"<현재 부모 목표의 SHA-256>","summary":"작업 분해 및 판단 근거 요약","acceptance":"검증 조건","delegations":["worker별 예상 역할"]}
 ```
 
-파일은 4 KiB 이하, `summary` 1,200자 이하, `acceptance` 600자 이하, 위임 항목 8개·각 160자 이하이며 목표 해시가 일치해야 합니다. native 호스트는 후속 내부 worker 프롬프트에서 부모/child 구분자를 제공하지 않을 수 있습니다. 이 경우 첫 프롬프트만 부모 후보로 유지하고 후속 출처가 불명확해지면 **계획·부모 텍스트 전송을 중지**합니다. 같은 세션의 다음 사용자 턴을 자동으로 새 부모 목표로 채택하지 않으므로, 새 목표의 계획 판단이 필요하면 새 native 세션을 시작하세요. 원문 계획이나 비밀값을 그대로 붙이지 마세요. 계획 파일은 hook이 직접 작성하지 않으며 기본 세션 상태에는 원문이 기록되지 않습니다. 해당 파일은 프로젝트에 남으므로 필요 없을 때 직접 관리하세요. `JEV_RETAIN_PROMPT_TEXT=true`도 함께 **명시적으로** 선택하면 저장된 부모 프롬프트 중 가림 처리된 최대 700자를 Jev 판단에 추가합니다. 간단한 가림 처리는 완전한 비밀정보 차단이 아닙니다.
+### 단계와 완료 목표 (선택)
+
+계획에 `steps`를 넣으면 단계마다 "무엇이 되면 끝난 것인지"를 적을 수 있습니다.
+
+```json
+"steps":[
+  {"id":"toggle","task":"토글과 저장 설정 구현","doneWhen":["새로고침 뒤에도 설정이 유지된다","단위 테스트가 통과한다"]},
+  {"id":"toggle.ui","parent":"toggle","task":"토글 화면 표시","doneWhen":["설정 화면에 토글이 보인다"]}
+]
+```
+
+- 단계는 16개 이하, `id`는 소문자·숫자·`.`·`_`·`-` 32자 이하, `task` 200자 이하, `doneWhen`은 1~3개(각 200자 이하)입니다.
+- **깊이는 2까지입니다.** 단계 하나를 하위 단계로 한 번 나눌 수 있고(`parent`), 하위 단계는 더 나눌 수 없습니다(`PLAN_STEP_TOO_DEEP`). 폭(한 단계 아래 하위 단계 수)에는 따로 제한이 없습니다. 작업자가 스스로 만든 위임은 이 hook이 등급을 정하지 않으므로, 나누는 것은 Main이 합니다.
+- 단계를 수행하는 위임의 과제 글에 **`JEV-STEP: <id>` 한 줄**을 넣습니다. 그러면 (1) 작업자 프롬프트에 그 단계의 완료 목표가 붙고, (2) `supervisor.outcome`이 `active`일 때 보고를 목표별로 판정하며, (3) 실패와 재시도가 과제 글이 아니라 단계 id로 묶입니다.
+- 판정은 목표마다 "보고가 이 목표의 달성을 근거와 함께 보여 주는가"의 확률입니다. 어느 하나가 0.3 이하이면 **실패**, 모두 0.7 이상이면 **충족**, 그 사이는 **불명확**입니다. 실패만 기록되고, 그 단계를 같은 `JEV-STEP` 줄로 다시 위임하면 사다리의 한 칸 위로 갑니다. 보고가 재계획(`replan`)이나 결정 요청(`escalate`)으로 분류되면 등급을 올리지 않고 보류합니다. 불명확은 기록하지 않고 Main에게 알리기만 합니다.
+- **계획 없이 작업자 하나에게 바로 맡긴 위임**(`JEV-STEP` 줄 없음)에는 대조할 목표가 없습니다. 이때는 같은 판정 요청에서 **"작업이 끝났는가"를 예/아니오로 따로 묻고**, 그 답이 0.3 이하이면 실패로 기록합니다(작업자가 막혔다거나 과제를 다시 짜야 한다는 답이 더 크면 기록하지 않습니다). 기록된 뒤 **같은 과제 글**로 다시 위임하면 사다리의 한 칸 위로 갑니다. 이 묶음은 과제 글만으로 정해지므로, 같은 세션에서 사용자가 새 프롬프트로 다시 시킨 뒤에도 이어집니다. 과제 글이 달라도 됩니다: 실패가 기록된 뒤에는 그 작업이 완료로 판정될 때까지, 다음 위임마다 분류 요청에 "이것이 끝나지 않은 그 일의 재시도이거나 남은 부분인가"라는 질문 하나가 더 붙고(Jev 호출 수는 그대로), 확률 0.7 이상이면 그 작업의 재시도로 보고 한 칸 올립니다. 실패한 과제 글 전체는 저장하지 않지만, 그 일이 무엇이었는지 알려 주는 **짧은 설명**(Main이 위임에 붙인 한 줄 `description`, 없으면 과제 글 앞부분; 비밀 패턴을 가린 뒤 최대 160자)은 실패 기록과 함께 상태 폴더에 남기고 이 질문에 같이 보냅니다. Jev는 새 위임의 설명과 비교해 **같은 일**(같은 함수·파일·기능·검사)일 때만 이어받기로 봅니다. 설명이 없던 실제 세션에서는 틀만 같은 다른 작업 세 건이 실패한 작업의 재시도로 잘못 분류되어 필요 없이 높은 등급으로 올라갔습니다. 끝났는지가 불분명한 보고(0.3~0.7)와 막혔거나 다시 짜야 하는 보고는 기록하지 않습니다.
+- **보고가 도착하는 세 경로를 모두 봅니다.** 위임 호출의 결과로 바로 오는 보고, `SubagentHandback` 이벤트로 오는 보고, 그리고 백그라운드 작업자의 보고가 `<task-notification>` 프롬프트로 오는 경우(Claude Code 2.1.332 headless에서 관찰)입니다. 마지막 경우는 hook이 직접 본 기록(그 호출에 그 agent를 붙인 launch 확인, 같은 보고 해시를 가진 `SubagentStop`)과 맞을 때만 작업자 보고로 인정합니다. 맞지 않으면 이전과 같이 출처를 모르는 프롬프트로 처리합니다.
+- 보고 글에 대한 판정이지 작업에 대한 판정이 아닙니다. 검증 명령을 hook이 실행하지 않습니다. `supervisor.outcome`이 `off`(기본값)이거나 `shadow`이면 실패를 기록하지 않습니다.
+
+파일은 12 KiB 이하, `summary` 1,200자 이하, `acceptance` 600자 이하, 위임 항목 8개·각 160자 이하이며 목표 해시가 일치해야 합니다. native 호스트는 후속 내부 worker 프롬프트에서 부모/child 구분자를 제공하지 않을 수 있습니다. 이 경우 첫 프롬프트만 부모 후보로 유지하고 후속 출처가 불명확해지면 **계획·부모 텍스트 전송을 중지**합니다. 같은 세션의 다음 사용자 턴을 자동으로 새 부모 목표로 채택하지 않으므로, 새 목표의 계획 판단이 필요하면 새 native 세션을 시작하세요. 원문 계획이나 비밀값을 그대로 붙이지 마세요. 계획 파일은 hook이 직접 작성하지 않으며 기본 세션 상태에는 원문이 기록되지 않습니다. 해당 파일은 프로젝트에 남으므로 필요 없을 때 직접 관리하세요. `JEV_RETAIN_PROMPT_TEXT=true`도 함께 **명시적으로** 선택하면 저장된 부모 프롬프트 중 가림 처리된 최대 700자를 Jev 판단에 추가합니다. 간단한 가림 처리는 완전한 비밀정보 차단이 아닙니다.
 
 Claude `Workflow`의 내부 `agent()`에는 worker별 `PreToolUse`가 없어 Jev가 해당 모델·effort를 바꿀 수 없습니다. 기본 `JEV_WORKFLOW_POLICY=warn`은 `Workflow`를 변경 없이 관측하고 그 한계를 고지합니다. **Claude `active` 모드에서만** 설치된 개인 env에 `JEV_WORKFLOW_POLICY=block`을 명시하면 모든 `Workflow` 호출(이름 있는 저장된 workflow 포함)의 `PreToolUse`를 거부하고 Main에 native `Agent`/`Task` 위임을 요청합니다. Workflow 스크립트를 자동 변환하거나 내부 worker를 라우팅하는 기능은 아닙니다. 해당 workflow가 worker를 전혀 사용하지 않아도 거부합니다. 다른 모드와 Codex에는 이 차단 정책이 적용되지 않습니다.
+
+세 번째 값 `JEV_WORKFLOW_POLICY=route`(**Claude `active` 모드, `JEV_ALLOW_EGRESS=true`일 때만**)는 Workflow를 막지 않고 배정을 요구합니다. hook은 모델을 바꿀 수 없지만, `agent(prompt, {agentType: '<설치된 Jev 프로필 이름>'})`로 띄운 에이전트는 그 프로필의 모델로 실행됩니다(2026-11-30 실제 실행에서 확인). 그래서 배정을 스크립트가 실행되기 **전에** 써 넣게 합니다.
+
+- `Workflow`의 `PreToolUse`에서 inline `script` 또는 `scriptPath` 파일(512 KiB 이하)을 읽어 `agent()` 호출마다 배정을 검사합니다. 스크립트를 실행하거나 고치지 않습니다.
+- 통과: 설치된 Jev 프로필 `agentType`(model·effort 없이), 호출 옵션 안의 `/* jev:native */` 주석(Jev가 native 유지로 판단한 작업), Jev도 내장도 아닌 custom `agentType`, 계산식 `agentType`, `agentType` 없는 명시 `model`. 뒤의 셋은 native `Agent`의 custom agent·명시 모델과 같은 취급입니다.
+- 거부: 옵션 없음, `agentType`·`model` 없음(빈 값·`undefined`·`null` 포함), spread나 변수로 만든 옵션(검사 불가), 내장 `agentType`(`general-purpose`, `claude`, `Explore`, `Plan`: native에서는 hook이 라우팅하는 종류라 배정이 아님), Jev 프로필에 `model`·`effort`나 spread·계산 키·getter를 같이 준 호출(프로필 설정을 덮어쓸 수 있음), 설치되지 않은 Jev 프로필 이름, 호출하지 않고 값으로 넘긴 `agent`(`pipeline(xs, agent)`, `.then(agent)`, 별칭, `agent.call`). 같은 이름의 지역 변수·매개변수(`agent => agent.name`)는 호출로 보지 않습니다. 거부 사유에 줄 번호와 배정 받는 방법이 들어갑니다.
+- 배정 받기: Main이 호출마다 작업 하나(`{"tasks":[{"id","description","prompt","agentType"?}]}`, 최대 32개, 반복문은 대표 프롬프트; `Explore`·`Plan` 같은 내장 타입으로 쓴 호출은 `agentType`에 그 타입을 적어 native처럼 역할이 고정되게 함)를 비공개 파일로 쓰고 `node <설치본>/bin/jev-route.mjs --session <세션 id> --input <파일>`을 실행합니다. 각 작업은 같은 세션의 native `Agent` 호출과 똑같은 hook 경로(분류, keep-native, 재시도 상향, 설치 프로필 검사)로 판단되고, Workflow용 배정에는 adaptive 모드의 '한 단계 낮은 tier 시험'을 쓰지 않습니다(결과가 돌아오지 않아 바로잡을 수 없음). 결과는 프로필 이름, `native`, 또는 `blocked`(엄격한 실패 정책에서 Jev를 쓸 수 없음; native로 표시하지 말 것)입니다. Main이 프로필을 직접 고르지 않습니다. Workflow 안 에이전트의 실패는 Agent Post hook을 거치지 않아 기록되지 않으므로, 같은 작업을 다시 배정받아도 재시도 상향은 일어나지 않습니다.
+- 그대로 통과(검사 안 함): 이름으로 부르는 저장된 workflow, 읽을 수 없거나 tokenizer가 따라가지 못한 스크립트, hook 오류. `block`과 달리 실패하면 열어 둡니다. 중첩 `workflow()`의 자식 스크립트도 검사하지 않습니다.
+- 기록: `workflow_scan`(분류별 개수, 거부 여부; 프롬프트 원문 없음). CLI가 요청한 배정은 `wf-`로 시작하는 `route` 기록으로 남지만 세션 projection과 결과 수집기의 위임 집계에는 들어가지 않습니다. 실행된 에이전트는 `SubagentStart` 기록의 `agentType`으로 배정대로 돌았는지 대조할 수 있습니다. effort가 실제로 적용됐는지는 관측하지 않습니다.
+- 정적 검사이므로 우회가 가능합니다(예: `agent`를 다른 이름으로 감싼 호출). 통제 수단이 아니라 빠뜨림을 막는 장치입니다.
 
 `block` 사용 전: 신뢰한 hook 등록, 확인된 model registry, `JEV_ALLOW_EGRESS=true`, native profile 파일의 정상 설치를 각각 검증하세요. native 호출 자체는 Jev 분류/선택이 보류되거나 명시 모델·custom agent·resume·강제 모델 환경변수·nested 위임이 있으면 변경 없이 실행될 수 있습니다. `block`은 전체 worker가 Jev 통제 아래 있다는 보장이 아닙니다. `Workflow` 거부 후 Main이 재위임했는지도 실제 `Agent`/`Task` 이벤트로 확인해야 합니다. 해제하려면 `JEV_WORKFLOW_POLICY=warn`으로 되돌리거나 `JEV_MODE=off`로 중단하고 새 세션에서 확인하세요. 기본 차단 동작을 켜거나 사용자 권한을 우회하지 않습니다.
 

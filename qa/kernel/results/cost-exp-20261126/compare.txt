@@ -1,0 +1,128 @@
+Cost experiment (task set 2, dev): three arms, one run each, 10 model-authored synthetic tasks.
+Money is list-price USD from prices.json (source: https://platform.claude.com/docs/en/about-claude/pricing.md; checked: 2026-11-26). It converts token counts of different models into one number; it is not what anyone was billed. Judge requests are not priced.
+Descriptive numbers only: no significance, no generalisation. A cost is read together with the pass count of its arm, never alone.
+Known arm differences: in R and L every rewritten delegation costs Main one extra round trip (inside the Main cost); R and L subagents get a profile text and a routing packet;
+L is a patched install (the rule that keeps uncertain, sensitive or broad work off the light slot is disabled): it is not the behaviour of the product.
+
+1. Tasks passed (the checker's `passed`; a task Main did not delegate is not passed).
+arm                               passed  done   delegated
+--------------------------------  ------  -----  ---------
+N no routing                      10/10   10/10  10/10
+R product as is                   10/10   10/10  10/10
+L light forced (patched install)  10/10   10/10  10/10
+Every arm passed every task: the costs below are costs of the same passes.
+
+2. Primary outcome: list-price cost per arm (USD). total = task subagents + Main (+ subagent runs that belong to no task).
+arm  passed  total     subagents  Main     other subagent runs  cache writes priced as 5m (tokens: subagents / Main)  not priced
+---  ------  --------  ---------  -------  -------------------  ----------------------------------------------------  ----------
+N    10/10   $24.7033  $22.6037   $2.0996  none                 0 / 0                                                 nothing
+R    10/10   $25.5736  $23.2747   $2.2989  none                 0 / 0                                                 nothing
+L    10/10   $28.1334  $25.8218   $2.3116  none                 0 / 0                                                 nothing
+
+3. Rule 12, total cost: two arms whose total cost ratio is below 1.2 are "not distinguishable"; 1.2 or more is a "difference". The cost of one task is never used to rank arms.
+  N vs R: $24.7033 vs $25.5736, ratio 1.035x (R higher) -> not distinguishable   [subagents only 1.030x (R higher); Main only 1.095x (R higher)]
+  N vs L: $24.7033 vs $28.1334, ratio 1.139x (L higher) -> not distinguishable   [subagents only 1.142x (L higher); Main only 1.101x (L higher)]
+  R vs L: $25.5736 vs $28.1334, ratio 1.100x (L higher) -> not distinguishable   [subagents only 1.109x (L higher); Main only 1.006x (L higher)]
+
+4. Rule 14, pass counts and the cost over tasks both arms passed (subagent cost; Main's cost cannot be assigned to a task): when the pass counts of two arms differ, the cost ratio over the tasks both arms passed is given next to the total ratio; a pass difference of 1 is "not distinguishable" for quality (single runs).
+  N vs R: passed 10 vs 10, difference 0 -> quality: same pass count
+    cost over the 10 task(s) both passed: $22.6037 vs $23.2747, ratio 1.030x (R higher)
+  N vs L: passed 10 vs 10, difference 0 -> quality: same pass count
+    cost over the 10 task(s) both passed: $22.6037 vs $25.8216, ratio 1.142x (L higher)
+  R vs L: passed 10 vs 10, difference 0 -> quality: same pass count
+    cost over the 10 task(s) both passed: $23.2747 vs $25.8216, ratio 1.109x (L higher)
+
+5. Rule 15, light profile: a delegation of arm L that did not run as a light profile ran as the default model: it stays in L's total and is left out of the light-only comparison in all three arms. With fewer than 5 light tasks L says nothing about the cost of the light profile.
+  Ran as a light profile in L: 0 of 10 (none).
+  Not as light in L: h01 (no route recorded), h03 (no route recorded), h05 (no route recorded), h07 (no route recorded), h09 (no route recorded), h11 (no route recorded), h13 (no route recorded), h15 (no route recorded), h16 (no route recorded), h18 (no route recorded).
+  Only 0 of 10 tasks ran as a light profile in arm L (fewer than 5): arm L says nothing about the cost of the light profile.
+  Both numbers per arm: the whole arm, and the light-only tasks (subagent cost of those tasks in every arm).
+  arm  whole arm: passed  total     subagents  light-only: tasks  passed  subagents
+  ---  -----------------  --------  ---------  -----------------  ------  ---------
+  N    10/10              $24.7033  $22.6037   0                  0/0     $0.0000
+  R    10/10              $25.5736  $23.2747   0                  0/0     $0.0000
+  L    10/10              $28.1334  $25.8218   0                  0/0     $0.0000
+  N vs R: whole arm 1.035x (R higher) (subagents only 1.030x (R higher)); light-only $0.0000 vs $0.0000, ratio not computable
+  N vs L: whole arm 1.139x (L higher) (subagents only 1.142x (L higher)); light-only $0.0000 vs $0.0000, ratio not computable
+  R vs L: whole arm 1.100x (L higher) (subagents only 1.109x (L higher)); light-only $0.0000 vs $0.0000, ratio not computable
+
+6. Routed-only comparison (rule 5 of the first experiment: tasks whose route was deferred or not applied in arm R or arm L are left out here and kept in the arm totals). Left out: h01, h03, h05, h07, h09, h11, h13, h15, h16, h18.
+arm  tasks kept  passed  subagents
+---  ----------  ------  ---------
+N    0           0/0     $0.0000
+R    0           0/0     $0.0000
+L    0           0/0     $0.0000
+  N vs R: ratio not computable
+  N vs L: ratio not computable
+  R vs L: ratio not computable
+
+7. Per task: checker result (P = passed, D = done but a hidden check failed, x = not done, - = not delegated), how the subagent ran, subagent cost, API turns / tool calls / wall time.
+   The cost of a single task is not used to rank arms (rule 12).
+task  lang  kind         N  N ran as          N USD    N turns/calls/wall  R  R ran as                      R USD     R turns/calls/wall  L  L ran as                      L USD     L turns/calls/wall
+----  ----  -----------  -  ----------------  -------  ------------------  -  ----------------------------  --------  ------------------  -  ----------------------------  --------  ------------------
+h01   en    bugfix       P  fable-5-2/medium  $1.9276  8t/9c/371s          P  no route -> fable-5-2/medium  $1.2507   6t/7c/184s          P  no route -> fable-5-2/medium  $1.4359   5t/6c/219s
+h03   en    bugfix       P  fable-5-2/medium  $1.2980  7t/7c/164s          P  no route -> fable-5-2/medium  $1.0960   6t/6c/130s          P  no route -> fable-5-2/medium  $1.4744   7t/8c/184s
+h05   en    bugfix       P  fable-5-2/medium  $1.3356  6t/6c/266s          P  no route -> fable-5-2/medium  $1.6441   10t/9c/370s         P  no route -> fable-5-2/medium  $1.7350   9t/10c/633s
+h07   en    bugfix       P  fable-5-2/medium  $0.7347  4t/4c/85s           P  no route -> fable-5-2/medium  $0.8050   4t/5c/93s           P  no route -> fable-5-2/medium  $0.8350   5t/5c/93s
+h09   en    bugfix       P  fable-5-2/medium  $0.9998  4t/4c/139s          P  no route -> fable-5-2/medium  $1.0584   5t/5c/148s          P  no route -> fable-5-2/medium  $0.9529   4t/4c/127s
+h11   en    bugfix       P  fable-5-2/medium  $1.1292  5t/5c/150s          P  no route -> fable-5-2/medium  $1.0595   5t/5c/148s          P  no route -> fable-5-2/medium  $0.9384   4t/4c/121s
+h13   en    convention   P  fable-5-2/medium  $1.6774  10t/12c/147s        P  no route -> fable-5-2/medium  $1.6144   7t/10c/127s         P  no route -> fable-5-2/medium  $1.6556   6t/9c/119s
+h15   en    conformance  P  fable-5-2/medium  $8.7963  37t/38c/1377s       P  no route -> fable-5-2/medium  $10.1685  44t/48c/1677s       P  no route -> fable-5-2/medium  $11.8669  47t/48c/1929s
+h16   ko    bugfix       P  fable-5-2/medium  $2.9163  12t/16c/341s        P  no route -> fable-5-2/medium  $2.6939   9t/14c/286s         P  no route -> fable-5-2/medium  $2.9304   11t/15c/337s
+h18   ko    convention   P  fable-5-2/medium  $1.7888  6t/8c/134s          P  no route -> fable-5-2/medium  $1.8842   7t/8c/163s          P  no route -> fable-5-2/medium  $1.9971   6t/8c/157s
+
+   Subagent tokens per task: input / output / cache read / cache write 5m / cache write 1h / cache write without a stated lifetime.
+task  N                                           R                                           L
+----  ------------------------------------------  ------------------------------------------  -------------------------------------------
+h01   16 / 22,610 / 486,475 / 92,575 / 0 / 0      12 / 17,610 / 383,175 / 46,959 / 0 / 0      10 / 21,547 / 303,035 / 51,335 / 0 / 0
+h03   14 / 17,601 / 451,079 / 50,359 / 0 / 0      12 / 12,887 / 377,973 / 50,481 / 0 / 0      14 / 18,994 / 474,418 / 61,966 / 0 / 0
+h05   12 / 18,371 / 395,074 / 52,169 / 0 / 0      22 / 21,785 / 750,431 / 62,240 / 0 / 0      20 / 24,884 / 693,132 / 60,090 / 0 / 0
+h07   8 / 8,134 / 223,347 / 36,465 / 0 / 0        8 / 9,371 / 227,262 / 38,466 / 0 / 0        10 / 8,853 / 271,920 / 42,642 / 0 / 0
+h09   8 / 12,874 / 215,165 / 44,178 / 0 / 0       10 / 14,071 / 299,457 / 43,559 / 0 / 0      8 / 11,984 / 215,774 / 43,035 / 0 / 0
+h11   10 / 15,169 / 305,149 / 46,134 / 0 / 0      10 / 14,172 / 309,339 / 43,071 / 0 / 0      8 / 12,141 / 229,276 / 40,689 / 0 / 0
+h13   20 / 14,939 / 889,702 / 90,172 / 0 / 0      14 / 13,618 / 567,824 / 95,599 / 0 / 0      12 / 13,070 / 489,682 / 103,474 / 0 / 0
+h15   74 / 122,674 / 7,189,975 / 245,073 / 0 / 0  88 / 145,166 / 8,985,113 / 256,414 / 0 / 0  94 / 172,168 / 10,574,570 / 286,454 / 0 / 0
+h16   24 / 34,429 / 1,323,718 / 127,420 / 0 / 0   18 / 30,366 / 967,545 / 128,556 / 0 / 0     22 / 34,228 / 1,199,675 / 132,121 / 0 / 0
+h18   12 / 15,305 / 479,274 / 108,064 / 0 / 0     14 / 18,975 / 605,637 / 100,398 / 0 / 0     12 / 18,615 / 490,904 / 115,420 / 0 / 0
+
+8. Tokens per model. One line per arm and model; tokens of different models are never added together.
+arm  where           model             API turns  input  output   cache read  cache write 5m  cache write 1h  cache write ?  USD
+---  --------------  ----------------  ---------  -----  -------  ----------  --------------  --------------  -------------  --------
+N    task subagents  claude-fable-5-2  99         198    282,106  11,958,958  892,609         0               0              $22.6037
+N    Main            claude-fable-5-2  21         62     11,361   2,106,330   0               76,461          0              $2.0996
+R    task subagents  claude-fable-5-2  103        208    298,021  13,473,756  865,743         0               0              $23.2747
+R    Main            claude-fable-5-2  23         46     12,349   2,395,717   0               82,840          0              $2.2989
+L    task subagents  claude-fable-5-2  104        210    336,484  14,942,386  937,226         0               0              $25.8218
+L    Main            claude-fable-5-2  23         46     12,331   2,396,165   0               83,670          0              $2.3116
+   Subagents by the model the host recorded in their rows:
+arm  model             tasks  passed  tool calls  wall
+---  ----------------  -----  ------  ----------  -----
+N    claude-fable-5-2  10     10/10   109         3173s
+R    claude-fable-5-2  10     10/10   117         3326s
+L    claude-fable-5-2  10     10/10   117         3919s
+
+9. Main session: Agent calls and host refusals (in R and L a rewritten call is refused once and issued again).
+arm  effort  API turns  Agent calls  refused  launched  without a task text  other tools used                                           first message beyond the pre-registered prompt
+---  ------  ---------  -----------  -------  --------  -------------------  ---------------------------------------------------------  ----------------------------------------------
+N    medium  21         10           0        10        0                    none                                                       525 chars
+R    medium  23         10           0        10        0                    mcp__ccd_turn__update_plan x10, mcp__ccd_turn__wrap_up x1  795 chars
+L    medium  23         10           0        10        0                    mcp__ccd_turn__update_plan x10, mcp__ccd_turn__wrap_up x1  859 chars
+
+10. Routing and judge (arms with hooks). Judge requests are counted, not priced; judge tokens are null when the decision log carries no usage.
+arm  routed  applied  re-issued  deferred (reason)  slots  judge requests  judge in  judge out  judge latency
+---  ------  -------  ---------  -----------------  -----  --------------  --------  ---------  -------------
+R    0       0        0          none               -      10              -         -          2s
+L    0       0        0          none               -      10              -         -          2s
+  R routed profiles: -
+  L routed profiles: -
+
+11. Time (reference only: the three sessions may have run at the same time). Subagents = sum of each subagent's first to last row; end to end = first Agent call of a task to its subagent's last row; arm = first Agent call to the last subagent row.
+arm  subagents  end to end  arm    Main session
+---  ---------  ----------  -----  ------------
+N    3173s      3175s       3253s  3279s
+R    3326s      3337s       3418s  3449s
+L    3919s      3929s       4009s  4036s
+
+N: host {"versions":["2.1.330"],"entrypoints":["claude-desktop"],"permissionModes":["auto"]}; 0 warning(s), 0 task note(s), 0 unattributed change(s), 0 subagent run(s) that belong to no task. Read the arm file for the text.
+R: host {"versions":["2.1.330"],"entrypoints":["claude-desktop"],"permissionModes":["auto"]}; 1 warning(s), 10 task note(s), 0 unattributed change(s), 0 subagent run(s) that belong to no task. Read the arm file for the text.
+L: host {"versions":["2.1.330"],"entrypoints":["claude-desktop"],"permissionModes":["auto"]}; 1 warning(s), 10 task note(s), 0 unattributed change(s), 0 subagent run(s) that belong to no task. Read the arm file for the text.

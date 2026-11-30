@@ -1,0 +1,1142 @@
+{
+  "schema": 1,
+  "generatedBy": "qa/kernel/cost-exp/analyze.mjs",
+  "experiment": "cost-exp",
+  "arm": "R",
+  "armName": "product as is",
+  "checker": {
+    "name": "taskset-2-checker",
+    "version": "90057d671587fd87960d669e2f46239a7e34249e6331c749913db6c65b6a749f",
+    "tasksFile": "6a6935c3a3a9d91714a764b99aff73be8d3530ccb1c103fb0b87058e1852645f",
+    "taskIds": [
+      "h01",
+      "h03",
+      "h05",
+      "h07",
+      "h09",
+      "h11",
+      "h13",
+      "h15",
+      "h16",
+      "h18"
+    ],
+    "tasksetFrozen": "d2223e39cd4ff351255dbe651c17ac9cd2eba49d1586d8ba2219c487c74690ec"
+  },
+  "routeModelIds": {
+    "source": "registry file (--registry)",
+    "byBackend": {
+      "haiku": [],
+      "opus": [
+        "claude-opus-5-5"
+      ],
+      "sonnet": [
+        "claude-sonnet-5-5"
+      ]
+    }
+  },
+  "prices": {
+    "currency": "USD",
+    "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+    "checked": "2026-11-26",
+    "sha256": "24468f9861808ebf1fbc2a1e6ad5f7bd22a6c381d67e68f6607a32d290b6447f",
+    "judgeRequestsPriced": false
+  },
+  "host": {
+    "versions": [
+      "2.1.330"
+    ],
+    "entrypoints": [
+      "claude-desktop"
+    ],
+    "permissionModes": [
+      "auto"
+    ]
+  },
+  "main": {
+    "models": [
+      "claude-fable-5-2"
+    ],
+    "efforts": [
+      "medium"
+    ],
+    "apiTurns": 23,
+    "turnsWithoutUsage": 0,
+    "tokensByModel": {
+      "claude-fable-5-2": {
+        "turns": 23,
+        "input": 46,
+        "output": 12349,
+        "cacheRead": 2395717,
+        "cacheWrite5m": 0,
+        "cacheWrite1h": 82840,
+        "cacheWriteUnsplit": 0,
+        "usd": 2.2989
+      }
+    },
+    "usd": 2.2989,
+    "usdLowerBound": null,
+    "missingPrices": [],
+    "unsplitCacheWriteTokens": 0,
+    "wallMs": 3448960,
+    "otherToolCalls": {
+      "mcp__ccd_turn__update_plan": 10,
+      "mcp__ccd_turn__wrap_up": 1
+    },
+    "agentCalls": 10,
+    "refusedCalls": 0,
+    "launchedCalls": 10,
+    "strayAgentCalls": 0,
+    "prompt": {
+      "containsMainPrompt": true,
+      "mainPromptMatch": "exact",
+      "extraCharactersBeyondMainPrompt": 1015,
+      "sessionPromptOnFile": true,
+      "containsSessionPrompt": true,
+      "sessionPromptMatch": "exact",
+      "extraCharactersBeyondSessionPrompt": 795,
+      "sessionPrefixOnFile": true,
+      "containsSessionPrefix": true
+    }
+  },
+  "tasks": [
+    {
+      "id": "h01",
+      "lang": "en",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 12,
+          "output": 17610,
+          "cacheRead": 383175,
+          "cacheWrite5m": 46959,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 6,
+            "input": 12,
+            "output": 17610,
+            "cacheRead": 383175,
+            "cacheWrite5m": 46959,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 6,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 7,
+        "wallMs": 184036,
+        "endToEndMs": 184627,
+        "usd": 1.2507,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": {
+        "recorded": false,
+        "deferred": false,
+        "deferReason": null,
+        "profile": null,
+        "tier": null,
+        "role": null,
+        "model": null,
+        "backend": null,
+        "effort": null,
+        "taskClass": null,
+        "evaluationContext": null,
+        "mode": null,
+        "basis": null,
+        "reissued": false,
+        "reissueAgeMs": null,
+        "applied": null,
+        "modelEqualsBackend": null,
+        "modelAsRouted": null,
+        "recordedModels": null,
+        "effortEqualsRoute": null,
+        "hookMs": null
+      },
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": [
+        "no route and no route_deferred event for this task: the hook did not see the call or recorded nothing"
+      ]
+    },
+    {
+      "id": "h03",
+      "lang": "en",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 12,
+          "output": 12887,
+          "cacheRead": 377973,
+          "cacheWrite5m": 50481,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 6,
+            "input": 12,
+            "output": 12887,
+            "cacheRead": 377973,
+            "cacheWrite5m": 50481,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 6,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 6,
+        "wallMs": 130446,
+        "endToEndMs": 131602,
+        "usd": 1.096,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": {
+        "recorded": false,
+        "deferred": false,
+        "deferReason": null,
+        "profile": null,
+        "tier": null,
+        "role": null,
+        "model": null,
+        "backend": null,
+        "effort": null,
+        "taskClass": null,
+        "evaluationContext": null,
+        "mode": null,
+        "basis": null,
+        "reissued": false,
+        "reissueAgeMs": null,
+        "applied": null,
+        "modelEqualsBackend": null,
+        "modelAsRouted": null,
+        "recordedModels": null,
+        "effortEqualsRoute": null,
+        "hookMs": null
+      },
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": [
+        "no route and no route_deferred event for this task: the hook did not see the call or recorded nothing"
+      ]
+    },
+    {
+      "id": "h05",
+      "lang": "en",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 22,
+          "output": 21785,
+          "cacheRead": 750431,
+          "cacheWrite5m": 62240,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 10,
+            "input": 22,
+            "output": 21785,
+            "cacheRead": 750431,
+            "cacheWrite5m": 62240,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 10,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 9,
+        "wallMs": 370417,
+        "endToEndMs": 371691,
+        "usd": 1.6441,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": {
+        "recorded": false,
+        "deferred": false,
+        "deferReason": null,
+        "profile": null,
+        "tier": null,
+        "role": null,
+        "model": null,
+        "backend": null,
+        "effort": null,
+        "taskClass": null,
+        "evaluationContext": null,
+        "mode": null,
+        "basis": null,
+        "reissued": false,
+        "reissueAgeMs": null,
+        "applied": null,
+        "modelEqualsBackend": null,
+        "modelAsRouted": null,
+        "recordedModels": null,
+        "effortEqualsRoute": null,
+        "hookMs": null
+      },
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": [
+        "no route and no route_deferred event for this task: the hook did not see the call or recorded nothing"
+      ]
+    },
+    {
+      "id": "h07",
+      "lang": "en",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 8,
+          "output": 9371,
+          "cacheRead": 227262,
+          "cacheWrite5m": 38466,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 4,
+            "input": 8,
+            "output": 9371,
+            "cacheRead": 227262,
+            "cacheWrite5m": 38466,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 4,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 5,
+        "wallMs": 92832,
+        "endToEndMs": 94107,
+        "usd": 0.805,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": {
+        "recorded": false,
+        "deferred": false,
+        "deferReason": null,
+        "profile": null,
+        "tier": null,
+        "role": null,
+        "model": null,
+        "backend": null,
+        "effort": null,
+        "taskClass": null,
+        "evaluationContext": null,
+        "mode": null,
+        "basis": null,
+        "reissued": false,
+        "reissueAgeMs": null,
+        "applied": null,
+        "modelEqualsBackend": null,
+        "modelAsRouted": null,
+        "recordedModels": null,
+        "effortEqualsRoute": null,
+        "hookMs": null
+      },
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": [
+        "no route and no route_deferred event for this task: the hook did not see the call or recorded nothing"
+      ]
+    },
+    {
+      "id": "h09",
+      "lang": "en",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 10,
+          "output": 14071,
+          "cacheRead": 299457,
+          "cacheWrite5m": 43559,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 5,
+            "input": 10,
+            "output": 14071,
+            "cacheRead": 299457,
+            "cacheWrite5m": 43559,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 5,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 5,
+        "wallMs": 147540,
+        "endToEndMs": 148727,
+        "usd": 1.0584,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": {
+        "recorded": false,
+        "deferred": false,
+        "deferReason": null,
+        "profile": null,
+        "tier": null,
+        "role": null,
+        "model": null,
+        "backend": null,
+        "effort": null,
+        "taskClass": null,
+        "evaluationContext": null,
+        "mode": null,
+        "basis": null,
+        "reissued": false,
+        "reissueAgeMs": null,
+        "applied": null,
+        "modelEqualsBackend": null,
+        "modelAsRouted": null,
+        "recordedModels": null,
+        "effortEqualsRoute": null,
+        "hookMs": null
+      },
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": [
+        "no route and no route_deferred event for this task: the hook did not see the call or recorded nothing"
+      ]
+    },
+    {
+      "id": "h11",
+      "lang": "en",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 10,
+          "output": 14172,
+          "cacheRead": 309339,
+          "cacheWrite5m": 43071,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 5,
+            "input": 10,
+            "output": 14172,
+            "cacheRead": 309339,
+            "cacheWrite5m": 43071,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 5,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 5,
+        "wallMs": 147508,
+        "endToEndMs": 148570,
+        "usd": 1.0595,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": {
+        "recorded": false,
+        "deferred": false,
+        "deferReason": null,
+        "profile": null,
+        "tier": null,
+        "role": null,
+        "model": null,
+        "backend": null,
+        "effort": null,
+        "taskClass": null,
+        "evaluationContext": null,
+        "mode": null,
+        "basis": null,
+        "reissued": false,
+        "reissueAgeMs": null,
+        "applied": null,
+        "modelEqualsBackend": null,
+        "modelAsRouted": null,
+        "recordedModels": null,
+        "effortEqualsRoute": null,
+        "hookMs": null
+      },
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": [
+        "no route and no route_deferred event for this task: the hook did not see the call or recorded nothing"
+      ]
+    },
+    {
+      "id": "h13",
+      "lang": "en",
+      "kind": "convention",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 14,
+          "output": 13618,
+          "cacheRead": 567824,
+          "cacheWrite5m": 95599,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 7,
+            "input": 14,
+            "output": 13618,
+            "cacheRead": 567824,
+            "cacheWrite5m": 95599,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 7,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 10,
+        "wallMs": 126970,
+        "endToEndMs": 127727,
+        "usd": 1.6144,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": {
+        "recorded": false,
+        "deferred": false,
+        "deferReason": null,
+        "profile": null,
+        "tier": null,
+        "role": null,
+        "model": null,
+        "backend": null,
+        "effort": null,
+        "taskClass": null,
+        "evaluationContext": null,
+        "mode": null,
+        "basis": null,
+        "reissued": false,
+        "reissueAgeMs": null,
+        "applied": null,
+        "modelEqualsBackend": null,
+        "modelAsRouted": null,
+        "recordedModels": null,
+        "effortEqualsRoute": null,
+        "hookMs": null
+      },
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": [
+        "no route and no route_deferred event for this task: the hook did not see the call or recorded nothing"
+      ]
+    },
+    {
+      "id": "h15",
+      "lang": "en",
+      "kind": "conformance",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 88,
+          "output": 145166,
+          "cacheRead": 8985113,
+          "cacheWrite5m": 256414,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 44,
+            "input": 88,
+            "output": 145166,
+            "cacheRead": 8985113,
+            "cacheWrite5m": 256414,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 44,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 48,
+        "wallMs": 1677325,
+        "endToEndMs": 1678574,
+        "usd": 10.1685,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": {
+        "recorded": false,
+        "deferred": false,
+        "deferReason": null,
+        "profile": null,
+        "tier": null,
+        "role": null,
+        "model": null,
+        "backend": null,
+        "effort": null,
+        "taskClass": null,
+        "evaluationContext": null,
+        "mode": null,
+        "basis": null,
+        "reissued": false,
+        "reissueAgeMs": null,
+        "applied": null,
+        "modelEqualsBackend": null,
+        "modelAsRouted": null,
+        "recordedModels": null,
+        "effortEqualsRoute": null,
+        "hookMs": null
+      },
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": [
+        "no route and no route_deferred event for this task: the hook did not see the call or recorded nothing"
+      ]
+    },
+    {
+      "id": "h16",
+      "lang": "ko",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 18,
+          "output": 30366,
+          "cacheRead": 967545,
+          "cacheWrite5m": 128556,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 9,
+            "input": 18,
+            "output": 30366,
+            "cacheRead": 967545,
+            "cacheWrite5m": 128556,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 9,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 14,
+        "wallMs": 285541,
+        "endToEndMs": 286714,
+        "usd": 2.6939,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": {
+        "recorded": false,
+        "deferred": false,
+        "deferReason": null,
+        "profile": null,
+        "tier": null,
+        "role": null,
+        "model": null,
+        "backend": null,
+        "effort": null,
+        "taskClass": null,
+        "evaluationContext": null,
+        "mode": null,
+        "basis": null,
+        "reissued": false,
+        "reissueAgeMs": null,
+        "applied": null,
+        "modelEqualsBackend": null,
+        "modelAsRouted": null,
+        "recordedModels": null,
+        "effortEqualsRoute": null,
+        "hookMs": null
+      },
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": [
+        "no route and no route_deferred event for this task: the hook did not see the call or recorded nothing"
+      ]
+    },
+    {
+      "id": "h18",
+      "lang": "ko",
+      "kind": "convention",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 14,
+          "output": 18975,
+          "cacheRead": 605637,
+          "cacheWrite5m": 100398,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 7,
+            "input": 14,
+            "output": 18975,
+            "cacheRead": 605637,
+            "cacheWrite5m": 100398,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 7,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 8,
+        "wallMs": 162996,
+        "endToEndMs": 164684,
+        "usd": 1.8842,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": {
+        "recorded": false,
+        "deferred": false,
+        "deferReason": null,
+        "profile": null,
+        "tier": null,
+        "role": null,
+        "model": null,
+        "backend": null,
+        "effort": null,
+        "taskClass": null,
+        "evaluationContext": null,
+        "mode": null,
+        "basis": null,
+        "reissued": false,
+        "reissueAgeMs": null,
+        "applied": null,
+        "modelEqualsBackend": null,
+        "modelAsRouted": null,
+        "recordedModels": null,
+        "effortEqualsRoute": null,
+        "hookMs": null
+      },
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": [
+        "no route and no route_deferred event for this task: the hook did not see the call or recorded nothing"
+      ]
+    }
+  ],
+  "totals": {
+    "tasks": 10,
+    "delegated": 10,
+    "done": 10,
+    "passed": 10,
+    "notPassed": [],
+    "usd": {
+      "subagents": 23.2747,
+      "main": 2.2989,
+      "unlinkedSubagents": 0,
+      "total": 25.5736,
+      "totalIs": "subagents + unlinkedSubagents + main",
+      "missingPrices": [],
+      "unsplitCacheWriteTokens": {
+        "subagents": 0,
+        "main": 0,
+        "unlinkedSubagents": null
+      }
+    },
+    "turnsWithoutUsage": {
+      "subagents": 0,
+      "main": 0,
+      "unlinkedSubagents": 0
+    },
+    "sharedSubagentRuns": [],
+    "subagentTokensByModel": {
+      "claude-fable-5-2": {
+        "turns": 103,
+        "input": 208,
+        "output": 298021,
+        "cacheRead": 13473756,
+        "cacheWrite5m": 865743,
+        "cacheWrite1h": 0,
+        "cacheWriteUnsplit": 0,
+        "usd": 23.2747
+      }
+    },
+    "subagentsByEffectiveModel": {
+      "claude-fable-5-2": {
+        "tasks": 10,
+        "done": 10,
+        "passed": 10,
+        "toolCalls": 117,
+        "wallMs": 3325611
+      }
+    },
+    "subagentApiTurns": 103,
+    "subagentToolCalls": 117,
+    "subagentWallMs": 3325611,
+    "subagentEndToEndMs": 3337023,
+    "armWallMs": 3418030,
+    "linkedAfterNormalising": [],
+    "routing": {
+      "routed": 0,
+      "deferred": [],
+      "applied": 0,
+      "notApplied": [],
+      "modelNotAsRouted": [],
+      "reissued": 0,
+      "profiles": {},
+      "slots": {},
+      "evaluationContexts": [],
+      "byApplication": {
+        "asRoutedProfile": {
+          "tasks": 0,
+          "passed": 0,
+          "models": []
+        },
+        "notAsRoutedProfile": {
+          "tasks": [
+            "h01",
+            "h03",
+            "h05",
+            "h07",
+            "h09",
+            "h11",
+            "h13",
+            "h15",
+            "h16",
+            "h18"
+          ],
+          "passed": [
+            "h01",
+            "h03",
+            "h05",
+            "h07",
+            "h09",
+            "h11",
+            "h13",
+            "h15",
+            "h16",
+            "h18"
+          ],
+          "models": [
+            "claude-fable-5-2"
+          ]
+        }
+      }
+    },
+    "light": null,
+    "noRoutingCheck": null,
+    "judge": {
+      "all": {
+        "decisions": 10,
+        "requests": 10,
+        "cached": 0,
+        "requestsWithUsage": 0,
+        "inputTokens": null,
+        "outputTokens": null,
+        "latencyMs": 2230
+      },
+      "byPoint": {
+        "delegation.classify": {
+          "decisions": 10,
+          "requests": 10,
+          "cached": 0,
+          "requestsWithUsage": 0,
+          "inputTokens": null,
+          "outputTokens": null,
+          "latencyMs": 2230
+        }
+      },
+      "onTaskRoutes": {
+        "requests": null,
+        "inputTokens": null,
+        "outputTokens": null,
+        "latencyMs": null
+      }
+    },
+    "unlinkedSubagents": {
+      "files": 0,
+      "tokensByModel": {},
+      "usd": 0
+    }
+  },
+  "unattributedChanges": [],
+  "warnings": [
+    "Main used tools other than Agent (mcp__ccd_turn__update_plan x10, mcp__ccd_turn__wrap_up x1): it was told to do no work itself"
+  ]
+}

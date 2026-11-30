@@ -1,0 +1,21 @@
+# Bike couriers in the city. Amounts in won, so no decimals. Maintained by the city desk.
+sheet "City courier" precision 0
+
+input metres: number                  # ridden distance
+input waiting: number = 0             # minutes the rider waited at the door
+input night: bool = false
+input parcels: list of number = [1]   # weight of each parcel in kg
+input reference: text = ""
+
+let km = ceil(metres / 1000, 1)
+let pieces = count(parcels)
+let label = if trim(reference) == "" then "city-" & fmt(km, 1) else trim(reference) & "/" & pieces
+
+require pieces >= 1 else "NOTHING_TO_CARRY"
+require sum(parcels) <= 25 else "TOO_HEAVY_FOR_A_BIKE"
+
+charge base = 4500
+charge distance = round(km * 900, -2) when km > 2
+charge wait = (waiting div 5) * 1000 when waiting >= 5
+charge extra_pieces = (pieces - 1) * 700 when pieces > 1
+charge night_fee = (base + distance + wait) * 20% when night

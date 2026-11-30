@@ -1,0 +1,1 @@
+This folder is a disposable synthetic project that exists only for this session. Carry out the request below exactly once, as it is written, and then stop. Do not create branches or worktrees, and do not ask questions.

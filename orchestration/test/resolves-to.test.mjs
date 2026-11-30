@@ -47,7 +47,7 @@ test('resolvesTo is optional; a valid list is accepted and every malformed one i
   validateRegistry(registryWith([ALIAS_ID]));
   validateRegistry(registryWith(Array.from({ length: MAX_RESOLVED_IDS }, (_, i) => `fixture-id-${i}`)));
   // An id equal to the entry's own backend is redundant and allowed.
-  validateRegistry(registryWith(['claude-sonnet-5', ALIAS_ID]));
+  validateRegistry(registryWith(['claude-sonnet-5-5', ALIAS_ID]));
   for (const id of ['claude-opus-5-5', 'us.vendor.model-v1:0', 'model@20260101', 'A', 'a'.repeat(80)]) assert.ok(RESOLVED_MODEL_ID.test(id), id);
 
   const refused = (list, expected = 'INVALID_RESOLVES_TO') => assert.throws(() => validateRegistry(registryWith(list)), code(expected), JSON.stringify(list));
@@ -74,12 +74,12 @@ test('one id cannot be declared for two different backends of a runtime; the sam
   assert.throws(() => validateRegistry(twice), code('RESOLVED_MODEL_ID_DECLARED_FOR_ANOTHER_BACKEND'));
   // A disabled entry is checked like any other: enabling it later must not create the ambiguity.
   const disabled = registryWith([ALIAS_ID]);
-  Object.assign(disabled.models.find(m => m.id === 'claude-micro'), { resolvesTo: [ALIAS_ID] });
+  Object.assign(disabled.models.find(m => m.id === 'claude-micro'), { enabled: false, resolvesTo: [ALIAS_ID] });
   assert.throws(() => validateRegistry(disabled), code('RESOLVED_MODEL_ID_DECLARED_FOR_ANOTHER_BACKEND'));
   // The same model in two slots (same backend) may carry the same declaration.
   const same = registryWith([ALIAS_ID]);
   const standard = same.models.find(m => m.id === 'claude-standard');
-  standard.model = standard.backend = 'claude-sonnet-5';
+  standard.model = standard.backend = 'claude-sonnet-5-5';
   standard.resolvesTo = [ALIAS_ID];
   validateRegistry(same);
   // Runtimes are separate hosts.
@@ -93,11 +93,12 @@ test('an id that IS another entry\'s backend or model cannot be declared, whatev
   const refused = r => { for (const x of [r, reversed(r)]) assert.throws(() => validateRegistry(x), code('RESOLVED_MODEL_ID_DECLARED_FOR_ANOTHER_BACKEND')); };
   const accepted = r => { for (const x of [r, reversed(r)]) validateRegistry(x); };
   // The shipped registry names concrete ids: the standard (opus) entry declaring the light entry's backend.
-  refused(registryWith(['claude-sonnet-5'], { entry: 'claude-standard' }));
+  refused(registryWith(['claude-sonnet-5-5'], { entry: 'claude-standard' }));
   refused(registryWith(['claude-opus-5-5'], { entry: 'claude-light' }));
-  refused(registryWith([ALIAS_ID, 'claude-fable-5-1'], { entry: 'claude-light' }));
-  // A disabled entry's backend counts as well.
-  refused(registryWith(['haiku'], { entry: 'claude-standard' }));
+  refused(registryWith([ALIAS_ID, 'claude-fable-5-2'], { entry: 'claude-light' }));
+  // The micro entry's backend counts as well, enabled or not.
+  refused(registryWith(['claude-haiku-5-5'], { entry: 'claude-standard' }));
+  { const off = registryWith(['claude-haiku-5-5'], { entry: 'claude-standard' }); off.models.find(m => m.id === 'claude-micro').enabled = false; refused(off); }
   // An alias registry: 'sonnet' under the opus entry and the reverse.
   const alias = declare => {
     const r = registryWith(undefined);
@@ -114,47 +115,51 @@ test('an id that IS another entry\'s backend or model cannot be declared, whatev
   named.models.find(m => m.id === 'claude-standard').resolvesTo = ['fixture-alias'];
   refused(named);
   // Still allowed: the entry's own backend or model name, and one backend in two slots sharing a declaration.
-  accepted(registryWith(['claude-sonnet-5', ALIAS_ID]));
+  accepted(registryWith(['claude-sonnet-5-5', ALIAS_ID]));
   const ownName = registryWith(undefined);
   Object.assign(ownName.models.find(m => m.id === 'claude-light'), { model: 'fixture-alias', backend: 'fixture-backend-1', resolvesTo: ['fixture-alias', 'fixture-backend-1'] });
   accepted(ownName);
-  const twoSlots = registryWith([ALIAS_ID, 'claude-sonnet-5']);
-  Object.assign(twoSlots.models.find(m => m.id === 'claude-standard'), { model: 'claude-sonnet-5', backend: 'claude-sonnet-5', resolvesTo: [ALIAS_ID] });
+  const twoSlots = registryWith([ALIAS_ID, 'claude-sonnet-5-5']);
+  Object.assign(twoSlots.models.find(m => m.id === 'claude-standard'), { model: 'claude-sonnet-5-5', backend: 'claude-sonnet-5-5', resolvesTo: [ALIAS_ID] });
   accepted(twoSlots);
   // Another runtime's backend is another host's name.
   accepted(registryWith(['gpt-6-luna']));
   // With the declaration refused, the row it would have let through is not accepted either.
   const c = configWith(undefined);
   const standard = eligibleProfiles(c.registry, 'claude', { ...features, complexity: 'broad' }, c).candidates.find(p => p.modelKey === 'claude-standard');
-  assert.throws(() => validateEvaluation(row(c, standard, { model: 'claude-sonnet-5' }), c), code('EFFECTIVE_SETTING_MISMATCH'));
+  assert.throws(() => validateEvaluation(row(c, standard, { model: 'claude-sonnet-5-5' }), c), code('EFFECTIVE_SETTING_MISMATCH'));
   // Ids are exact strings: a case variant is a different id (documented), not a match for the other entry.
   accepted(registryWith(['CLAUDE-OPUS-5-5']));
 });
 
-test('the shipped example registry shows the field as a marked placeholder on a disabled entry and changes no profile', async () => {
+test('the shipped example registry is the default registry plus the field as a marked placeholder on one entry', async () => {
   const example = JSON.parse(await fs.readFile(new URL('../config/registry.example.json', import.meta.url), 'utf8'));
   validateRegistry(example);
   const declared = example.models.filter(m => Object.hasOwn(m, 'resolvesTo'));
-  assert.deepEqual(declared.map(m => [m.id, m.enabled, m.resolvesTo]), [['claude-micro', false, ['EXAMPLE-ONLY.replace-with-the-id-your-host-records']]]);
+  assert.deepEqual(declared.map(m => [m.id, m.resolvesTo]), [['claude-micro', ['EXAMPLE-ONLY.replace-with-the-id-your-host-records']]]);
   // No real-looking model id ships as a default declaration.
   assert.ok(declared.every(m => m.resolvesTo.every(id => id.startsWith('EXAMPLE-ONLY.'))));
-  for (const runtime of ['claude', 'codex']) assert.deepEqual(profileCatalog(example, runtime), profileCatalog(defaultRegistry(), runtime));
+  // Every entry is enabled since the 2026-11-27 tier table, so the placeholder sits on an enabled one. Without
+  // the placeholder the file is the default registry, entry for entry.
+  const stripped = structuredClone(example);
+  for (const m of stripped.models) delete m.resolvesTo;
+  assert.deepEqual(stripped, defaultRegistry());
   assert.ok(defaultRegistry().models.every(m => !Object.hasOwn(m, 'resolvesTo')));
 });
 
 // ---------------------------------------------------------------- fingerprints
 
 test('a registry without the field keeps the fingerprints, profile ids and profile files it had before the field existed', () => {
+  // The digests once pinned here were computed over the default registry of the tree before `resolvesTo`
+  // existed. The 2026-11-27 tier table changed every entry (model ids, the micro tier, the source label), so
+  // those digests cannot be rebuilt from this tree; what stays checked is the formula and the profile count.
   const r = defaultRegistry();
   const all = ['claude', 'codex'].flatMap(runtime => profileCatalog(r, runtime));
-  // Digests computed from the tree before `resolvesTo` existed (commit 1bd9add), over the default registry.
-  assert.equal(all.length, 54);
-  assert.equal(hash(all.map(p => [p.profileId, p.fingerprint])), '9b620ca849c0af1d79b8c10aea2ebc008083735875a4211880955bb617b6914e');
-  assert.equal(hash(['claude', 'codex'].map(runtime => profileCatalog(r, runtime))), '42833ba35dc21675402de9f66ddf1379707492c70f39c384c6553b999a822849');
-  assert.equal(registryFingerprint(r), '51aeb67e81e61b87ea8b6c26b51d144d598a2466e7b459a10ff389119353b00a');
+  assert.equal(all.length, 51); // the 2026-11-27 effort ladders, Sonnet from high and Terra without ultra since 2026-11-29
+  assert.deepEqual(all.filter(p => p.slot === 'micro').map(p => [p.runtime, p.role, p.effort]), [['claude', 'research', 'xhigh'], ['codex', 'research', 'max']]);
   // The formula itself: the whole model entry, the role and the effort.
-  for (const p of all) {
-    assert.equal(p.fingerprint, hash({ model: r.models.find(m => m.id === p.modelKey), role: p.role, effort: p.effort }));
+  for (const [registry, profiles] of [[r, all]]) for (const p of profiles) {
+    assert.equal(p.fingerprint, hash({ model: registry.models.find(m => m.id === p.modelKey), role: p.role, effort: p.effort }));
     assert.ok(!Object.hasOwn(p, 'resolvesTo'));
   }
 });
@@ -188,10 +193,10 @@ test('an environment override that changes the model drops the declaration made 
   applyModelEnvironment(changed, { JEV_CLAUDE_LIGHT_MODEL: 'another-model', JEV_CLAUDE_LIGHT_EFFORT_MAP: map });
   assert.ok(!Object.hasOwn(changed.registry.models.find(m => m.id === 'claude-light'), 'resolvesTo'));
   const backend = { registry: registryWith([ALIAS_ID]) };
-  applyModelEnvironment(backend, { JEV_CLAUDE_LIGHT_MODEL: 'claude-sonnet-5', JEV_CLAUDE_LIGHT_BACKEND: 'another-backend', JEV_CLAUDE_LIGHT_EFFORT_MAP: map });
+  applyModelEnvironment(backend, { JEV_CLAUDE_LIGHT_MODEL: 'claude-sonnet-5-5', JEV_CLAUDE_LIGHT_BACKEND: 'another-backend', JEV_CLAUDE_LIGHT_EFFORT_MAP: map });
   assert.ok(!Object.hasOwn(backend.registry.models.find(m => m.id === 'claude-light'), 'resolvesTo'));
   const kept = { registry: registryWith([ALIAS_ID]) };
-  applyModelEnvironment(kept, { JEV_CLAUDE_LIGHT_MODEL: 'claude-sonnet-5', JEV_CLAUDE_LIGHT_EFFORT_MAP: map });
+  applyModelEnvironment(kept, { JEV_CLAUDE_LIGHT_MODEL: 'claude-sonnet-5-5', JEV_CLAUDE_LIGHT_EFFORT_MAP: map });
   assert.deepEqual(kept.registry.models.find(m => m.id === 'claude-light').resolvesTo, [ALIAS_ID]);
   const untouched = { registry: registryWith([ALIAS_ID]) };
   applyModelEnvironment(untouched, {});
@@ -203,17 +208,17 @@ test('an environment override that changes the model drops the declaration made 
 test('the importer accepts the backend or a declared id and nothing else', () => {
   const plain = configWith(undefined), declared = configWith([ALIAS_ID]);
   const p0 = lightProfile(plain), p1 = lightProfile(declared);
-  assert.equal(p0.backend, 'claude-sonnet-5');
+  assert.equal(p0.backend, 'claude-sonnet-5-5');
   // Without a declaration: today's behaviour. Only the backend string itself.
   validateEvaluation(row(plain, p0), plain);
-  for (const model of [ALIAS_ID, 'claude-sonnet-5-5', 'claude-sonnet', 'sonnet', 'claude-sonnet-5 ', 'CLAUDE-SONNET-5', 'claude-sonnet-5[1m]', '', null, 7, ['claude-sonnet-5']])
+  for (const model of [ALIAS_ID, 'claude-sonnet-5', 'claude-sonnet', 'sonnet', 'claude-sonnet-5-5 ', 'CLAUDE-SONNET-5-5', 'claude-sonnet-5-5[1m]', '', null, 7, ['claude-sonnet-5-5']])
     assert.throws(() => validateEvaluation(row(plain, p0, { model }), plain), code('EFFECTIVE_SETTING_MISMATCH'), String(model));
   // With a declaration: the backend and the declared id, exactly.
   validateEvaluation(row(declared, p1), declared);
   validateEvaluation(row(declared, p1, { model: ALIAS_ID }), declared);
-  for (const model of [OTHER_ID, ALIAS_ID + '-x', ALIAS_ID.slice(0, -1), ALIAS_ID.toUpperCase(), ' ' + ALIAS_ID, 'fixture-resolved-model', 'claude-sonnet-5-5', 'sonnet', '*', '', null, [ALIAS_ID]])
+  for (const model of [OTHER_ID, ALIAS_ID + '-x', ALIAS_ID.slice(0, -1), ALIAS_ID.toUpperCase(), ' ' + ALIAS_ID, 'fixture-resolved-model', 'claude-sonnet-5', 'sonnet', '*', '', null, [ALIAS_ID]])
     assert.throws(() => validateEvaluation(row(declared, p1, { model }), declared), code('EFFECTIVE_SETTING_MISMATCH'), String(model));
-  assert.deepEqual([effectiveModelMatch(p1, 'claude-sonnet-5'), effectiveModelMatch(p1, ALIAS_ID), effectiveModelMatch(p1, OTHER_ID), effectiveModelMatch(p0, ALIAS_ID), effectiveModelMatch(p1, null)],
+  assert.deepEqual([effectiveModelMatch(p1, 'claude-sonnet-5-5'), effectiveModelMatch(p1, ALIAS_ID), effectiveModelMatch(p1, OTHER_ID), effectiveModelMatch(p0, ALIAS_ID), effectiveModelMatch(p1, null)],
     ['exact', 'declared', null, null, null]);
   // A declaration on one entry accepts nothing for another entry's profile.
   const standard = profileCatalog(declared.registry, 'claude').find(p => p.modelKey === 'claude-standard');
@@ -402,14 +407,14 @@ test('evidenceReadiness and the doctor say, per enabled entry, what is declared 
   const c = configWith([OTHER_ID, ALIAS_ID]);
   const ready = evidenceReadiness(c);
   assert.equal(ready.evaluationContextConfigured, true);
-  assert.deepEqual(ready.models.map(m => m.id), ['claude-light', 'claude-standard', 'claude-strategic', 'codex-light', 'codex-standard', 'codex-strategic']);
-  assert.deepEqual(ready.models[0], { id: 'claude-light', runtime: 'claude', model: 'claude-sonnet-5', backend: 'claude-sonnet-5', resolvesTo: [ALIAS_ID, OTHER_ID],
-    acceptedEffectiveModels: ['claude-sonnet-5', ALIAS_ID, OTHER_ID].sort(), evidenceImport: 'possible:exact_backend_or_declared_id' });
-  assert.deepEqual([ready.models[1].resolvesTo, ready.models[1].acceptedEffectiveModels, ready.models[1].evidenceImport], [null, ['claude-opus-5-5'], 'possible:exact_backend_only']);
+  assert.deepEqual(ready.models.map(m => m.id), ['claude-micro', 'claude-light', 'claude-standard', 'claude-strategic', 'codex-micro', 'codex-light', 'codex-standard', 'codex-strategic']);
+  assert.deepEqual(ready.models[1], { id: 'claude-light', runtime: 'claude', model: 'claude-sonnet-5-5', backend: 'claude-sonnet-5-5', resolvesTo: [ALIAS_ID, OTHER_ID],
+    acceptedEffectiveModels: ['claude-sonnet-5-5', ALIAS_ID, OTHER_ID].sort(), evidenceImport: 'possible:exact_backend_or_declared_id' });
+  assert.deepEqual([ready.models[2].resolvesTo, ready.models[2].acceptedEffectiveModels, ready.models[2].evidenceImport], [null, ['claude-opus-5-5'], 'possible:exact_backend_only']);
   const unbound = evidenceReadiness({ ...c, optimization: { ...c.optimization, evaluationContext: 'native-default-unvalidated' } });
   assert.equal(unbound.evaluationContextConfigured, false);
   assert.ok(unbound.models.every(m => m.evidenceImport === 'blocked:evaluation_context_not_configured'));
-  assert.deepEqual(unbound.models[0].resolvesTo, [ALIAS_ID, OTHER_ID]);
+  assert.deepEqual(unbound.models[1].resolvesTo, [ALIAS_ID, OTHER_ID]);
 
   // The doctor prints the same block (no --live: nothing is contacted). A fixture config in a fixture home.
   const f = await fixture(t);

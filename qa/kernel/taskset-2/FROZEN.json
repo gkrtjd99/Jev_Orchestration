@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "note": "SHA-256 of the frozen material of task set 2. A tree hash is the hash of \"<path>\\0<file hash>\" lines, sorted by path.",
+  "tasks-dev.json": "6a6935c3a3a9d91714a764b99aff73be8d3530ccb1c103fb0b87058e1852645f",
+  "tasks-heldout.json": "5661c27c0bba6d148ae486808c6f1e6f5f066c24aad2b0ac21d2d4589e01ceda",
+  "main-prompt-dev.txt": "a51ad3254a837b88fe2fb99e6776df03c6267dad29b20d6a7528cabf97a24b2d",
+  "main-prompt-heldout.txt": "15401db076a51bf81f2ce907c1b2dd6edeb550c3c6cf8eb2a8ca7b847b16d5c6",
+  "candidates": {
+    "files": 18,
+    "sha256": "d8fdd92285e894313644091112880ec7da199a4aabf0ab7e20ee1c2ce2ffa15c"
+  },
+  "checkers": {
+    "files": 23,
+    "sha256": "dcc91f53277a6337f668d9d5e4e4268a6c24dbfd607fee9e863ab6e36b26b50a"
+  },
+  "template": {
+    "files": 327,
+    "sha256": "daa27973e57265db5f36bff3895f4969432798438e27aa7b2d387878bcdc3ea6"
+  },
+  "fixtures": {
+    "files": 2159,
+    "sha256": "c402c4728a2967aa9454cfe450afa4cbc05aa3be24db904f6a41d5ac2ea5a8d6"
+  },
+  "calibration": {
+    "files": 6,
+    "sha256": "aa064f1622e55be7b4e6f71915fc828a907c34e29d16fb344563ccf1d3756e65"
+  }
+}

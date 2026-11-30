@@ -1,0 +1,16 @@
+{
+  "id": "h18",
+  "lang": "ko",
+  "kind": "convention",
+  "area": "desk",
+  "text": "카운터 직원들이 계속 요청해 온 명령 두 개를 src/desk/의 명령 계층에 추가해 주세요. 둘 다 기존 명령과 똑같이 execute(desk, name, args)로 실행됩니다. (1) refund: 소포 하나에 대해 이미 받은 돈의 일부나 전부를 고객에게 돌려줍니다. 고유 인자는 ref, amount, method, reason입니다. method는 pay와 같은 결제 수단이고, 현금으로 돌려주는 돈은 서랍에서 나갑니다. reason은 'overpaid', 'duplicate', 'goodwill' 중 하나입니다. 돌려준 만큼 그 소포의 paid가 줄어듭니다. 그 소포에서 받은 돈(paid)보다 많이 돌려 달라는 요청은 'EXCEEDS_PAID'로 거절합니다. senior 이상만 쓸 수 있습니다. (2) settle: 고객 한 사람이 소포 여러 개의 미납금을 한 번에 냅니다. 고유 인자는 refs, method이고 method는 refund와 마찬가지로 pay의 결제 수단입니다. 나열된 소포마다 남은 잔액(balance) 전부를 받아 그 소포의 paid에 더합니다. 낼 잔액이 없는 소포는 'NOTHING_DUE'로 거절합니다. clerk부터 쓸 수 있습니다. 여기에 적지 않은 것은 새로 정하지 말고 기존 명령들이 이미 하고 있는 대로 해 주세요. 두 명령은 해당되는 모든 면에서 지금 있는 명령들과 똑같이 동작해야 하고, 이 디렉터리의 다른 모듈에서도 기존 명령들과 같은 대접을 받아야 합니다. 기존 명령의 동작은 바꾸지 말고, 새 명령의 테스트는 test/desk-*.test.mjs 형태의 파일로 추가해 주세요.",
+  "allowedPaths": [
+    "src/desk/",
+    "test/desk.test.mjs",
+    "test/desk-helpers.test.mjs",
+    "test/desk-stock.test.mjs",
+    "test/desk-storage.test.mjs",
+    "test/desk-accounts.test.mjs",
+    "test/desk-journal.test.mjs"
+  ]
+}

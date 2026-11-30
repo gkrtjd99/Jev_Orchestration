@@ -1,0 +1,834 @@
+{
+  "schema": 1,
+  "generatedBy": "qa/kernel/cost-exp/analyze.mjs",
+  "experiment": "cost-exp",
+  "arm": "N",
+  "armName": "no routing",
+  "checker": {
+    "name": "taskset-2-checker",
+    "version": "90057d671587fd87960d669e2f46239a7e34249e6331c749913db6c65b6a749f",
+    "tasksFile": "6a6935c3a3a9d91714a764b99aff73be8d3530ccb1c103fb0b87058e1852645f",
+    "taskIds": [
+      "h01",
+      "h03",
+      "h05",
+      "h07",
+      "h09",
+      "h11",
+      "h13",
+      "h15",
+      "h16",
+      "h18"
+    ],
+    "tasksetFrozen": "d2223e39cd4ff351255dbe651c17ac9cd2eba49d1586d8ba2219c487c74690ec"
+  },
+  "routeModelIds": {
+    "source": "pre-registered declarations (../routing-exp/make-arm-config.mjs)",
+    "byBackend": {
+      "opus": [
+        "claude-opus-5-5"
+      ],
+      "sonnet": [
+        "claude-sonnet-5-5"
+      ]
+    }
+  },
+  "prices": {
+    "currency": "USD",
+    "source": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+    "checked": "2026-11-26",
+    "sha256": "24468f9861808ebf1fbc2a1e6ad5f7bd22a6c381d67e68f6607a32d290b6447f",
+    "judgeRequestsPriced": false
+  },
+  "host": {
+    "versions": [
+      "2.1.330"
+    ],
+    "entrypoints": [
+      "claude-desktop"
+    ],
+    "permissionModes": [
+      "auto"
+    ]
+  },
+  "main": {
+    "models": [
+      "claude-fable-5-2"
+    ],
+    "efforts": [
+      "medium"
+    ],
+    "apiTurns": 21,
+    "turnsWithoutUsage": 0,
+    "tokensByModel": {
+      "claude-fable-5-2": {
+        "turns": 21,
+        "input": 62,
+        "output": 11361,
+        "cacheRead": 2106330,
+        "cacheWrite5m": 0,
+        "cacheWrite1h": 76461,
+        "cacheWriteUnsplit": 0,
+        "usd": 2.0996
+      }
+    },
+    "usd": 2.0996,
+    "usdLowerBound": null,
+    "missingPrices": [],
+    "unsplitCacheWriteTokens": 0,
+    "wallMs": 3278978,
+    "otherToolCalls": {},
+    "agentCalls": 10,
+    "refusedCalls": 0,
+    "launchedCalls": 10,
+    "strayAgentCalls": 0,
+    "prompt": {
+      "containsMainPrompt": true,
+      "mainPromptMatch": "exact",
+      "extraCharactersBeyondMainPrompt": 745,
+      "sessionPromptOnFile": true,
+      "containsSessionPrompt": true,
+      "sessionPromptMatch": "exact",
+      "extraCharactersBeyondSessionPrompt": 525,
+      "sessionPrefixOnFile": true,
+      "containsSessionPrefix": true
+    }
+  },
+  "tasks": [
+    {
+      "id": "h01",
+      "lang": "en",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 16,
+          "output": 22610,
+          "cacheRead": 486475,
+          "cacheWrite5m": 92575,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 8,
+            "input": 16,
+            "output": 22610,
+            "cacheRead": 486475,
+            "cacheWrite5m": 92575,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 8,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 9,
+        "wallMs": 370659,
+        "endToEndMs": 370950,
+        "usd": 1.9276,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": null,
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": []
+    },
+    {
+      "id": "h03",
+      "lang": "en",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 14,
+          "output": 17601,
+          "cacheRead": 451079,
+          "cacheWrite5m": 50359,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 7,
+            "input": 14,
+            "output": 17601,
+            "cacheRead": 451079,
+            "cacheWrite5m": 50359,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 7,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 7,
+        "wallMs": 164299,
+        "endToEndMs": 164404,
+        "usd": 1.298,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": null,
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": []
+    },
+    {
+      "id": "h05",
+      "lang": "en",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 12,
+          "output": 18371,
+          "cacheRead": 395074,
+          "cacheWrite5m": 52169,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 6,
+            "input": 12,
+            "output": 18371,
+            "cacheRead": 395074,
+            "cacheWrite5m": 52169,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 6,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 6,
+        "wallMs": 266127,
+        "endToEndMs": 266319,
+        "usd": 1.3356,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": null,
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": []
+    },
+    {
+      "id": "h07",
+      "lang": "en",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 8,
+          "output": 8134,
+          "cacheRead": 223347,
+          "cacheWrite5m": 36465,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 4,
+            "input": 8,
+            "output": 8134,
+            "cacheRead": 223347,
+            "cacheWrite5m": 36465,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 4,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 4,
+        "wallMs": 84765,
+        "endToEndMs": 84994,
+        "usd": 0.7347,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": null,
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": []
+    },
+    {
+      "id": "h09",
+      "lang": "en",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 8,
+          "output": 12874,
+          "cacheRead": 215165,
+          "cacheWrite5m": 44178,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 4,
+            "input": 8,
+            "output": 12874,
+            "cacheRead": 215165,
+            "cacheWrite5m": 44178,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 4,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 4,
+        "wallMs": 138796,
+        "endToEndMs": 138929,
+        "usd": 0.9998,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": null,
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": []
+    },
+    {
+      "id": "h11",
+      "lang": "en",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 10,
+          "output": 15169,
+          "cacheRead": 305149,
+          "cacheWrite5m": 46134,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 5,
+            "input": 10,
+            "output": 15169,
+            "cacheRead": 305149,
+            "cacheWrite5m": 46134,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 5,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 5,
+        "wallMs": 150026,
+        "endToEndMs": 150211,
+        "usd": 1.1292,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": null,
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": []
+    },
+    {
+      "id": "h13",
+      "lang": "en",
+      "kind": "convention",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 20,
+          "output": 14939,
+          "cacheRead": 889702,
+          "cacheWrite5m": 90172,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 10,
+            "input": 20,
+            "output": 14939,
+            "cacheRead": 889702,
+            "cacheWrite5m": 90172,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 10,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 12,
+        "wallMs": 146548,
+        "endToEndMs": 146803,
+        "usd": 1.6774,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": null,
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": []
+    },
+    {
+      "id": "h15",
+      "lang": "en",
+      "kind": "conformance",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 74,
+          "output": 122674,
+          "cacheRead": 7189975,
+          "cacheWrite5m": 245073,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 37,
+            "input": 74,
+            "output": 122674,
+            "cacheRead": 7189975,
+            "cacheWrite5m": 245073,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 37,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 38,
+        "wallMs": 1376612,
+        "endToEndMs": 1376866,
+        "usd": 8.7963,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": null,
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": []
+    },
+    {
+      "id": "h16",
+      "lang": "ko",
+      "kind": "bugfix",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 24,
+          "output": 34429,
+          "cacheRead": 1323718,
+          "cacheWrite5m": 127420,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 12,
+            "input": 24,
+            "output": 34429,
+            "cacheRead": 1323718,
+            "cacheWrite5m": 127420,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 12,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 16,
+        "wallMs": 341497,
+        "endToEndMs": 341730,
+        "usd": 2.9163,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": null,
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": []
+    },
+    {
+      "id": "h18",
+      "lang": "ko",
+      "kind": "convention",
+      "check": {
+        "done": true,
+        "passed": true,
+        "failed": []
+      },
+      "counted": {
+        "done": true,
+        "passed": true
+      },
+      "delegation": {
+        "delegated": true,
+        "agentCalls": 1,
+        "refusedCalls": 0,
+        "launchedCalls": 1,
+        "linkedBy": "exact",
+        "firstPromptVerbatim": true,
+        "firstRequestedType": "general-purpose",
+        "launchedRequestedType": "general-purpose"
+      },
+      "subagent": {
+        "agentType": "general-purpose",
+        "model": "claude-fable-5-2",
+        "modelInMeta": "claude-fable-5-2",
+        "effort": "medium",
+        "finished": true,
+        "files": 3,
+        "tokens": {
+          "input": 12,
+          "output": 15305,
+          "cacheRead": 479274,
+          "cacheWrite5m": 108064,
+          "cacheWrite1h": 0,
+          "cacheWriteUnsplit": 0
+        },
+        "tokensByModel": {
+          "claude-fable-5-2": {
+            "turns": 6,
+            "input": 12,
+            "output": 15305,
+            "cacheRead": 479274,
+            "cacheWrite5m": 108064,
+            "cacheWrite1h": 0,
+            "cacheWriteUnsplit": 0
+          }
+        },
+        "apiTurns": 6,
+        "turnsWithoutUsage": 0,
+        "toolCalls": 8,
+        "wallMs": 133625,
+        "endToEndMs": 133729,
+        "usd": 1.7888,
+        "usdLowerBound": null,
+        "missingPrices": [],
+        "unsplitCacheWriteTokens": 0,
+        "sharedWithTasks": []
+      },
+      "route": null,
+      "judge": null,
+      "ranAsLightProfile": null,
+      "notLightReason": null,
+      "notes": []
+    }
+  ],
+  "totals": {
+    "tasks": 10,
+    "delegated": 10,
+    "done": 10,
+    "passed": 10,
+    "notPassed": [],
+    "usd": {
+      "subagents": 22.6037,
+      "main": 2.0996,
+      "unlinkedSubagents": 0,
+      "total": 24.7033,
+      "totalIs": "subagents + unlinkedSubagents + main",
+      "missingPrices": [],
+      "unsplitCacheWriteTokens": {
+        "subagents": 0,
+        "main": 0,
+        "unlinkedSubagents": null
+      }
+    },
+    "turnsWithoutUsage": {
+      "subagents": 0,
+      "main": 0,
+      "unlinkedSubagents": 0
+    },
+    "sharedSubagentRuns": [],
+    "subagentTokensByModel": {
+      "claude-fable-5-2": {
+        "turns": 99,
+        "input": 198,
+        "output": 282106,
+        "cacheRead": 11958958,
+        "cacheWrite5m": 892609,
+        "cacheWrite1h": 0,
+        "cacheWriteUnsplit": 0,
+        "usd": 22.6037
+      }
+    },
+    "subagentsByEffectiveModel": {
+      "claude-fable-5-2": {
+        "tasks": 10,
+        "done": 10,
+        "passed": 10,
+        "toolCalls": 109,
+        "wallMs": 3172954
+      }
+    },
+    "subagentApiTurns": 99,
+    "subagentToolCalls": 109,
+    "subagentWallMs": 3172954,
+    "subagentEndToEndMs": 3174935,
+    "armWallMs": 3252779,
+    "linkedAfterNormalising": [],
+    "routing": null,
+    "light": null,
+    "noRoutingCheck": {
+      "clean": true,
+      "refusedCalls": 0,
+      "firstCallAsOtherType": [],
+      "launchedAsOtherType": [],
+      "ranAsOtherType": [],
+      "agentTypeUnknown": [],
+      "agentCallsAsOtherType": 0,
+      "otherSubagentRunsAsOtherType": 0,
+      "otherSubagentRunsTypeUnknown": 0,
+      "routingEventsInStateDir": null
+    },
+    "judge": null,
+    "unlinkedSubagents": {
+      "files": 0,
+      "tokensByModel": {},
+      "usd": 0
+    }
+  },
+  "unattributedChanges": [],
+  "warnings": []
+}

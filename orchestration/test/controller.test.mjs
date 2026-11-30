@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fixture,child } from './helpers.mjs';
 import { handleHook } from '../src/hooks.mjs';
-import { validateControllerPlan,selectControllerProfile,loadControllerPlan } from '../src/controller-plan.mjs';
+import { validateControllerPlan,selectControllerProfile,loadControllerPlan,bootstrapTask } from '../src/controller-plan.mjs';
 import { loadControllerStatus } from '../src/controller-status.mjs';
 import { profileCatalog } from '../src/catalog.mjs';
 import { SessionStore } from '../src/state.mjs';
@@ -49,18 +49,29 @@ test('controller plan rejects reserved paths, parent/child concurrent writes and
 test('selector applies confirmed-only and sensitive quality floor',async t=>{
   const x=await fixture(t),r=x.config.registry;
   const cases=[
-    [task('scan','research'),'light','high'],
+    [task('scan','research'),'light','xhigh'],
     [task('scan','research',{risk:'sensitive'}),'standard','xhigh'],
     [task('code','implement',{complexity:'small',risk:'sensitive'}),'standard','xhigh'],
     [task('scan','research',{uncertain:true}),'standard','xhigh'],
     [task('code','implement',{complexity:'small',uncertain:true}),'standard','xhigh'],
     [task('architect','plan',{reasoning:'novel',complexity:'broad'}),'strategic','xhigh'],
-    [task('trace','debug',{reasoning:'deep'}),'standard','max'],
+    [task('trace','debug',{reasoning:'deep'}),'standard','xhigh'], // max is not on the standard ladder: its top is used
     [task('trace','debug',{reasoning:'deep',complexity:'broad'}),'standard','xhigh']
   ];
   for(const [item,slot,effort]of cases){const d=selectControllerProfile(r,item);assert.equal(d.profile.slot,slot);assert.equal(d.profile.effort,effort);}
   r.models.find(m=>m.runtime==='claude'&&m.slot==='light').availability='declared';
   assert.equal(selectControllerProfile(r,task('scan','research')).reason,'confirmed_profile_unavailable');
+});
+
+// controller는 light를 xhigh로만 요청한다. light에 xhigh가 없는 registry에서는 다른 effort로 바꾸지 않고 보류한다.
+test('light without xhigh defers controller research, bootstrap research included',async t=>{
+  const x=await fixture(t),r=x.config.registry;
+  for(const m of r.models.filter(m=>m.slot==='light')){m.effortByIntent={brief:'high'};m.supportedEfforts=['high'];}
+  for(const item of [task('scan','research'),bootstrapTask('research')]){
+    const d=selectControllerProfile(r,item);
+    assert.equal(d.deferred,true);assert.equal(d.reason,'confirmed_profile_unavailable');
+    assert.deepEqual([d.requested.slot,d.requested.effort],['light','xhigh']);
+  }
 });
 
 test('bootstrap plan selects verified Astra profile, preserves native permission, and does not call Jev',async t=>{
@@ -104,7 +115,7 @@ test('plan packet replaces Main free text and dependency without acceptance is d
   const packet=first.hookSpecificOutput.updatedInput.prompt;
   assert.match(packet,/"taskId":"find"/);assert.match(packet,/"acceptance"/);
   assert.doesNotMatch(packet,/Untrusted extra request/);
-  assert.match(first.hookSpecificOutput.updatedInput.subagent_type,/^jev4_research_light_high_/);
+  assert.match(first.hookSpecificOutput.updatedInput.subagent_type,/^jev4_research_light_xhigh_/);
   const second=await handleHook(agent(f,'route-build','JEV:build'),'claude',{config:f.config,runtimeEnv:{}});
   denied(second);assert.match(second.hookSpecificOutput.permissionDecisionReason,/Dependencies/);
   assert.equal((await loadControllerPlan(await fs.realpath(f.project),hash(goal))).plan.tasks.length,2);
@@ -162,7 +173,7 @@ test('malformed plan, stale profile and reused tool ID deny rather than falling 
   await savePlan(f);
   const first=await handleHook(agent(f,'good','JEV:find'),'claude',deps);assert.ok(first.hookSpecificOutput.updatedInput);
   denied(await handleHook(agent(f,'good','JEV:find'),'claude',deps));
-  const p=profileCatalog(f.config.registry,'claude').find(x=>x.role==='research'&&x.slot==='light'&&x.effort==='high');
+  const p=profileCatalog(f.config.registry,'claude').find(x=>x.role==='research'&&x.slot==='light'&&x.effort==='xhigh');
   await fs.appendFile(f.config.installedProfiles.claude[p.profileId].path,'tampered');
   denied(await handleHook(agent(f,'stale','JEV:find'),'claude',deps));
 });
@@ -174,7 +185,7 @@ test('Jev critique is opt-in, nonbinding, and cannot override the chosen profile
     [k,{type:'noul',noul:.9}]))},cached:false};}};
   const result=await handleHook(agent(f,'advised','JEV:find'),'claude',
     {config:f.config,apiKey:'test-key',client,runtimeEnv:{JEV_CONTROLLER_CRITIQUE:'true'}});
-  assert.match(result.hookSpecificOutput.updatedInput.subagent_type,/^jev4_research_light_high_/);
+  assert.match(result.hookSpecificOutput.updatedInput.subagent_type,/^jev4_research_light_xhigh_/);
   assert.match(result.hookSpecificOutput.additionalContext,/nonbinding/);
 });
 

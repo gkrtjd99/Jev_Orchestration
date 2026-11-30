@@ -1,0 +1,381 @@
+{
+  "change": "r1",
+  "runId": "28a79580e456cc84",
+  "audit": {
+    "verdict": "needs-review",
+    "basis": "outer-sandbox",
+    "toolUses": 54,
+    "pathsChecked": 165,
+    "commandsChecked": 44,
+    "contaminated": {},
+    "unclassified": {
+      "filesystem root named": 14,
+      "run folder named": 2,
+      "refusal not shown": 2
+    },
+    "narrowed": {},
+    "covered": {
+      "working directory not recorded": 1,
+      "inline code": 14,
+      "dynamic path": 2,
+      "outside path": 18
+    },
+    "ownScratch": 0,
+    "denied": {
+      "uses": 0,
+      "sandboxBlocked": 0,
+      "categories": {}
+    },
+    "outer": {
+      "holds": true,
+      "missing": [],
+      "deniedAttempts": {}
+    },
+    "enforcement": {
+      "holds": false,
+      "missing": [
+        "this CLI has no enforced read restriction"
+      ],
+      "deniedAttempts": 0,
+      "unsandboxedCommands": 0
+    },
+    "findings": [
+      {
+        "verdict": "covered",
+        "category": "working directory not recorded",
+        "tool": "command_execution",
+        "row": 0
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 20
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "command_execution",
+        "row": 20
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 20,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 22
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 22
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 22,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "dynamic path",
+        "tool": "command_execution",
+        "row": 22
+      },
+      {
+        "verdict": "unclassified",
+        "category": "run folder named",
+        "tool": "command_execution",
+        "row": 22,
+        "was": "another run"
+      },
+      {
+        "verdict": "unclassified",
+        "category": "run folder named",
+        "tool": "command_execution",
+        "row": 22,
+        "was": "another run"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 24
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 24
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 26
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 26
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 26,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 28
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 28
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 28
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 28
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 28
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 28,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 31,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 31,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 35,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 41
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 41,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 45
+      },
+      {
+        "verdict": "unclassified",
+        "category": "refusal not shown",
+        "tool": "command_execution",
+        "row": 45,
+        "place": "another run"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 49
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 51
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 51,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 51
+      },
+      {
+        "verdict": "unclassified",
+        "category": "refusal not shown",
+        "tool": "command_execution",
+        "row": 51,
+        "place": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 51
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 53
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 64
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 64
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 64
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 64
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 64
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 64
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 64,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 68
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 68,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 70
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 70
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 78
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 78
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 78,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "outside path",
+        "tool": "command_execution",
+        "row": 82
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "command_execution",
+        "row": 82,
+        "was": "parent directory"
+      },
+      {
+        "verdict": "covered",
+        "category": "inline code",
+        "tool": "command_execution",
+        "row": 97
+      },
+      {
+        "verdict": "unclassified",
+        "category": "filesystem root named",
+        "tool": "rollout:CommandExecution",
+        "row": -96,
+        "was": "parent directory"
+      }
+    ]
+  }
+}

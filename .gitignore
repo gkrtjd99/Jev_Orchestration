@@ -23,3 +23,25 @@ reports-local/
 /reports/controller-offline-20260926-final/*
 !/reports/controller-offline-20260926-final/report.ko.md
 .DS_Store
+# Private evaluation material (held-out tasks, hidden checks, reference and flawed solutions, candidate audits,
+# calibration runs) stays on the author's disk and out of this public repository. See qa/kernel/PRIVATE.ko.md.
+/qa/kernel/taskset-*/tasks-heldout.json
+/qa/kernel/taskset-*/main-prompt-heldout.txt
+/qa/kernel/taskset-*/audit-*.json
+/qa/kernel/taskset-*/calibration/
+/qa/kernel/taskset-*/CALIBRATION.md
+/qa/kernel/taskset-3/candidates/
+/qa/kernel/taskset-3/AUTHORING.md
+/qa/kernel/taskset-3/shortcut-scan.mjs
+/qa/kernel/taskset-2/candidates/h02.json
+/qa/kernel/taskset-2/candidates/h04.json
+/qa/kernel/taskset-2/candidates/h06.json
+/qa/kernel/taskset-2/candidates/h08.json
+/qa/kernel/taskset-2/candidates/h10.json
+/qa/kernel/taskset-2/candidates/h12.json
+/qa/kernel/taskset-2/candidates/h14.json
+/qa/kernel/taskset-2/candidates/h17.json
+/qa/kernel/taskset-*/checkers/probes/
+/qa/kernel/taskset-*/fixtures/
+/qa/kernel/routing-exp/checkers/probes.mjs
+/qa/kernel/routing-exp/fixtures/
