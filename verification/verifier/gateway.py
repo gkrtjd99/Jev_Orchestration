@@ -67,13 +67,17 @@ class Gateway:
         self.timeout=timeout; self.artifact=artifact; self.records=[]; self.lock=threading.Lock()
         self.choices={'role':'implement','complexity':'bounded','risk':'normal','reasoning':'routine',
                       'information':'sufficient','reading':'targeted','failure':'implementation','kind':'reference'}
+        # Routing asks yes/no questions now (hard, sensitive, trivial, missing, continuation). A 'yes' to all of them
+        # means a hard, sensitive task whose requirements are missing, which defers routing; the synthetic task is
+        # an ordinary bounded implementation, so these are answered 'no'. Every other yes/no question stays 'yes'.
+        self.nouls={'hard':.01,'sensitive':.01,'trivial':.01,'missing':.01,'continuation':.01}
         self.error_status=0; self.delay=0.; self.server=None; self.thread=None
     @property
     def url(self): return f'http://127.0.0.1:{self.server.server_port}'
     def respond(self,payload):
         answers={}
         for key,q in payload.get('questions',{}).items():
-            if q['type']=='noul': answers[key]={'type':'noul','noul':.99}; continue
+            if q['type']=='noul': answers[key]={'type':'noul','noul':self.nouls.get(key,.99)}; continue
             if q['type']=='score':
                 p={str(i):float(i==0) for i in range(len(q['criteria']))}
                 answers[key]={'type':'score','score':0.,'confidence':1.,'probabilities':p,

@@ -75,8 +75,10 @@ test('a model is declared in cells.json only: adding one needs no code change an
   checkCellsAndPrices(more, morePrices); // every assertion made of the repository files holds with one more model
   assert.equal(more.cells.length, cells.cells.length + 2);
   assert.deepEqual(more.cells.slice(-2).map((c) => `${c.id}:${c.stage}`), ['nova-high:4', 'nova-low:4']);
-  assert.deepEqual(planStage(more, 4).map((r) => r.cell).filter((c, i, a) => a.indexOf(c) === i), ['nova-high', 'nova-low']);
-  assert.equal(planStage(more, 4).length, 20);
+  // This copy already has stage 4 cells of its own (terra2-*), so the new model is what stage 4 gains.
+  const before = new Set(planStage(cells, 4).map((r) => r.cell));
+  assert.deepEqual(planStage(more, 4).map((r) => r.cell).filter((c, i, a) => a.indexOf(c) === i && !before.has(c)), ['nova-high', 'nova-low']);
+  assert.equal(planStage(more, 4).length - planStage(cells, 4).length, 20);
   assert.equal(planStage(more, 0).at(-1).cell, 'nova-high', 'the smoke run of a model is its first listed effort');
   assert.equal(planStage(more, 1).length, 80, 'the earlier stages are what they were');
   assert.equal(benchmarkFingerprint(more), benchmarkFingerprint(cells), 'a new model does not change what is measured');

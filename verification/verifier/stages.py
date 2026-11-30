@@ -114,8 +114,9 @@ def offline_checks(report,source,node,values,registry=None):
                 for rt in ('claude','codex'):
                     e=target.event(rt,task='Implement bounded edge case handling against the existing contract.')
                     out,_=target.invoke(e,rt,'quality-floor-'+rt);p=target.selected_profile(out,rt)
+                    # Every model starts at its own effort and climbs a ladder on failure (2026-11-27); light starts
+                    # at high since 2026-11-29, so the floor is the same for every tier.
                     assert p['requested_effort'] in ('high','xhigh','max'),'Below the explicit quality floor'
-                    if '_light_' in p['profile']:assert p['requested_effort'] in ('xhigh','max'),'Light substantive worker below deep-effort floor'
                 return {'scope':'Literal policy/application contract, NOT model performance'}
             report.check('offline','substantive_work_uses_quality_effort_floor',substantive_effort)
         for mode in ('off','shadow'):
