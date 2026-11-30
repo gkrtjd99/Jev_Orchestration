@@ -290,6 +290,24 @@ test('the same job in other words: after a failed attempt the judge decides whet
   assert.deepEqual([next.route.effort, next.route.recoveryAction], ['high', 'none']);
 });
 
+test('an open failure that does not say what the job was is not offered to the judge as a job to continue', async t => {
+  // Without that description the judge took unrelated new work for the unfinished job (jev-only-eval, 2026-11-30).
+  const f = await setup(t, { steps: null });
+  const TASK = 'Implement the notification toggle and run the release check.';
+  const first = await attempt(f, judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 }), 'tool-1', TASK, 'The release check did not pass.');
+  // A failure filed without a label (as before delegations carried one) is the open one now.
+  await store(f).record('failure', { category: 'implementation', source: 'report_outcome', taskId: 'tool-1', taskSignature: first.route.taskSignature, profileId: first.route.profile }, 'tool-1');
+  const client = judge({ outcome: 'complete', continuation: 0.99 });
+  const other = await attempt(f, client, 'tool-2', 'Write the changelog entry.');
+  const classify = client.calls.filter(x => Object.hasOwn(x.questions, 'role'));
+  assert.deepEqual(classify.map(x => [Object.hasOwn(x.questions, 'continuation'), x.state.unfinished ?? null]), [[false, null]]);
+  assert.deepEqual([other.route.recoveryAction, other.route.continued], ['none', undefined]);
+  assert.notEqual(other.route.taskSignature, first.route.taskSignature);
+  // The same task text is still that task's retry: it is recognised by its text, not by the judge.
+  const again = await attempt(f, judge({ outcome: 'complete' }), 'tool-3', TASK);
+  assert.equal(again.route.recoveryAction, 'more_effort_same_model');
+});
+
 test('without a plan step, any other report files nothing: unsure whether finished, complete, confident replan or escalate, or a shadow check', async t => {
   const cases = [['retry', 0.4, 'active', 0.5], ['complete', 0.9, 'active', 0.9], ['replan', 0.9, 'active', 0.1], ['escalate', 0.9, 'active', 0.1], ['retry', 0.9, 'shadow', 0.1]];
   for (const [outcome, confidence, supervisor, finished] of cases) {

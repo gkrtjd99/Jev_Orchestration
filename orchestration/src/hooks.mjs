@@ -558,9 +558,12 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         const parentGoal=cfg.safety.sharePlanContext&&cfg.safety.retainPromptText&&snap.goalEligible?snap.goal:'';
         if(secretLike(parentGoal,apiKey)){await store.record('routing_skipped',{reason:'secret_guard'});return visible?warning(e.event,'SECRET_GUARD'):{};}
         // A failed attempt of a plan-less job that no later report has closed: this delegation may be that job again.
+        // Only a failure that says in a few words what the job was (every failure filed since delegations carry a
+        // label does). Without it the judge took unrelated new work for the unfinished job: 9 of 10 times in the
+        // Jev-only measurement of 2026-11-30 (qa/kernel/results/jev-only-eval-20261130).
         let openRetry=null;
-        if(!retry&&!step){try{const open=await store.openFailure();if(open&&open.category==='implementation')openRetry=open;}catch{/* routing goes on without it */}}
-        const state={retry,...(openRetry?{unfinished:{attempts:openRetry.count,...(openRetry.label?{description:openRetry.label}:{})},description:d.label}:{}),task:redact(d.text,cfg.maxTaskChars),native_role:d.kind,documents:docs,revision,
+        if(!retry&&!step){try{const open=await store.openFailure();if(open&&open.category==='implementation'&&open.label)openRetry=open;}catch{/* routing goes on without it */}}
+        const state={retry,...(openRetry?{unfinished:{attempts:openRetry.count,description:openRetry.label},description:d.label}:{}),task:redact(d.text,cfg.maxTaskChars),native_role:d.kind,documents:docs,revision,
           promptRevision:routeGoal,...(plan?{plan:plan.context,planRevision:plan.revision}:{}),
           ...(parentGoal?{parentGoal}:{})};
         const judges=kernel();
