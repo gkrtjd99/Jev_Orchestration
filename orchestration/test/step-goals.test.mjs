@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { hash, writeJSON } from '../src/util.mjs';
 import { planContext, stepMarker, stepSignature, MAX_STEP_DEPTH } from '../src/plan-context.mjs';
-import { supervisorQuestions, goalQuestions, goalVerdict, goalSentence, goalFailureCategory, GOAL_MET, GOAL_NOT_MET } from '../src/kernel/supervisor.mjs';
+import { supervisorQuestions, goalQuestions, goalVerdict, goalSentence, goalFailureCategory, GOAL_MET, GOAL_NOT_MET, CLOSE_MIN, KEPT_OPEN_SENTENCE } from '../src/kernel/supervisor.mjs';
 import { handleHook } from '../src/hooks.mjs';
 import { SessionStore } from '../src/state.mjs';
 import { fixture, event, answer } from './helpers.mjs';
@@ -239,6 +239,33 @@ test('without a plan step, a report confidently classified as retry is a failed 
   // A different task text is a different task.
   const other = await attempt(f, judge({ outcome: 'complete' }), 'tool-3', 'Write the changelog entry.');
   assert.deepEqual([other.route.tier, other.route.recoveryAction], ['light', 'none']);
+});
+
+test('a continued delegation closes the unfinished job only when its report shows that job done', async t => {
+  // The continuation is judged from the task text before any work; the report names what was changed.
+  const f = await setup(t, { steps: null });
+  const TASK = 'Fix recurring events shifted by an hour in `calsync/recurrence.py`.';
+  const first = await attempt(f, judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 }), 'tool-1', TASK, 'Tests still fail.');
+  const asked = c => c.calls.filter(x => Object.hasOwn(x.questions, 'finished')).map(x => [Object.hasOwn(x.questions, 'closes_unfinished'), x.state.unfinished ?? null]);
+  // Taken for that job, finished, but the report shows other work: the failure stays open and Main is told.
+  const wrong = judge({ outcome: 'complete', continuation: 0.9, closes_unfinished: CLOSE_MIN - 0.2 }, { outcomeConfidence: 0.95 });
+  const other = await attempt(f, wrong, 'tool-2', 'Fix shifted recurring availability blocks.', 'Changed `availability/expand.py`; tests pass.');
+  assert.equal(other.route.continued, true);
+  assert.deepEqual(asked(wrong), [[true, { description: 'toggle', brief: TASK }]]);
+  assert.ok(other.text.includes(KEPT_OPEN_SENTENCE));
+  assert.equal((await eventsOf(f, 'failure_resolved')).length, 0);
+  const note = (await eventsOf(f, 'supervisor')).find(x => x.taskId === 'tool-2');
+  assert.deepEqual([note.keptOpen, note.closes], [true, CLOSE_MIN - 0.2]);
+  // Still open: the next delegation is asked again, and a report that shows the job closes it.
+  const right = judge({ outcome: 'complete', continuation: 0.9, closes_unfinished: 0.9 }, { outcomeConfidence: 0.95 });
+  const again = await attempt(f, right, 'tool-3', 'Try the recurring event fix again.', 'Changed `calsync/recurrence.py`; tests pass.');
+  assert.equal(again.route.taskSignature, first.route.taskSignature);
+  assert.ok(!again.text.includes(KEPT_OPEN_SENTENCE));
+  assert.equal((await eventsOf(f, 'failure_resolved')).length, 1);
+  // Not asked for a delegation that was not continued.
+  const plain = judge({ outcome: 'complete' });
+  await attempt(f, plain, 'tool-4', 'Write the changelog entry.');
+  assert.deepEqual(asked(plain), [[false, null]]);
 });
 
 test('without a plan step, the failed task is still the next attempt after the user sends another prompt', async t => {

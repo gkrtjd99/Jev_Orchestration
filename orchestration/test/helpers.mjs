@@ -63,8 +63,9 @@ export function answer(questions,overrides={}){
     trivial:overrides.complexity==='small'||overrides.reasoning==='mechanical',missing:overrides.information==='missing'}[key];
    const sure=!(overrides.confidence<0.55);
    answers[key]={type:'noul',noul:want?(sure?0.95:0.6):(sure?0.02:0.4)};continue;}
-  // The second continuation question answers like the first unless a fixture sets it.
-  if(q.type==='noul'){answers[key]={type:'noul',noul:overrides[key]??(key==='continuation_followup'?overrides.continuation:undefined)??0.1};continue;}
+  // The second continuation question answers like the first unless a fixture sets it. A report shows the
+  // unfinished job a continued delegation took over (closes_unfinished) unless a fixture sets it.
+  if(q.type==='noul'){answers[key]={type:'noul',noul:overrides[key]??(key==='continuation_followup'?overrides.continuation:key==='closes_unfinished'?1:undefined)??0.1};continue;}
   const selected=overrides[key]??defaults[key]??Object.keys(q.criteria)[0];
   const probabilities=Object.fromEntries(Object.keys(q.criteria).map(k=>[k,k===selected?1:0]));
   answers[key]={type:'choice',choice:selected,confidence:overrides.confidence??1,probabilities};
