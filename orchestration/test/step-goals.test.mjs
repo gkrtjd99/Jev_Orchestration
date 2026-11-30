@@ -332,6 +332,25 @@ test('the judge is told how the unfinished job began: its first brief, cut short
   assert.match(next.calls.find(x => Object.hasOwn(x.questions, 'continuation')).questions.continuation.instructions, /unfinished\.brief/);
 });
 
+test('continuation is the mean of two questions: a follow-up built on the failed job is not taken for it', async t => {
+  // A follow-up that builds on the job also says earlier work exists; the second question narrows the signs to
+  // earlier work that failed or left part of its goal undone, and the router takes the mean (continuation-eval).
+  const { continuationScore, CONTINUATION_MIN } = await import('../src/router.mjs');
+  assert.equal(continuationScore({ continuation: { noul: 0.9 }, continuation_followup: { noul: 0.3 } }), 0.6);
+  assert.equal(continuationScore({ continuation: { noul: 0.8 } }), 0.8);
+  assert.equal(continuationScore({}), null);
+  const f = await setup(t, { steps: null });
+  const TASK = 'Write the eval script for the checkpoint: accuracy and macro-F1 into metrics.json.';
+  const first = await attempt(f, judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 }), 'tool-1', TASK, 'Crashed on load.');
+  // The first question says yes, the narrowed one no: the mean is under the bar, so it is routed as new work.
+  const followup = judge({ outcome: 'complete', continuation: 0.9, continuation_followup: 0.3 });
+  const other = await attempt(f, followup, 'tool-2', 'Add a calibration plot next to metrics.json.');
+  const asked = followup.calls.find(x => Object.hasOwn(x.questions, 'continuation'));
+  assert.ok(Object.hasOwn(asked.questions, 'continuation_followup'));
+  assert.ok(0.6 < CONTINUATION_MIN && other.route.continued === undefined);
+  assert.notEqual(other.route.taskSignature, first.route.taskSignature);
+});
+
 test('task targets: backticked names and paths, Korean particles cut off, assignments and secrets left out', async () => {
   const { taskTargets } = await import('../src/util.mjs');
   assert.deepEqual(taskTargets('src/background/commands.ts에서 `run()`을 고쳐라. README.md에도 적어라.'), ['run()', 'src/background/commands.ts', 'README.md']);
