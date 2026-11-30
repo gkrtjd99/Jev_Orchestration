@@ -33,6 +33,12 @@ env -i PATH="$(dirname "$node_bin"):$PATH" HOME="$work/home" TMPDIR="$(cd /tmp &
     cd "$root"
     "$python_bin" verification/verify.py --self-test --sut "$root/orchestration"
     "$python_bin" verification/verify.py --suite offline --sut "$root/orchestration" --out "$work/offline"
-    node --test "$root"/qa/kernel/cost-exp/*.test.mjs
-    node --test "$root"/qa/kernel/cell-exp/*.test.mjs
+    # These two read the hidden checks and solutions of task set 2, which are not in the public repository
+    # (qa/kernel/PRIVATE.ko.md). Without them they are skipped, not counted as passed.
+    if [[ -d "$root/qa/kernel/taskset-2/checkers/probes" && -d "$root/qa/kernel/taskset-2/fixtures" ]]; then
+      node --test "$root"/qa/kernel/cost-exp/*.test.mjs
+      node --test "$root"/qa/kernel/cell-exp/*.test.mjs
+    else
+      printf "SKIPPED qa/kernel/cost-exp and qa/kernel/cell-exp tests: private task set 2 material is not in this checkout (qa/kernel/PRIVATE.ko.md)\n"
+    fi
   ' _ "$root" "$work" "$python_bin"
