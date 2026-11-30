@@ -26,14 +26,14 @@ export function applySafetyEnvironment(c,get){
   }
   const workflowPolicy=get('JEV_WORKFLOW_POLICY');
   if(workflowPolicy!==undefined&&workflowPolicy!==''){
-    assert(['warn','block'].includes(workflowPolicy),'INVALID_JEV_WORKFLOW_POLICY');
+    assert(['warn','block','route'].includes(workflowPolicy),'INVALID_JEV_WORKFLOW_POLICY');
     c.safety.workflowPolicy=workflowPolicy;
   }
 }
 export function validateSafety(c){
   assert(object(c.safety),'MISSING_SAFETY_CONFIGURATION');
   for(const k of ['allowEgress','codexRewriteApproved','codexCollaborationRewriteApproved','retainPromptText','sharePlanContext','allowEconomy','allowMaxEffort'])assert(typeof c.safety[k]==='boolean','INVALID_SAFETY_'+k);
-  assert(['warn','block'].includes(c.safety.workflowPolicy),'INVALID_WORKFLOW_POLICY');
+  assert(['warn','block','route'].includes(c.safety.workflowPolicy),'INVALID_WORKFLOW_POLICY');
   assert(!c.safety.codexCollaborationRewriteApproved||c.safety.codexRewriteApproved,'COLLABORATION_REWRITE_REQUIRES_CODEX_APPROVAL');
   assert(Array.isArray(c.safety.approvedEndpoints)&&c.safety.approvedEndpoints.every(x=>typeof x==='string'&&new URL(x).protocol==='https:'),'INVALID_ENDPOINT_ALLOWLIST');
   const u=new URL(c.endpoint);

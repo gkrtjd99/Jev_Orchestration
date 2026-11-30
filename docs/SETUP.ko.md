@@ -91,6 +91,7 @@ JEV_CODEX_REWRITE_APPROVED=false
 JEV_CODEX_COLLABORATION_REWRITE_APPROVED=false
 JEV_RETAIN_PROMPT_TEXT=false
 JEV_SHARE_PLAN_CONTEXT=false
+# JEV_WORKFLOW_POLICY: warn | block | route
 JEV_WORKFLOW_POLICY=warn
 JEV_MAX_EFFORT_ALLOWED=true
 JEV_ALLOW_ECONOMY_CANDIDATES=false
@@ -183,6 +184,16 @@ Codex는 현재 구현에서 `updatedInput`에 `permissionDecision: allow`를 �
 파일은 12 KiB 이하, `summary` 1,200자 이하, `acceptance` 600자 이하, 위임 항목 8개·각 160자 이하이며 목표 해시가 일치해야 합니다. native 호스트는 후속 내부 worker 프롬프트에서 부모/child 구분자를 제공하지 않을 수 있습니다. 이 경우 첫 프롬프트만 부모 후보로 유지하고 후속 출처가 불명확해지면 **계획·부모 텍스트 전송을 중지**합니다. 같은 세션의 다음 사용자 턴을 자동으로 새 부모 목표로 채택하지 않으므로, 새 목표의 계획 판단이 필요하면 새 native 세션을 시작하세요. 원문 계획이나 비밀값을 그대로 붙이지 마세요. 계획 파일은 hook이 직접 작성하지 않으며 기본 세션 상태에는 원문이 기록되지 않습니다. 해당 파일은 프로젝트에 남으므로 필요 없을 때 직접 관리하세요. `JEV_RETAIN_PROMPT_TEXT=true`도 함께 **명시적으로** 선택하면 저장된 부모 프롬프트 중 가림 처리된 최대 700자를 Jev 판단에 추가합니다. 간단한 가림 처리는 완전한 비밀정보 차단이 아닙니다.
 
 Claude `Workflow`의 내부 `agent()`에는 worker별 `PreToolUse`가 없어 Jev가 해당 모델·effort를 바꿀 수 없습니다. 기본 `JEV_WORKFLOW_POLICY=warn`은 `Workflow`를 변경 없이 관측하고 그 한계를 고지합니다. **Claude `active` 모드에서만** 설치된 개인 env에 `JEV_WORKFLOW_POLICY=block`을 명시하면 모든 `Workflow` 호출(이름 있는 저장된 workflow 포함)의 `PreToolUse`를 거부하고 Main에 native `Agent`/`Task` 위임을 요청합니다. Workflow 스크립트를 자동 변환하거나 내부 worker를 라우팅하는 기능은 아닙니다. 해당 workflow가 worker를 전혀 사용하지 않아도 거부합니다. 다른 모드와 Codex에는 이 차단 정책이 적용되지 않습니다.
+
+세 번째 값 `JEV_WORKFLOW_POLICY=route`(**Claude `active` 모드, `JEV_ALLOW_EGRESS=true`일 때만**)는 Workflow를 막지 않고 배정을 요구합니다. hook은 모델을 바꿀 수 없지만, `agent(prompt, {agentType: '<설치된 Jev 프로필 이름>'})`로 띄운 에이전트는 그 프로필의 모델로 실행됩니다(2026-11-30 실제 실행에서 확인). 그래서 배정을 스크립트가 실행되기 **전에** 써 넣게 합니다.
+
+- `Workflow`의 `PreToolUse`에서 inline `script` 또는 `scriptPath` 파일(512 KiB 이하)을 읽어 `agent()` 호출마다 배정을 검사합니다. 스크립트를 실행하거나 고치지 않습니다.
+- 통과: 설치된 Jev 프로필 `agentType`(model·effort 없이), 호출 옵션 안의 `/* jev:native */` 주석(Jev가 native 유지로 판단한 작업), Jev도 내장도 아닌 custom `agentType`, 계산식 `agentType`, `agentType` 없는 명시 `model`. 뒤의 셋은 native `Agent`의 custom agent·명시 모델과 같은 취급입니다.
+- 거부: 옵션 없음, `agentType`·`model` 없음(빈 값·`undefined`·`null` 포함), spread나 변수로 만든 옵션(검사 불가), 내장 `agentType`(`general-purpose`, `claude`, `Explore`, `Plan`: native에서는 hook이 라우팅하는 종류라 배정이 아님), Jev 프로필에 `model`·`effort`나 spread·계산 키·getter를 같이 준 호출(프로필 설정을 덮어쓸 수 있음), 설치되지 않은 Jev 프로필 이름, 호출하지 않고 값으로 넘긴 `agent`(`pipeline(xs, agent)`, `.then(agent)`, 별칭, `agent.call`). 같은 이름의 지역 변수·매개변수(`agent => agent.name`)는 호출로 보지 않습니다. 거부 사유에 줄 번호와 배정 받는 방법이 들어갑니다.
+- 배정 받기: Main이 호출마다 작업 하나(`{"tasks":[{"id","description","prompt","agentType"?}]}`, 최대 32개, 반복문은 대표 프롬프트; `Explore`·`Plan` 같은 내장 타입으로 쓴 호출은 `agentType`에 그 타입을 적어 native처럼 역할이 고정되게 함)를 비공개 파일로 쓰고 `node <설치본>/bin/jev-route.mjs --session <세션 id> --input <파일>`을 실행합니다. 각 작업은 같은 세션의 native `Agent` 호출과 똑같은 hook 경로(분류, keep-native, 재시도 상향, 설치 프로필 검사)로 판단되고, Workflow용 배정에는 adaptive 모드의 '한 단계 낮은 tier 시험'을 쓰지 않습니다(결과가 돌아오지 않아 바로잡을 수 없음). 결과는 프로필 이름, `native`, 또는 `blocked`(엄격한 실패 정책에서 Jev를 쓸 수 없음; native로 표시하지 말 것)입니다. Main이 프로필을 직접 고르지 않습니다. Workflow 안 에이전트의 실패는 Agent Post hook을 거치지 않아 기록되지 않으므로, 같은 작업을 다시 배정받아도 재시도 상향은 일어나지 않습니다.
+- 그대로 통과(검사 안 함): 이름으로 부르는 저장된 workflow, 읽을 수 없거나 tokenizer가 따라가지 못한 스크립트, hook 오류. `block`과 달리 실패하면 열어 둡니다. 중첩 `workflow()`의 자식 스크립트도 검사하지 않습니다.
+- 기록: `workflow_scan`(분류별 개수, 거부 여부; 프롬프트 원문 없음). CLI가 요청한 배정은 `wf-`로 시작하는 `route` 기록으로 남지만 세션 projection과 결과 수집기의 위임 집계에는 들어가지 않습니다. 실행된 에이전트는 `SubagentStart` 기록의 `agentType`으로 배정대로 돌았는지 대조할 수 있습니다. effort가 실제로 적용됐는지는 관측하지 않습니다.
+- 정적 검사이므로 우회가 가능합니다(예: `agent`를 다른 이름으로 감싼 호출). 통제 수단이 아니라 빠뜨림을 막는 장치입니다.
 
 `block` 사용 전: 신뢰한 hook 등록, 확인된 model registry, `JEV_ALLOW_EGRESS=true`, native profile 파일의 정상 설치를 각각 검증하세요. native 호출 자체는 Jev 분류/선택이 보류되거나 명시 모델·custom agent·resume·강제 모델 환경변수·nested 위임이 있으면 변경 없이 실행될 수 있습니다. `block`은 전체 worker가 Jev 통제 아래 있다는 보장이 아닙니다. `Workflow` 거부 후 Main이 재위임했는지도 실제 `Agent`/`Task` 이벤트로 확인해야 합니다. 해제하려면 `JEV_WORKFLOW_POLICY=warn`으로 되돌리거나 `JEV_MODE=off`로 중단하고 새 세션에서 확인하세요. 기본 차단 동작을 켜거나 사용자 권한을 우회하지 않습니다.
 

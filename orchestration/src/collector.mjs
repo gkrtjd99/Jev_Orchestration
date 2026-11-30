@@ -16,6 +16,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { assert, object, hash, atomicWrite } from './util.mjs';
 import { splitRoutingTail } from './policy.mjs';
+import { WORKFLOW_ROUTE_PREFIX } from './state.mjs';
 import { validateEvaluation, effectiveModelMatch } from './feedback.mjs';
 import { profileCatalog, RESOLVED_MODEL_ID } from './catalog.mjs';
 import { DecisionLog } from './kernel/log.mjs';
@@ -429,11 +430,16 @@ export function modelMatch(effective, route, declared = []) {
  *   subagents     Map(agentId -> { parsed, meta, error })
  *   decisionsById Map(decisionId -> decision log record)
  */
+const workflowRoute = e => typeof e?.taskId === 'string' && e.taskId.startsWith(WORKFLOW_ROUTE_PREFIX);
+
 export function joinSession({ scope, runtime, events, tasks = new Map(), main = null, subagents = new Map(), decisionsById = new Map(),
   verification = null, evaluationContext = null, config = null }, warnings = new Warnings()) {
   // null: no verification file was given. An array, empty included: one was given, so rows were asked for.
   const verificationGiven = verification !== null;
   verification = verification ?? [];
+  // Routes asked for the agent() calls of a Workflow (bin/jev-route.mjs) are no native delegations: no Main call
+  // or launch belongs to them, so they are left out of the join.
+  events = events.filter(e => !workflowRoute(e));
   const byTask = type => {
     const map = new Map();
     for (const e of events) if (e.type === type && typeof e.taskId === 'string') map.set(e.taskId, e);
@@ -972,7 +978,7 @@ export async function collect({ stateDir, transcriptsDir = null, verification: v
 
   // The sessions this run is about: with transcripts, the ones whose events name a delegation call of the
   // transcript; without, every session that recorded a delegation.
-  const taskIds = session => new Set(session.events.filter(e => typeof e.taskId === 'string' && e.taskId !== 'unknown'
+  const taskIds = session => new Set(session.events.filter(e => typeof e.taskId === 'string' && e.taskId !== 'unknown' && !workflowRoute(e)
     && ['route', 'route_deferred', 'delegation_reissued', 'delegation_repeated', 'spawn_observed', 'skills', 'supervisor'].includes(e.type)).map(e => e.taskId));
   const selected = sessions.filter(session => { const idsOf = taskIds(session); return main ? [...main.calls.keys()].some(id => idsOf.has(id)) : idsOf.size > 0; });
   if (main && main.calls.size && !selected.length) warnings.add('no_session_state_for_transcript');

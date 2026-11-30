@@ -222,7 +222,10 @@ export async function loadConfig(file, env=process.env) {
   const runtimeEnv={...env};
   for(const key of ['JEV_CONTROLLER_CRITIQUE','JEV_OTEL_ENABLED','JEV_OTEL_ENDPOINT','JEV_OTEL_PROJECT_ID','JEV_OTEL_INGEST_TOKEN',
     'OTEL_RESOURCE_ATTRIBUTES','OTEL_EXPORTER_OTLP_HEADERS','OPENAI_API_KEY'])if(get(key))runtimeEnv[key]=get(key);
-  return {config:c,apiKey:get('TYPESAFE_API_KEY')||'',runtimeEnv};
+  // The key in the private .env wins over the ambient one. That file is what the installer wrote and the doctor
+  // checks; a hook inherits whatever shell or app started the session, and a stale exported key there turned
+  // every routed delegation of such a session into HTTP 401. The ambient key is used only when the file has none.
+  return {config:c,apiKey:disk.TYPESAFE_API_KEY?.trim()||env.TYPESAFE_API_KEY?.trim()||'',runtimeEnv};
 }
 export async function projectFor(config,cwd) {
   if(typeof cwd!=='string'||!path.isAbsolute(cwd))return null;

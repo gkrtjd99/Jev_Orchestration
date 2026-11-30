@@ -3,7 +3,7 @@ import {applicationGuard,secretLike} from './safety.mjs';
 import { performance } from 'node:perf_hooks';
 import { eventInput, isDelegation, delegation, isRead, contextOutput, denyOutput, rewrite } from './adapters.mjs';
 import { projectFor } from './config.mjs';
-import { SessionStore } from './state.mjs';
+import { SessionStore, WORKFLOW_ROUTE_PREFIX } from './state.mjs';
 import { inventory, revisionFingerprint, readDocumentMetadata } from './documents.mjs';
 import { routeQuestions, failureQuestions, readQuestions, QUESTION_VERSION } from './questions.mjs';
 import { routeContext, policyFingerprint, splitRoutingTail } from './policy.mjs';
@@ -23,6 +23,7 @@ import { parseTaskNotification } from './kernel/notification.mjs';
 import { planContext, stepMarker, stepSignature, taskTextSignature, stepGoalsText, validStepId } from './plan-context.mjs';
 import { handleControllerHook,controllerManagedTool } from './controller-hooks.mjs';
 import { hash, object, redact, sleep, withLock } from './util.mjs';
+import { scanWorkflowScript, workflowSource, routeDenial, routeNotice, DENY_CLASSES as WORKFLOW_DENY_CLASSES } from './workflow-scan.mjs';
 
 function errorCode(error){return /^[A-Z0-9_]+$/.test(error.code||error.message||'')?(error.code||error.message):'JEV_UNAVAILABLE';}
 function warning(event,code){
@@ -428,6 +429,20 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       // Logging is best-effort here: a broken state directory must not turn an opted-in deny into approval.
       try{await store.record('workflow_boundary',{event:e.event,scriptHash:hash(e.input?.script||''),routed:false,blocked});}catch{}
       if(blocked)return denyOutput('Jev Workflow policy blocked this call: internal agent() workers have no individually routable native PreToolUse boundary. Main: delegate through native Agent/Task for Jev evaluation, then verify the resulting work independently. No worker was started by this extension. Native delegation may still be preserved unchanged when routing is ineligible; do not claim complete worker coverage.');
+      // 'route': the assignment must already be written into the script (agentType per agent() call), because
+      // nothing at or after this boundary can change the model of an agent the Workflow starts. Calls without
+      // one are refused with the way to get them from Jev. Any failure here leaves the Workflow alone.
+      if(active&&cfg.safety.workflowPolicy==='route'&&e.event==='PreToolUse'&&cfg.safety.allowEgress){
+        const source=await workflowSource(e.input);
+        const scan=source.text!==undefined?scanWorkflowScript(source.text,new Set(Object.keys(cfg.installedProfiles?.claude||{}))):null;
+        const denied=!!scan?.ok&&scan.calls.some(c=>WORKFLOW_DENY_CLASSES.includes(c.class));
+        try{await store.record('workflow_scan',{scanned:!!scan?.ok,code:source.saved?'SAVED_WORKFLOW':source.code||(scan&&!scan.ok?scan.code:null),
+          calls:scan?.ok?scan.calls.length:null,counts:scan?.ok?scan.counts:null,nested:scan?.ok?scan.nested:null,denied});}catch{/* bookkeeping only */}
+        if(denied)return denyOutput(routeDenial(scan,e.session_id,e.cwd,process.execPath));
+        if(scan?.ok)return contextOutput(e.event,routeNotice(scan));
+        return contextOutput(e.event,source.saved?'Jev cannot check a saved Workflow called by name: its agent() calls were not checked for a Jev assignment and run as the script sets them. The Workflow is unchanged.'
+          :`Jev could not check this Workflow script (${source.code||scan?.code}): its agent() calls were not checked for a Jev assignment. The Workflow is unchanged.`);
+      }
       return visible&&e.event==='PreToolUse'?contextOutput(e.event,'Jev cannot route agents started inside Workflow scripts: no per-agent native PreToolUse boundary is exposed. This pending Workflow is unchanged. If Jev routing must apply, use native Agent/Task calls instead; do not count these Workflow workers as Jev-routed.'):{};
     }
     if(e.event==='PreToolUse'&&isDelegation(e)){
@@ -552,7 +567,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         const skillsMode=judges.point(SKILLS_POINT).mode;
         // Every preservation guard above has already returned; an oversized task is never classified, so it is not skill-routed either.
         const skillsWork=skillsMode!=='off'&&d.text.length<=cfg.maxTaskChars?routeSkills(judges,cfg,project,d.text,scope):null;
-        const [decision,skills]=await Promise.all([routeTask({state,docs,delegation:d,config:cfg,runtime,project,client:judges,scope,step:step?.id??null,openRetry}),skillsWork]);
+        const [decision,skills]=await Promise.all([routeTask({state,docs,delegation:d,config:cfg,runtime,project,client:judges,scope,step:step?.id??null,openRetry,explore:!String(e.tool_use_id).startsWith(WORKFLOW_ROUTE_PREFIX)}),skillsWork]);
         const selectedSkills=skills&&skillsMode==='active'&&skills.status==='selected'?skillContext(skills):'';
         // The step's completion goals travel in the same optional tail as the skills block (stored once, replayed identically).
         const skillsText=[selectedSkills,step?stepGoalsText(step):''].filter(Boolean).join('\n\n');

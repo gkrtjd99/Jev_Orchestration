@@ -19,7 +19,7 @@ export function finalizeRoute(profile,features,docs,result,config,extra={}) {
 }
 /** From this probability on, a delegation is taken as the continuation of the open failed attempt. */
 export const CONTINUATION_MIN=0.7;
-export async function routeTask({state,docs,delegation,config,runtime,project,client,scope,evidence:providedEvidence,step=null,openRetry=null,observed:providedObserved=null}) {
+export async function routeTask({state,docs,delegation,config,runtime,project,client,scope,evidence:providedEvidence,step=null,openRetry=null,observed:providedObserved=null,explore=true}) {
   const began=performance.now();
   if(delegation.text.length>config.maxTaskChars)return {deferred:true,reason:'task_exceeds_safe_classification_budget',stageCount:0};
   // A decision kernel exposes per-point judges; a plain client answers every point itself.
@@ -58,7 +58,9 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
   if(settings.mode==='active'&&recovery.action==='none'&&options.basis!=='observed_quality_gated'){
     let seen={};try{seen=providedObserved||await readObserved(config);}catch{/* routing goes on without the record */}
     const starts=eligibility.candidates.filter(p=>p.start).sort((a,b)=>a.policyDistance-b.policyDistance);
-    const choice=adaptiveStart({starts,lower:eligibility.lower,features,observed:seen,settings,draw:exploreDraw(delegation.text)});
+    // explore=false (a route asked for a Workflow's agent() call): no trial one tier lower, because no report or
+    // failure of that agent comes back to correct it. Starts measured from observations still apply.
+    const choice=adaptiveStart({starts,lower:eligibility.lower,features,observed:seen,settings,draw:explore?exploreDraw(delegation.text):1});
     if(choice.action!=='none'){selected=choice.profile;reason=choice.action;adaptive={action:choice.action,...choice.basis};options.pool=[choice.profile];}
   }
   // optimization.keepNativeFrom: a first attempt whose selected tier is at or above this one is not routed at all.

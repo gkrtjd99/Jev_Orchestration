@@ -12,13 +12,16 @@ export const REISSUE_WINDOW_MS=120000;
 // list (the same task issued more than once in one turn), so eight is already more than a parallel batch needs.
 export const REISSUE_KEEP=8;
 const blank=()=>({schema:1,resetAt:0,goal:null,unverifiedPrompt:false,tasks:{},agents:{},failures:{},lastFailure:null,openFailure:null});
+// Routes asked for the agent() calls of a Workflow (bin/jev-route.mjs) are kept in the event log but never become
+// task entries: no native launch or report follows them, and they must not push real tasks out of the bounded list.
+export const WORKFLOW_ROUTE_PREFIX='wf-';
 function bounded(map,max=64){return Object.fromEntries(Object.entries(map).sort((a,b)=>b[1].time-a[1].time).slice(0,max));}
 function applyEvent(state,e){
   if(e.type==='session_reset')return {...blank(),resetAt:e.time};
   if(e.time<state.resetAt)return state;
   if(e.type==='user_prompt'&&!state.goal)state.goal=e;
   if(e.type==='unverified_prompt')state.unverifiedPrompt=true;
-  if(e.type==='route'){
+  if(e.type==='route'&&!String(e.taskId).startsWith(WORKFLOW_ROUTE_PREFIX)){
     const previous=state.tasks[e.taskId]||{};
     state.tasks[e.taskId]={...previous,taskId:e.taskId,role:e.route.role,tier:e.route.tier,model:e.route.model,effort:e.route.effort,
       decisionId:e.route.decisionId,status:previous.status||'route_requested',time:Math.max(previous.time||0,e.time)};
