@@ -290,6 +290,30 @@ test('the same job in other words: after a failed attempt the judge decides whet
   assert.deepEqual([next.route.effort, next.route.recoveryAction], ['high', 'none']);
 });
 
+test('the judge is also told which files and code names the unfinished job named', async t => {
+  // With only a few words of description the judge took the same change on a neighbouring list, job or report for
+  // the unfinished job; the targets the failed task named tell the two apart (continuation-eval, 2026-11-30).
+  const f = await setup(t, { steps: null });
+  const TASK = 'Fix paging in `pageAlbums` of src/albums/list.ts: page two repeats the last album. Tests in test/albums.test.ts.';
+  const first = await attempt(f, judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 }), 'tool-1', TASK, 'npm test: 1 failed.');
+  assert.deepEqual((await eventsOf(f, 'failure'))[0].targets, ['pageAlbums', 'src/albums/list.ts', 'test/albums.test.ts']);
+  const client = judge({ outcome: 'complete', continuation: 0.1 });
+  const other = await attempt(f, client, 'tool-2', 'Fix paging in src/shared/photos.ts the same way.');
+  const asked = client.calls.find(x => Object.hasOwn(x.questions, 'continuation'));
+  assert.deepEqual(asked.state.unfinished, { attempts: 1, description: 'toggle', targets: ['pageAlbums', 'src/albums/list.ts', 'test/albums.test.ts'] });
+  assert.match(asked.questions.continuation.instructions, /unfinished\.targets/);
+  assert.notEqual(other.route.taskSignature, first.route.taskSignature);
+});
+
+test('task targets: backticked names and paths, Korean particles cut off, assignments and secrets left out', async () => {
+  const { taskTargets } = await import('../src/util.mjs');
+  assert.deepEqual(taskTargets('src/background/commands.ts에서 `run()`을 고쳐라. README.md에도 적어라.'), ['run()', 'src/background/commands.ts', 'README.md']);
+  assert.deepEqual(taskTargets('Fix `assignTeams` in server/match/lobby.go.'), ['assignTeams', 'server/match/lobby.go']);
+  assert.deepEqual(taskTargets('Use `token=abcd1234efgh5678` and `sk-abcdefghijklmnopqrstuv` there.'), []);
+  assert.deepEqual(taskTargets('Write the changelog entry.'), []);
+  assert.equal(taskTargets(Array.from({ length: 12 }, (_, i) => `\`f${i}\``).join(' ')).length, 8);
+});
+
 test('an open failure that does not say what the job was is not offered to the judge as a job to continue', async t => {
   // Without that description the judge took unrelated new work for the unfinished job (jev-only-eval, 2026-11-30).
   const f = await setup(t, { steps: null });

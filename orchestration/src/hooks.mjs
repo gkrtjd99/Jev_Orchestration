@@ -22,7 +22,7 @@ import { HandbackLedger, handbackId, handbackPromptAgent, handbackPromptWellForm
 import { parseTaskNotification } from './kernel/notification.mjs';
 import { planContext, stepMarker, stepSignature, taskTextSignature, stepGoalsText, validStepId } from './plan-context.mjs';
 import { handleControllerHook,controllerManagedTool } from './controller-hooks.mjs';
-import { hash, object, redact, sleep, withLock } from './util.mjs';
+import { hash, object, redact, sleep, taskTargets, withLock } from './util.mjs';
 import { scanWorkflowScript, workflowSource, routeDenial, routeNotice, DENY_CLASSES as WORKFLOW_DENY_CLASSES } from './workflow-scan.mjs';
 
 function errorCode(error){return /^[A-Z0-9_]+$/.test(error.code||error.message||'')?(error.code||error.message):'JEV_UNAVAILABLE';}
@@ -122,7 +122,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       const category=byGoals?goalFailureCategory(a.outcome):'implementation';
       // A replan or a missing-context report says nothing about the model that ran the step.
       if(category==='implementation')await observe(taskId,prior,false);
-      await store.record('failure',{category,taskId,taskSignature:prior.route.taskSignature,...(prior.label?{label:prior.label}:{}),
+      await store.record('failure',{category,taskId,taskSignature:prior.route.taskSignature,...(prior.label?{label:prior.label}:{}),...(prior.targets?{targets:prior.targets}:{}),
         profileId:prior.route.profile||null,...(byGoals?{source:'report_goals',step:goals.step}:{source:'report_outcome'})},taskId);
       return byGoals?{}:{filed:true};
     }catch{return {};/* advisory bookkeeping only */}
@@ -483,7 +483,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         if(original){
           const {task}=original;
           const skills=await store.getEvent('skills',original.taskId);
-          await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route:task.route,...(task.label?{label:task.label}:{}),
+          await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route:task.route,...(task.label?{label:task.label}:{}),...(task.targets?{targets:task.targets}:{}),
             ...(task.skillsText?{skillsText:task.skillsText}:{}),...(object(skills)?{skills}:{}),reissueOf:original.taskId});
           await store.record('delegation_reissued',{taskId:e.tool_use_id,reissueOf:original.taskId,decisionId:task.route.decisionId||null,
             profile:task.route.profile||null,skillsDecisionIds:Array.isArray(skills?.decisionIds)?skills.decisionIds:[],
@@ -502,7 +502,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
           const skills=await store.getEvent('skills',earlier.taskId);
           const failed=route.taskSignature?await store.failureFor(route.taskSignature):null;
           const message=failed?`Jev: this delegation repeats an input this extension already routed (profile ${route.profile}), and a failure (${failed.category}, ${failed.count} recorded attempt${failed.count===1?'':'s'}) is on record for that task. The call is left exactly as issued and was NOT routed again, so no retry escalation was applied. To get retry routing, issue the delegation with the original task text (without the appended <jev-routing> block) and the original agent type. No worker was started by this extension.`:'';
-          await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route,...(task.label?{label:task.label}:{}),
+          await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route,...(task.label?{label:task.label}:{}),...(task.targets?{targets:task.targets}:{}),
             ...(task.skillsText?{skillsText:task.skillsText}:{}),...(object(skills)?{skills}:{}),repeatOf:earlier.taskId,...(message?{message}:{})});
           await store.record('delegation_repeated',{taskId:e.tool_use_id,repeatOf:earlier.taskId,decisionId:route.decisionId||null,
             profile:route.profile||null,role:route.role,tier:route.tier,model:route.model,effort:route.effort,inputHash,
@@ -563,7 +563,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         // Jev-only measurement of 2026-11-30 (qa/kernel/results/jev-only-eval-20261130).
         let openRetry=null;
         if(!retry&&!step){try{const open=await store.openFailure();if(open&&open.category==='implementation'&&open.label)openRetry=open;}catch{/* routing goes on without it */}}
-        const state={retry,...(openRetry?{unfinished:{attempts:openRetry.count,description:openRetry.label},description:d.label}:{}),task:redact(d.text,cfg.maxTaskChars),native_role:d.kind,documents:docs,revision,
+        const state={retry,...(openRetry?{unfinished:{attempts:openRetry.count,description:openRetry.label,...(openRetry.targets?.length?{targets:openRetry.targets}:{})},description:d.label}:{}),task:redact(d.text,cfg.maxTaskChars),native_role:d.kind,documents:docs,revision,
           promptRevision:routeGoal,...(plan?{plan:plan.context,planRevision:plan.revision}:{}),
           ...(parentGoal?{parentGoal}:{})};
         const judges=kernel();
@@ -619,8 +619,10 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         // there is nothing to change, so nothing is returned (an unchanged updatedInput would only invite the
         // host's refusal round). The route is stored, so the call is checked like any routed call.
         const asIssued=stripped&&canRewrite&&outputHash===inputHash;
+        // The files and code names the task names, kept in case it fails (questions.mjs continuation).
+        const targets=taskTargets(d.text).filter(x=>!secretLike(x,apiKey));
         if(asIssued)output={};
-        await store.putTask(e.tool_use_id,{inputHash,outputHash,policy,stamp,route,label:d.label,...(skillsText?{skillsText}:{}),...(stripped?{stripped:true}:{}),...(asIssued?{asIssued:true}:{})});
+        await store.putTask(e.tool_use_id,{inputHash,outputHash,policy,stamp,route,label:d.label,...(targets.length?{targets}:{}),...(skillsText?{skillsText}:{}),...(stripped?{stripped:true}:{}),...(asIssued?{asIssued:true}:{})});
         // Lets a later call with this returned input be recognised under its new tool_use_id (claimReissue, rewriteOrigin).
         if(canRewrite&&(outputHash!==inputHash||asIssued)){try{await store.noteRewrite(outputHash,e.tool_use_id);}catch{/* without the index the next call with this input is routed again, on the text in front of its packet */}}
         await recordSkills(injected);
@@ -661,7 +663,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         if(decision.apply!==false){
           const category=decision.response.answers.failure.choice;
           const prior=e.tool_use_id?await store.getTask(e.tool_use_id):null;
-          await store.record('failure',{category,taskId:e.tool_use_id||null,taskSignature:prior?.route?.taskSignature||null,...(prior?.label?{label:prior.label}:{}),profileId:prior?.route?.profile||null},e.tool_use_id||null);
+          await store.record('failure',{category,taskId:e.tool_use_id||null,taskSignature:prior?.route?.taskSignature||null,...(prior?.label?{label:prior.label}:{}),...(prior?.targets?{targets:prior.targets}:{}),profileId:prior?.route?.profile||null},e.tool_use_id||null);
           if(category==='implementation')await observe(e.tool_use_id,prior,false);
           return visible?contextOutput(e.event,`Jev failure category: ${category}. Native Main must decide the next step using the actual error. No automatic retry, respawn, or permission escalation was performed.`):{};
         }

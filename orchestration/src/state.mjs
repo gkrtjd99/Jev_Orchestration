@@ -60,7 +60,7 @@ function applyEvent(state,e){
   // under the same task is judged complete. While it is open, the next delegation may be the same job in other
   // words (router.mjs asks the judge), so it is remembered by signature and a short description
   // of the job (adapters.mjs `label`): the judge needs it to tell that job from another one of the same kind.
-  if(e.type==='failure'&&e.taskSignature&&e.taskId&&!e.step&&e.category==='implementation')state.openFailure={taskSignature:e.taskSignature,time:e.time,...(typeof e.label==='string'&&e.label?{label:e.label}:{})};
+  if(e.type==='failure'&&e.taskSignature&&e.taskId&&!e.step&&e.category==='implementation')state.openFailure={taskSignature:e.taskSignature,time:e.time,...(typeof e.label==='string'&&e.label?{label:e.label}:{}),...(Array.isArray(e.targets)&&e.targets.length?{targets:e.targets.filter(x=>typeof x==='string').slice(0,8)}:{})};
   if(e.type==='failure_resolved'&&state.openFailure?.taskSignature===e.taskSignature&&state.openFailure.time<=e.time)state.openFailure=null;
   state.tasks=bounded(state.tasks);state.agents=bounded(state.agents);return state;
 }
@@ -112,7 +112,7 @@ export class SessionStore{
   async openFailure(){
     const state=await readJSON(this.projectionFile,null);const signature=state?.openFailure?.taskSignature;
     const failed=signature?await this.failureFor(signature):null;
-    return failed?{...failed,signature,label:state.openFailure.label??null}:null;
+    return failed?{...failed,signature,label:state.openFailure.label??null,targets:state.openFailure.targets??null}:null;
   }
   /** The stored event recorded with this id (events recorded with an id replace their predecessor), or null. */
   getEvent(type,id){return readJSON(path.join(this.dir,'events',hash([type,id])+'.json'),null);}
