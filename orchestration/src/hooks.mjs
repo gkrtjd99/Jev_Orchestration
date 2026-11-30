@@ -3,7 +3,7 @@ import {applicationGuard,secretLike} from './safety.mjs';
 import { performance } from 'node:perf_hooks';
 import { eventInput, isDelegation, delegation, isRead, contextOutput, denyOutput, rewrite } from './adapters.mjs';
 import { projectFor } from './config.mjs';
-import { SessionStore, WORKFLOW_ROUTE_PREFIX } from './state.mjs';
+import { SessionStore, WORKFLOW_ROUTE_PREFIX, BRIEF_CHARS } from './state.mjs';
 import { inventory, revisionFingerprint, readDocumentMetadata } from './documents.mjs';
 import { routeQuestions, failureQuestions, readQuestions, QUESTION_VERSION } from './questions.mjs';
 import { routeContext, policyFingerprint, splitRoutingTail } from './policy.mjs';
@@ -24,9 +24,6 @@ import { planContext, stepMarker, stepSignature, taskTextSignature, stepGoalsTex
 import { handleControllerHook,controllerManagedTool } from './controller-hooks.mjs';
 import { hash, object, redact, sleep, taskTargets, withLock } from './util.mjs';
 import { scanWorkflowScript, workflowSource, routeDenial, routeNotice, DENY_CLASSES as WORKFLOW_DENY_CLASSES } from './workflow-scan.mjs';
-
-// Characters of a routed task's brief kept with its record (redacted), for the continuation judge if it fails.
-const BRIEF_CHARS=300;
 
 function errorCode(error){return /^[A-Z0-9_]+$/.test(error.code||error.message||'')?(error.code||error.message):'JEV_UNAVAILABLE';}
 function warning(event,code){

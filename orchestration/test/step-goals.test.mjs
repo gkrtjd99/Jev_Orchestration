@@ -309,10 +309,10 @@ test('the judge is told how the unfinished job began: its first brief, cut short
   // Without the goal of the failed job the judge still took a new requirement on the same file, or the same fix on a
   // similarly named file, for that job; the start of its brief tells them apart (continuation-eval, 2026-11-30).
   const f = await setup(t, { steps: null });
-  const TASK = 'Fix the refresh in src/auth/session.ts so a token is refreshed once, not per request. password=hunter2 is the fixture login. ' + 'Context. '.repeat(60);
+  const TASK = 'Fix the refresh in src/auth/session.ts so a token is refreshed once, not per request. password=hunter2 is the fixture login. ' + 'Context. '.repeat(80);
   await attempt(f, judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 }), 'tool-1', TASK, 'npm test: 1 failed.');
   const kept = (await eventsOf(f, 'failure'))[0].brief;
-  assert.equal(kept.length, 300);
+  assert.equal(kept.length, 600);
   assert.ok(kept.startsWith('Fix the refresh in src/auth/session.ts'));
   assert.ok(!kept.includes('hunter2') && kept.includes('[REDACTED_CREDENTIAL]'));
   // A later attempt of the same job that fails again says only what is left; the judge still gets the first brief.

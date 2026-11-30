@@ -63,12 +63,16 @@ function applyEvent(state,e){
   // The brief kept is the first one of the job (a later attempt's brief often says only what is left), so the judge
   // still sees the goal the job was given.
   if(e.type==='failure'&&e.taskSignature&&e.taskId&&!e.step&&e.category==='implementation'){
-    const brief=state.openFailure?.taskSignature===e.taskSignature&&state.openFailure.brief?state.openFailure.brief:typeof e.brief==='string'&&e.brief?e.brief.slice(0,300):null;
+    const brief=state.openFailure?.taskSignature===e.taskSignature&&state.openFailure.brief?state.openFailure.brief:typeof e.brief==='string'&&e.brief?e.brief.slice(0,BRIEF_CHARS):null;
     state.openFailure={taskSignature:e.taskSignature,time:e.time,...(typeof e.label==='string'&&e.label?{label:e.label}:{}),...(Array.isArray(e.targets)&&e.targets.length?{targets:e.targets.filter(x=>typeof x==='string').slice(0,8)}:{}),...(brief?{brief}:{})};
   }
   if(e.type==='failure_resolved'&&state.openFailure?.taskSignature===e.taskSignature&&state.openFailure.time<=e.time)state.openFailure=null;
   state.tasks=bounded(state.tasks);state.agents=bounded(state.agents);return state;
 }
+// Characters of a routed task's brief kept with its record (redacted), for the continuation judge if it fails.
+// 600, not 300: a brief often says what it covers in its last sentence ("only for the help center search"), and
+// cut at 300 the judge took the same fix on another area for the failed job (continuation-eval, 2026-11-30).
+export const BRIEF_CHARS=600;
 export class SessionStore{
   constructor(cfg,project,runtime,session){
     this.scope=hash({project,runtime,session});
