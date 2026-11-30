@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { usageOfFile, costOf } from './usage.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
+const NOTE_HELDOUT = 'Rows of the held-out tasks are withheld from the public repository (qa/kernel/PRIVATE.ko.md); totals still include them.';
 const arg = (name) => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1]; };
 const root = arg('--transcripts'), out = arg('--out');
 if (!root || !out) { console.error('usage: posthoc-calibration.mjs --transcripts <dir> --out <file.json>'); process.exit(2); }
@@ -42,5 +43,9 @@ const perTask = [...new Set(runs.map((r) => r.id))].sort().map((id) => {
   const d = of('default'), l = of('lower');
   return { id, defaultUsd: Math.round(sum(d, 'usd') * 100) / 100, lowerUsd: Math.round(sum(l, 'usd') * 100) / 100, defaultPassed: `${d.filter((r) => r.passed).length}/${d.length}`, lowerPassed: `${l.filter((r) => r.passed).length}/${l.length}`, defaultSeconds: sum(d, 'seconds'), lowerSeconds: sum(l, 'seconds') };
 });
-writeFileSync(out, JSON.stringify({ schema: 1, generatedBy: 'qa/kernel/cost-exp/posthoc-calibration.mjs', prices: { source: prices.source, checked: prices.checked }, note: 'Post-hoc. The calibration was not pre-registered as a cost comparison. Two runs per task, each in a fresh project copy, no Main session.', duplicates, totals, perTask, runs }, null, 1) + '\n');
+// The output is published; the rows of the held-out tasks are not (qa/kernel/PRIVATE.ko.md). The totals include them.
+const heldoutFile = JSON.parse(readFileSync(join(here, '..', 'taskset-2', 'tasks-heldout.json'), 'utf8'));
+const heldout = new Set((Array.isArray(heldoutFile) ? heldoutFile : heldoutFile.tasks).map((t) => t.id));
+const shown = (rows) => rows.filter((r) => !heldout.has(r.id));
+writeFileSync(out, JSON.stringify({ schema: 1, generatedBy: 'qa/kernel/cost-exp/posthoc-calibration.mjs', prices: { source: prices.source, checked: prices.checked }, note: 'Post-hoc. The calibration was not pre-registered as a cost comparison. Two runs per task, each in a fresh project copy, no Main session. ' + NOTE_HELDOUT, duplicates, totals, perTask: shown(perTask), runs: shown(runs) }, null, 1) + '\n');
 console.log(JSON.stringify({ runs: runs.length, duplicates, totals }, null, 1));

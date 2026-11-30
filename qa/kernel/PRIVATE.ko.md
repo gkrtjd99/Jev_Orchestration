@@ -1,6 +1,6 @@
 # 공개 저장소에 없는 평가 자료
 
-이 저장소는 공개 저장소입니다. 아래 자료는 공개되는 순간 held-out이나 숨겨진 검사로서 가치를 잃습니다. 그래서 공개하기 전에 브랜치 기록에서 지웠고, 작성자의 로컬 디스크에만 둡니다. 루트 `.gitignore`가 이 경로들을 무시합니다.
+이 저장소는 공개 저장소입니다. 아래 자료는 공개되는 순간 held-out이나 숨겨진 검사로서 가치를 잃습니다. 그래서 공개하기 전에 브랜치 기록 전체에서 지웠고, 작성자의 로컬 디스크에만 둡니다. 공개 브랜치에서 `git log --oneline -- <경로>`가 아무것도 출력하지 않는 것으로 확인할 수 있습니다. 루트 `.gitignore`가 이 경로들을 무시합니다.
 
 ## 빠진 자료
 
@@ -18,7 +18,10 @@
 - 과제 틀(`template/`): 과제 묶음 3 것도 공개입니다. 영역 README가 플랫폼 동작을 계약으로 적고 있어, 과제의 종류는 틀만 봐도 드러납니다.
 - 과제 묶음 2의 dev 과제 글, `routing-exp`의 과제 12개 전체(`tasks.json`)
 - 검사 틀(`checkers/*.mjs`), 프로토콜, 실행 기록
-- `results/cost-posthoc-20261126/calibration-usage.json`의 보정 비용 집계: 합계에는 held-out 과제가 들어 있지만, held-out 과제별 행은 뺐습니다.
+- `results/cost-posthoc-20261126/calibration-usage.json`의 보정 비용 집계: 합계에는 held-out 과제가 들어 있지만, held-out 과제별 행은 뺐습니다. 이 파일을 만드는 `cost-exp/posthoc-calibration.mjs`도 같은 행을 빼고 씁니다.
+- dev 과제 몇 개의 검사 종류는 동결 폴더 문서에 드러나 있습니다. 고치지 않았습니다.
+  - `taskset-2/README.md`: h01 동시성 검사, h05 시간대 규칙, h16 실패의 원인
+  - `cost-exp/analysis.test.mjs`: h16 불완전 답안의 이름
 
 **실행 기록의 검사 이름은 가렸습니다.** `results/*/ledger.jsonl`의 `failedChecks`와 `results/routing-exp-20261126/checker-*.json`의 `details[].name`은 이름 대신 `check-` 뒤에 이름의 sha256 앞 10자리를 붙인 값입니다. 비공개 세트 실행(`--private-tasks`)이 쓰는 형식(`cell-exp/lib.mjs`의 `checkLabel`)과 같습니다. 통과 여부와 개수는 그대로입니다. 주의할 점이 둘 있습니다.
 - **해시에 salt가 없습니다.** 이름을 추측하면 맞는지 확인할 수 있습니다.
@@ -44,9 +47,9 @@
 | `routing-exp/analyze.mjs`, `cost-exp/analyze.mjs` | 위 결과를 써서 모든 과제를 실패로 냅니다. |
 | `routing-exp/make-verification.mjs` | `checkers/probes.mjs`가 없어 ENOENT로 멈추고 파일을 쓰지 않습니다. |
 | 세 곳의 `checkers/selftest.mjs` | 실패합니다. taskset-2는 probe가 없어 검사 개수 확인에서, taskset-3은 `candidates/`, routing-exp는 `fixtures/`가 없어 ENOENT로 실패합니다. |
-| `taskset-2`의 `freeze.mjs --check`·`split.mjs --check`·`build-main-prompt.mjs --check`, `routing-exp/freeze.mjs --check`, `cost-exp/posthoc-calibration.mjs` | 빠진 파일 때문에 ENOENT로 멈춥니다. `--check` 없이 돌린 `build-main-prompt.mjs`는 멈추기 전에 `main-prompt-dev.txt`를 다시 씁니다. |
+| `taskset-2`의 `freeze.mjs --check`·`split.mjs --check`·`build-main-prompt.mjs --check`, `routing-exp/freeze.mjs --check`, `cost-exp/posthoc-calibration.mjs`(`--transcripts`와 `--out`을 주었을 때) | 빠진 파일 때문에 ENOENT로 멈춥니다. `--check` 없이 돌린 `build-main-prompt.mjs`는 멈추기 전에 `main-prompt-dev.txt`를 다시 씁니다. |
 | `cell-exp`·`cell-exp-ladder`의 `freeze.mjs --check`, `run-stage.mjs`, `run-cell.mjs`(`--dry-run` 포함) | "not as frozen" 또는 "give the benchmark a new version"으로 거부합니다. 벤치마크 지문에 숨겨진 검사와 후보 전체가 들어가기 때문입니다. **`benchmarkVersion`을 올릴 일이 아닙니다.** `--private-tasks`로 저장소 밖의 자기 세트를 주면 그 세트 기준으로 동작합니다. |
-| 테스트: `cost-exp/analysis.test.mjs`, `cell-exp`·`cell-exp-ladder`의 `cell-tools`·`enforcement`·`outer-sandbox` 테스트 일부, `routing-exp/tools.test.mjs` | 실패합니다. `scripts/test-all.sh`는 자료가 없으면 cost-exp·cell-exp 테스트를 건너뛰고 그렇다고 출력합니다. orchestration 테스트(`orchestration/`의 `npm test`, `npm run check`)는 이 자료가 필요 없습니다. |
+| 테스트: `cost-exp/analysis.test.mjs`, `cell-exp`·`cell-exp-ladder`의 `cell-tools`·`enforcement`·`outer-sandbox` 테스트 일부, `routing-exp/tools.test.mjs` | 실패합니다. `scripts/test-all.sh`는 자료가 없으면 cost-exp·cell-exp 테스트를 통째로 건너뛰고 그렇다고 출력합니다. orchestration 테스트(`orchestration/`의 `npm test`, `npm run check`)는 이 자료가 필요 없습니다. |
 
 다음 문서는 비공개 자료가 모두 있는 checkout을 기준으로 쓰였습니다. 빠진 파일로 가는 링크와 확인 명령은 여기서 동작하지 않습니다.
 - `README.md`, `README.en.md`(`scripts/test-all.sh`)
