@@ -277,6 +277,14 @@ test('the same job in other words: after a failed attempt the judge decides whet
   const again = judge({ outcome: 'retry', continuation: 0.9 }, { outcomeConfidence: 0.9 });
   const second = await attempt(f, again, 'tool-3', 'The toggle is already written. Run the release check once more.', 'Still failing.');
   assert.deepEqual([second.route.tier, second.route.effort, second.route.recoveryAction, second.route.continued], ['light', 'xhigh', 'more_effort_same_model', true]);
+  // Main is told that the delegation was taken for the unfinished job, so it can recognise a wrong judgment.
+  const notice = 'Jev treated this delegation as another attempt at the unfinished job "toggle" (more_effort_same_model, effort=xhigh).';
+  assert.ok(second.routed.hookSpecificOutput.additionalContext.includes(notice));
+  assert.ok(!other.routed.hookSpecificOutput.additionalContext.includes('Jev treated this delegation'));
+  assert.equal(second.task.continuedFrom, 'toggle');
+  // A replay of the same call shows the same notice.
+  const replay = await handleHook(delegate(f, 'tool-3', 'The toggle is already written. Run the release check once more.'), 'claude', { config: f.config, client: judge({ outcome: 'retry', continuation: 0.9 }) });
+  assert.ok(replay.hookSpecificOutput.additionalContext.includes(notice));
   assert.equal(second.route.taskSignature, first.route.taskSignature);
   // That attempt failed too, so the next continuation climbs again: the last effort of the same model.
   const done = judge({ outcome: 'complete', continuation: 0.9 }, { outcomeConfidence: 0.95 });

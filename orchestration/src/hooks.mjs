@@ -25,6 +25,18 @@ import { handleControllerHook,controllerManagedTool } from './controller-hooks.m
 import { hash, object, redact, sleep, taskTargets, withLock } from './util.mjs';
 import { scanWorkflowScript, workflowSource, routeDenial, routeNotice, DENY_CLASSES as WORKFLOW_DENY_CLASSES } from './workflow-scan.mjs';
 
+// Told to Main when a delegation is routed as another attempt at the open failed job (router.mjs `continued`). The
+// judge cannot always tell that job from the same fix on another area named only in words (continuation-eval,
+// 2026-11-30), so Main sees the decision and can recognise a wrong one. `label` is Main's own description of the
+// failed delegation (redacted, at most 160 characters).
+export function continuedNotice(label,route){
+  return `Jev treated this delegation as another attempt at the unfinished job ${JSON.stringify(String(label))} (${route.recoveryAction}, effort=${route.effort??'not requested'}). If it is a different job, that judgment was wrong: its only effects are the higher effort and that a report judged complete also closes the failure of that job.`;
+}
+function withNotice(output,notice){
+  const h=output?.hookSpecificOutput;if(!notice||!h)return output;
+  return {...output,hookSpecificOutput:{...h,additionalContext:h.additionalContext?h.additionalContext+'\n\n'+notice:notice}};
+}
+
 function errorCode(error){return /^[A-Z0-9_]+$/.test(error.code||error.message||'')?(error.code||error.message):'JEV_UNAVAILABLE';}
 function warning(event,code){
   if(['PreToolUse','SessionStart','UserPromptSubmit','PostToolUse','PostToolUseFailure','SubagentStart'].includes(event))
@@ -483,7 +495,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         if(original){
           const {task}=original;
           const skills=await store.getEvent('skills',original.taskId);
-          await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route:task.route,...(task.label?{label:task.label}:{}),...(task.targets?{targets:task.targets}:{}),...(task.brief?{brief:task.brief}:{}),
+          await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route:task.route,...(task.label?{label:task.label}:{}),...(task.targets?{targets:task.targets}:{}),...(task.brief?{brief:task.brief}:{}),...(task.continuedFrom?{continuedFrom:task.continuedFrom}:{}),
             ...(task.skillsText?{skillsText:task.skillsText}:{}),...(object(skills)?{skills}:{}),reissueOf:original.taskId});
           await store.record('delegation_reissued',{taskId:e.tool_use_id,reissueOf:original.taskId,decisionId:task.route.decisionId||null,
             profile:task.route.profile||null,skillsDecisionIds:Array.isArray(skills?.decisionIds)?skills.decisionIds:[],
@@ -502,7 +514,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
           const skills=await store.getEvent('skills',earlier.taskId);
           const failed=route.taskSignature?await store.failureFor(route.taskSignature):null;
           const message=failed?`Jev: this delegation repeats an input this extension already routed (profile ${route.profile}), and a failure (${failed.category}, ${failed.count} recorded attempt${failed.count===1?'':'s'}) is on record for that task. The call is left exactly as issued and was NOT routed again, so no retry escalation was applied. To get retry routing, issue the delegation with the original task text (without the appended <jev-routing> block) and the original agent type. No worker was started by this extension.`:'';
-          await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route,...(task.label?{label:task.label}:{}),...(task.targets?{targets:task.targets}:{}),...(task.brief?{brief:task.brief}:{}),
+          await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route,...(task.label?{label:task.label}:{}),...(task.targets?{targets:task.targets}:{}),...(task.brief?{brief:task.brief}:{}),...(task.continuedFrom?{continuedFrom:task.continuedFrom}:{}),
             ...(task.skillsText?{skillsText:task.skillsText}:{}),...(object(skills)?{skills}:{}),repeatOf:earlier.taskId,...(message?{message}:{})});
           await store.record('delegation_repeated',{taskId:e.tool_use_id,repeatOf:earlier.taskId,decisionId:route.decisionId||null,
             profile:route.profile||null,role:route.role,tier:route.tier,model:route.model,effort:route.effort,inputHash,
@@ -539,9 +551,9 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
             if(canRewrite){
               const p=profileCatalog(cfg.registry,runtime).find(x=>x.profileId===previous.route.profile);
               await assertInstalledProfile(cfg,p,project,e.cwd);
-              return rewrite(e,d,previous.route,withSkills(routeContext(previous.route,cfg),previous.skillsText),cfg,inputHash===previous.outputHash);
+              return withNotice(rewrite(e,d,previous.route,withSkills(routeContext(previous.route,cfg),previous.skillsText),cfg,inputHash===previous.outputHash),previous.continuedFrom?continuedNotice(previous.continuedFrom,previous.route):'');
             }
-            return visible?advice(previous.route,previous.skillsText):{};
+            return visible?withNotice(advice(previous.route,previous.skillsText),previous.continuedFrom?continuedNotice(previous.continuedFrom,previous.route):''):{};
           }
           return visible?warning(e.event,'TOOL_ID_REUSED_WITH_DIFFERENT_INPUT'):{};
         }
@@ -624,7 +636,9 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         const targets=taskTargets(d.text).filter(x=>!secretLike(x,apiKey));
         const brief=redact(d.text,BRIEF_CHARS);
         if(asIssued)output={};
-        await store.putTask(e.tool_use_id,{inputHash,outputHash,policy,stamp,route,label:d.label,...(targets.length?{targets}:{}),...(brief&&!secretLike(brief,apiKey)?{brief}:{}),...(skillsText?{skillsText}:{}),...(stripped?{stripped:true}:{}),...(asIssued?{asIssued:true}:{})});
+        const continuedFrom=route.continued&&openRetry?.label?openRetry.label:null;
+        if(continuedFrom)output=withNotice(output,continuedNotice(continuedFrom,route));
+        await store.putTask(e.tool_use_id,{inputHash,outputHash,policy,stamp,route,label:d.label,...(targets.length?{targets}:{}),...(brief&&!secretLike(brief,apiKey)?{brief}:{}),...(continuedFrom?{continuedFrom}:{}),...(skillsText?{skillsText}:{}),...(stripped?{stripped:true}:{}),...(asIssued?{asIssued:true}:{})});
         // Lets a later call with this returned input be recognised under its new tool_use_id (claimReissue, rewriteOrigin).
         if(canRewrite&&(outputHash!==inputHash||asIssued)){try{await store.noteRewrite(outputHash,e.tool_use_id);}catch{/* without the index the next call with this input is routed again, on the text in front of its packet */}}
         await recordSkills(injected);
