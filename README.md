@@ -190,7 +190,7 @@ Jev supervisor (advisory): complete (confidence 0.75, reported evidence level 1 
 - **기본값은 아무것도 보내지 않습니다.** `JEV_MODE=shadow`, `JEV_ALLOW_EGRESS=false`로 설치됩니다.
 - **`JEV_ALLOW_EGRESS=true`부터 전송이 시작됩니다.** 위임 텍스트와 제한된 문서 메타데이터가 TypeSafe로 갑니다. `JEV_SKILLS_MODE`를 켜면 프로젝트 skill의 이름과 설명이, `JEV_SUPERVISOR_MODE`를 켜면 subagent 보고 텍스트(최대 1600자)가 함께 갑니다. 소스 전체나 대화 전체를 자동으로 올리지 않지만, 위임문에 직접 넣은 코드는 위임 텍스트의 일부입니다.
 - **OpenAI judge는 따로 승인합니다.** `JEV_OPENAI_DECISIONS_APPROVED=true`와 `OPENAI_API_KEY`가 모두 있어야 하고, 켜면 같은 내용이 api.openai.com으로 갑니다.
-- **기록에는 원문이 없습니다.** decision log는 해시, 숫자, 선택지 이름만 `~/.local/state/jev-hooks/decisions-log`에 남깁니다(파일 권한 0600).
+- **기록에는 원문이 없습니다.** decision log는 해시, 숫자, 선택지 이름만 `~/.local/state/jev-hooks/decisions-log`에 남깁니다(파일 권한 0600). 예외로, 세션 상태에는 라우팅된 위임 과제 글의 처음 300자(비밀 패턴을 가린 것)가 남습니다. 실패한 작업의 재시도인지 판단하는 데 씁니다.
 - **권한을 넓히지 않습니다.** 설치기는 hook 신뢰 절차를 건너뛰는 설정을 넣지 않고 Main 모델과 로그인을 바꾸지 않습니다. hook은 OS 수준 보안 경계가 아닙니다.
 
 자세한 경계는 [보안·한계 문서](docs/SECURITY.ko.md)에 있습니다.

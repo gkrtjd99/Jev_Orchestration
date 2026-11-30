@@ -268,7 +268,7 @@ test('the same job in other words: after a failed attempt the judge decides whet
   const unrelated = judge({ outcome: 'retry', continuation: 0.1, finished: 0.5 }, { outcomeConfidence: 0.4 });
   const other = await attempt(f, unrelated, 'tool-2', 'Write the changelog entry.');
   // The judge is told in a few words what the unfinished job was (Main's description of that delegation) and what this one is.
-  assert.deepEqual(asked(unrelated), [[true, { attempts: 1, description: 'toggle' }]]);
+  assert.deepEqual(asked(unrelated), [[true, { attempts: 1, description: 'toggle', brief: TASK }]]);
   assert.equal(unrelated.calls.find(x => Object.hasOwn(x.questions, 'continuation')).state.description, 'toggle');
   assert.equal((await eventsOf(f, 'failure'))[0].label, 'toggle');
   assert.deepEqual([other.route.effort, other.route.recoveryAction, other.route.continued], ['high', 'none', undefined]);
@@ -300,9 +300,28 @@ test('the judge is also told which files and code names the unfinished job named
   const client = judge({ outcome: 'complete', continuation: 0.1 });
   const other = await attempt(f, client, 'tool-2', 'Fix paging in src/shared/photos.ts the same way.');
   const asked = client.calls.find(x => Object.hasOwn(x.questions, 'continuation'));
-  assert.deepEqual(asked.state.unfinished, { attempts: 1, description: 'toggle', targets: ['pageAlbums', 'src/albums/list.ts', 'test/albums.test.ts'] });
+  assert.deepEqual(asked.state.unfinished, { attempts: 1, description: 'toggle', targets: ['pageAlbums', 'src/albums/list.ts', 'test/albums.test.ts'], brief: TASK });
   assert.match(asked.questions.continuation.instructions, /unfinished\.targets/);
   assert.notEqual(other.route.taskSignature, first.route.taskSignature);
+});
+
+test('the judge is told how the unfinished job began: its first brief, cut short and redacted', async t => {
+  // Without the goal of the failed job the judge still took a new requirement on the same file, or the same fix on a
+  // similarly named file, for that job; the start of its brief tells them apart (continuation-eval, 2026-11-30).
+  const f = await setup(t, { steps: null });
+  const TASK = 'Fix the refresh in src/auth/session.ts so a token is refreshed once, not per request. password=hunter2 is the fixture login. ' + 'Context. '.repeat(60);
+  await attempt(f, judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 }), 'tool-1', TASK, 'npm test: 1 failed.');
+  const kept = (await eventsOf(f, 'failure'))[0].brief;
+  assert.equal(kept.length, 300);
+  assert.ok(kept.startsWith('Fix the refresh in src/auth/session.ts'));
+  assert.ok(!kept.includes('hunter2') && kept.includes('[REDACTED_CREDENTIAL]'));
+  // A later attempt of the same job that fails again says only what is left; the judge still gets the first brief.
+  const again = judge({ outcome: 'retry', continuation: 0.9 }, { outcomeConfidence: 0.9 });
+  await attempt(f, again, 'tool-2', 'The single refresh is in place; only the retry on 401 is left.', 'Still failing.');
+  const next = judge({ outcome: 'complete', continuation: 0.1 });
+  await attempt(f, next, 'tool-3', 'Write the changelog entry.');
+  assert.equal(next.calls.find(x => Object.hasOwn(x.questions, 'continuation')).state.unfinished.brief, kept);
+  assert.match(next.calls.find(x => Object.hasOwn(x.questions, 'continuation')).questions.continuation.instructions, /unfinished\.brief/);
 });
 
 test('task targets: backticked names and paths, Korean particles cut off, assignments and secrets left out', async () => {
