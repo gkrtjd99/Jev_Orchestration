@@ -709,7 +709,12 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
     return {};
   }catch(error){
     const code=errorCode(error);
-    try{await store.record('hook_error',{code,event:e.event,tool:e.tool_name||null});}catch{}
+    // A workspace snapshot that gave up says how big the tree was and where, so the cause can be found from state.
+    const raw=error?.detail,detail=raw&&typeof raw==='object'&&Number.isInteger(raw.limit)?{limit:raw.limit,
+      reason:['entries','time'].includes(raw.reason)?raw.reason:null,entries:Number.isInteger(raw.entries)?raw.entries:null,
+      largestTopLevelEntries:Number.isInteger(raw.largestTopLevelEntries)?raw.largestTopLevelEntries:null,
+      largestTopLevel:typeof raw.largestTopLevel==='string'&&/^[\w.\- ]{1,64}$/.test(raw.largestTopLevel)?raw.largestTopLevel:null}:null;
+    try{await store.record('hook_error',{code,event:e.event,tool:e.tool_name||null,...(detail?{detail}:{})});}catch{}
     if(cfg.mode==='controller'&&e.event==='PreToolUse'&&controllerManagedTool(e))
       return denyOutput(`Controller unavailable (${code}); no fallback worker or Main work authorized. Fix hook health or explicitly change mode.`);
     if(active&&runtime==='claude'&&e.event==='PreToolUse'&&e.tool_name==='Workflow'&&cfg.safety.workflowPolicy==='block')
