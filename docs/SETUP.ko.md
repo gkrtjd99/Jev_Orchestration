@@ -154,6 +154,8 @@ Claude에서 적용을 원하면 `JEV_MODE=active`로 전환합니다. 확인된
 
 Codex는 현재 구현에서 `updatedInput`에 `permissionDecision: allow`를 동반합니다. 따라서 **`JEV_CODEX_REWRITE_APPROVED=true`를 별도로 설정하기 전에는 active에서도 권고만** 합니다. 실제 0.156.1에서 관측된 `collaborationspawn_agent`는 별도 `JEV_CODEX_COLLABORATION_REWRITE_APPROVED=true`까지 요구합니다. 이름과 입력 필드 관측은 native 응답의 권한 의미를 증명하지 않으므로 격리된 실제 실행에서 검증하기 전에는 켜지 마세요. 두 값은 모델 접근 확인이나 일반적인 sandbox 권한을 대신하지 않습니다. 알려지지 않은 입력이 있으면 변경하지 않습니다.
 
+Codex가 `spawn_agent`의 지시(`message`)를 암호문으로 넘기면, 그 위임은 라우팅하지 않고 그대로 둡니다(`ENCRYPTED_CODEX_BRIEF_PRESERVED`). 판정 모델은 암호문을 읽을 수 없습니다. 또 라우팅 안내를 `message` 뒤에 붙이면 암호문이 깨져, 하위 에이전트가 일을 시작하기 전에 `invalid_encrypted_content` 오류로 끝납니다. 2026-11-30과 12-03에 라우팅된 Codex 위임 12건이 모두 이렇게 끝났고, 라우팅되지 않은 위임은 정상적으로 답했습니다. 지금 기록에 남은 Codex 위임은 모두 암호문이므로, 이 상태에서는 Codex 위임이 사실상 라우팅되지 않습니다.
+
 실제로 쓰는 방법은 원래 `claude` 또는 `codex`를 해당 프로젝트에서 실행하는 것입니다. 매번 Jev 명령은 필요 없습니다. Main이 native Agent/Task 또는 Codex spawn 위임을 제안하면 hook이 실행됩니다. 모든 프롬프트를 반드시 위임하거나 모든 도구 호출마다 Jev를 부르지는 않습니다.
 
 계획 문맥은 기본적으로 **전송하지 않습니다**. 원한다면 `JEV_SHARE_PLAN_CONTEXT=true`를 명시하고, Main이 해당 프로젝트에 다음 JSON을 `.jev/routing-plan.json`으로 **권한 600**으로 작성하게 하세요. `goalHash`는 해당 부모 `UserPromptSubmit` 문장의 SHA-256입니다. 동의한 모드에서 hook이 Main에게 현재 해시와 작성 힌트를 제공합니다. 예시는 형태만 보여 주며, 해시를 추측해서 채우면 안 됩니다.

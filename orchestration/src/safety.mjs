@@ -49,6 +49,15 @@ export function explicitNativeSettings(e,d){
   if(d.managed)return false;
   return ['model','reasoning_effort','effort','model_reasoning_effort'].some(k=>Object.hasOwn(e.input,k));
 }
+// Codex can hand spawn_agent its brief as an encrypted token instead of text. The judge cannot read it, and the
+// rewrite appends the route notice to `message`, which breaks the token: every routed child of such a call ended
+// with invalid_encrypted_content before doing any work (Codex sessions, 2026-11-30 and 2026-12-03), while the
+// unrouted ones answered. Such a call is left as issued.
+export function opaqueBrief(text){
+  if(typeof text!=='string')return false;
+  const t=text.trim();
+  return /^gAAAAA[A-Za-z0-9_-]{40,}={0,2}$/.test(t)||t.length>=120&&/^[A-Za-z0-9_-]+={0,2}$/.test(t);
+}
 export function applicationGuard(e,d,c){
   if(e.agent_id||e.agent_type)return 'NESTED_DELEGATION_PRESERVED';
   if(explicitNativeSettings(e,d))return 'EXPLICIT_NATIVE_SETTINGS_PRESERVED';
@@ -56,6 +65,7 @@ export function applicationGuard(e,d,c){
   if(e.runtime==='codex'){
     const known=new Set(['message','agent_type','model','reasoning_effort','task_name','fork_turns','fork_context']);
     if(Object.keys(e.input).some(k=>!known.has(k)))return 'UNREVIEWED_CODEX_INPUT_PRESERVED';
+    if(opaqueBrief(e.input.message))return 'ENCRYPTED_CODEX_BRIEF_PRESERVED';
   }
   return null;
 }
