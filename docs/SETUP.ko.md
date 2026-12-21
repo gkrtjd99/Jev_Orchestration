@@ -152,9 +152,15 @@ Jev 보조 검사는 기본 꺼짐입니다. `JEV_CONTROLLER_CRITIQUE=true`, `JE
 
 Claude에서 적용을 원하면 `JEV_MODE=active`로 전환합니다. 확인된 registry와 설치 profile hash, 현재 revision이 일치하는 지원 호출만 변경합니다.
 
-Codex는 현재 구현에서 `updatedInput`에 `permissionDecision: allow`를 동반합니다. 따라서 **`JEV_CODEX_REWRITE_APPROVED=true`를 별도로 설정하기 전에는 active에서도 권고만** 합니다. 실제 0.156.1에서 관측된 `collaborationspawn_agent`는 별도 `JEV_CODEX_COLLABORATION_REWRITE_APPROVED=true`까지 요구합니다. 이름과 입력 필드 관측은 native 응답의 권한 의미를 증명하지 않으므로 격리된 실제 실행에서 검증하기 전에는 켜지 마세요. 두 값은 모델 접근 확인이나 일반적인 sandbox 권한을 대신하지 않습니다. 알려지지 않은 입력이 있으면 변경하지 않습니다.
+Codex `active`는 위임 `message`와 `agent_type`을 보존하고 `model`과 `reasoning_effort`만 재작성합니다. 그래서 필수 문서나 단계 목표 같은 라우팅 안내는 worker에게 가지 않고 Main에게 보여 줍니다. 선택된 skill도 Codex worker에는 넣지 않습니다. `updatedInput`에는 `permissionDecision: allow`가 필요하므로 **`JEV_CODEX_REWRITE_APPROVED=true`를 별도로 설정하기 전에는 active에서도 권고만** 합니다. 실제 0.156.1에서 관측된 `collaborationspawn_agent`는 별도 `JEV_CODEX_COLLABORATION_REWRITE_APPROVED=true`까지 요구합니다. 이름과 입력 필드 관측은 native 응답의 권한 의미를 증명하지 않으므로 격리된 실제 실행에서 검증하기 전에는 켜지 마세요. 두 값은 모델 접근 확인이나 일반적인 sandbox 권한을 대신하지 않습니다. 알려지지 않은 입력이 있으면 변경하지 않습니다.
 
-Codex가 `spawn_agent`의 지시(`message`)를 암호문으로 넘기면, 그 위임은 라우팅하지 않고 그대로 둡니다(`ENCRYPTED_CODEX_BRIEF_PRESERVED`). 판정 모델은 암호문을 읽을 수 없습니다. 또 라우팅 안내를 `message` 뒤에 붙이면 암호문이 깨져, 하위 에이전트가 일을 시작하기 전에 `invalid_encrypted_content` 오류로 끝납니다. 2026-11-30과 12-03에 라우팅된 Codex 위임 12건이 모두 이렇게 끝났고, 라우팅되지 않은 위임은 정상적으로 답했습니다. 지금 기록에 남은 Codex 위임은 모두 암호문이므로, 이 상태에서는 Codex 위임이 사실상 라우팅되지 않습니다.
+Codex가 `spawn_agent`의 지시(`message`)를 암호문으로 넘기면, 그 위임은 라우팅하지 않고 그대로 둡니다(`ENCRYPTED_CODEX_BRIEF_PRESERVED`). 판정 모델은 암호문을 읽을 수 없어서, 그런 판정은 작업을 보지 않고 고른 것과 같습니다. 기록에 남은 Codex 판정 87건 중 81건이 이런 암호문을 보고 내린 것이었습니다. 예전 방식은 라우팅 안내를 `message` 뒤에 붙였는데, 그러면 암호문이 깨졌습니다. 그래서 2026-11-30과 12-03에 라우팅된 Codex 위임 12건이 모두, 하위 에이전트가 일을 시작하기 전에 `invalid_encrypted_content` 오류로 끝났습니다. 지금은 `message`를 건드리지 않습니다. 그래도 지시가 암호문인 동안에는 Codex 위임이 사실상 라우팅되지 않습니다. 아래 모델 상한은 라우팅과 별개로 그대로 적용됩니다.
+
+`JEV_CODEX_MAIN_MODEL_CEILING=true`를 켜면 Codex 훅이 위임을 요청한 턴의 `model`을 기준으로 Jev 후보를 해당 티어 이하로 제한합니다. 명시한 `tool_input.model`이 더 높은 티어이거나 비교할 수 없는 모델이면 프로젝트 allowlist와 전송 동의를 검사하기 전에 로컬에서 거부합니다. 같은 모델은 허용합니다. 티어는 레지스트리의 `micro`, `light`, `standard`, `strategic` 순서를 사용합니다. Codex에서 이후 적용하는 커스텀 역할이나 기본 worker 모델의 효과는 별도 호스트 정책의 범위입니다. 이 옵션은 TypeSafe 전송 범위를 넓히지 않습니다.
+
+`JEV_CODEX_TRUSTED_PROJECTS=true`와 `JEV_ALLOW_EGRESS=true`를 함께 켜면 사용자 Codex `config.toml`에서 `trust_level = "trusted"`로 등록한 프로젝트에도 Jev 라우팅과 위임 본문·제한된 문서 메타데이터 전송이 적용됩니다. 새로 신뢰하거나 신뢰를 해제한 경로는 다음 훅부터 반영됩니다. 기존 Jev allowlist도 사용할 수 있습니다. 전역 범위의 신뢰 설정을 읽으려면 Python 3.11 이상이 필요하며, `safety.codexTrustPython`으로 실행 파일의 절대 경로를 지정할 수 있습니다.
+
+모델 상한과 `JEV_CODEX_SOL_ASTRA_ESCALATION=true`를 함께 켜면 Sol Main이 선택한 예외 요청을 확인합니다. 같은 Main 턴이 **5분 이상** 진행됐고 Codex 로그에 **명령 또는 패치 실패가 한 건 이상** 있으면, 레지스트리에서 확인된 Astra를 명시한 위임을 허용합니다. 로그가 없거나 현재 턴에 연결할 수 없으면 기본 상한이 적용됩니다. 예외 판단은 로컬에서 하며 Main이 직접 요청하는 시점에 실행됩니다.
 
 실제로 쓰는 방법은 원래 `claude` 또는 `codex`를 해당 프로젝트에서 실행하는 것입니다. 매번 Jev 명령은 필요 없습니다. Main이 native Agent/Task 또는 Codex spawn 위임을 제안하면 hook이 실행됩니다. 모든 프롬프트를 반드시 위임하거나 모든 도구 호출마다 Jev를 부르지는 않습니다.
 

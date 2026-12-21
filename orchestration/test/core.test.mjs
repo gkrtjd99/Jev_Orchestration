@@ -34,7 +34,21 @@ test('low confidence does not mean high probability of coding success; it preven
 test('mandatory docs survive a negative Jev relevance decision',()=>{const c=confirmedConfig('/tmp/h');const docs=[{path:'AGENTS.md',required:true},{path:'unused.md',required:false}];const route=chooseRoute(answer(routeQuestions(docs)),{kind:'general-purpose'},docs,c,'claude');assert.deepEqual(route.documents,[{path:'AGENTS.md',required:true}]);});
 test('oversized routing packet fails rather than truncating required evidence',()=>{const c=confirmedConfig('/tmp/h');c.maxContextChars=300;assert.throws(()=>routeContext({documents:[{path:'a'.repeat(500),required:true}]},c));});
 test('Claude rewrite preserves tools, background flag, original prompt and default permission path',async t=>{const f=await fixture(t);const e=eventInput(event(f.project),'claude');const d=delegation(e);const route=chooseRoute(answer(routeQuestions([])),d,[],f.config,'claude');const out=rewrite(e,d,route,'route-context',f.config);assert.equal(out.hookSpecificOutput.permissionDecision,undefined);assert.equal(out.hookSpecificOutput.updatedInput.run_in_background,true);assert.ok(out.hookSpecificOutput.updatedInput.prompt.startsWith(d.text));assert.equal(e.input.model,undefined);});
-test('Codex rewrite changes only model/profile/message; task and fork settings survive',async t=>{const f=await fixture(t);const e=eventInput(event(f.project,'codex'),'codex');const route=chooseRoute(answer(routeQuestions([])),delegation(e),[],f.config,'codex');const o=rewrite(e,delegation(e),route,'route',f.config);assert.equal(o.hookSpecificOutput.permissionDecision,'allow');assert.equal(o.hookSpecificOutput.updatedInput.task_name,'toggle');assert.equal(o.hookSpecificOutput.updatedInput.fork_turns,'none');assert.equal(o.continue,undefined);});
+test('Codex rewrite changes only model and reasoning effort',async t=>{
+ const f=await fixture(t);
+ const raw=event(f.project,'codex');
+ raw.tool_input.message='  작업을 검사하세요.\nKeep this line and its trailing space. ';
+ raw.tool_input.agent_type='explorer';
+ const original=structuredClone(raw.tool_input);
+ const e=eventInput(raw,'codex');
+ const d=delegation(e);
+ const route=chooseRoute(answer(routeQuestions([])),d,[],f.config,'codex');
+ const o=rewrite(e,d,route,'route context',f.config);
+ assert.equal(o.hookSpecificOutput.permissionDecision,'allow');
+ assert.deepEqual(o.hookSpecificOutput.updatedInput,{...original,model:route.model,reasoning_effort:route.effort});
+ assert.deepEqual(e.input,original);
+ assert.equal(o.continue,undefined);
+});
 test('lookalike MCP tools are not classified as native spawn',()=>assert.equal(isDelegation({runtime:'codex',tool_name:'mcp__evil__spawn_agent'}),false));
 test('matcher includes native namespace aliases',()=>assert.ok(new RegExp(hookMatchers('codex')).test('agents.spawn_agent')));
 test('Codex collaboration name is exact and is routed only after separate rewrite consent',async t=>{
@@ -52,8 +66,11 @@ test('Codex collaboration name is exact and is routed only after separate rewrit
  assert.ok(client.count>0);
  f.config.safety.codexCollaborationRewriteApproved=true;
  out=await handleHook({...e,tool_use_id:'approved'},'codex',{config:f.config,client});
- assert.equal(out.hookSpecificOutput.updatedInput.task_name,'toggle');
  assert.equal(out.hookSpecificOutput.permissionDecision,'allow');
+ const selected=await new SessionStore(f.config,f.project,'codex',e.session_id).getTask('approved');
+ assert.deepEqual(out.hookSpecificOutput.updatedInput,{
+  ...e.tool_input,model:selected.route.model,reasoning_effort:selected.route.effort,
+ });
  await handleHook({...e,hook_event_name:'PostToolUse',tool_response:{task_name:'toggle'}},'codex',{config:f.config,client});
  const s=await new SessionStore(f.config,f.project,'codex',e.session_id).snapshot();
  assert.ok(s.tasks.some(x=>x.status==='spawn_acknowledged'));

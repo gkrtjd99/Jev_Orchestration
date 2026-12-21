@@ -400,6 +400,20 @@ test('the local skills judge needs no network call and extra skill dirs are hono
   assert.deepEqual([record.provider, record.model], ['local', 'local-rules']);
 });
 
+test('Codex active keeps the delegation body and records selected skills as uninjected', async t => {
+  const f = await withSkills(t);
+  const raw = event(f.project, 'codex');
+  const out = await handleHook(raw, 'codex', { config: f.config, client: client(SELECT) });
+  const session = store(f, 'codex');
+  const task = await session.getTask(raw.tool_use_id);
+  const skill = (await session.events()).find(e => e.type === 'skills');
+  assert.deepEqual(out.hookSpecificOutput.updatedInput, {
+    ...raw.tool_input, model: task.route.model, reasoning_effort: task.route.effort,
+  });
+  assert.equal(skill.status, 'selected');
+  assert.equal(skill.injected, false);
+});
+
 // ---------------------------------------------------------------- supervisor
 
 test('supervisor active returns clearly advisory text and records numbers only', async t => {
