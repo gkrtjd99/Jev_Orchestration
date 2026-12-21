@@ -85,8 +85,17 @@ test('installed matchers observe Workflow boundaries and Codex collaboration spa
   assert.ok(!match.test('mcp__other__collaborationspawn_agent'));
  }
 });
-test('extension production path never imports child_process or an external worker engine',async()=>{
- for(const name of await fs.readdir('src',{recursive:true})){if(!name.endsWith('.mjs'))continue;const text=await fs.readFile(path.join('src',name),'utf8');assert.ok(!text.includes('node:child_process'),name);}
+test('the only production subprocess is the isolated Codex trust-table parser',async()=>{
+ for(const name of await fs.readdir('src',{recursive:true})){
+  if(!name.endsWith('.mjs'))continue;
+  const text=await fs.readFile(path.join('src',name),'utf8');
+  if(name==='codex-projects.mjs'){
+   assert.deepEqual(text.match(/^.*node:child_process.*$/gm),["import { execFile } from 'node:child_process';"]);
+   assert.equal((text.match(/\bexecFileAsync\(/g)||[]).length,1);
+   assert.match(text,/execFileAsync\(pythonPath, \['-I', '-c', RESOLVE_PROJECT, path\.join\(home, 'config\.toml'\), cwd\]/);
+   assert.match(text,/timeout: timeoutMs, maxBuffer: 16 \* 1024, killSignal: 'SIGKILL', shell: false/);
+  }else assert.ok(!text.includes('node:child_process'),name);
+ }
  await assert.rejects(fs.stat('src/worker.mjs'),e=>e.code==='ENOENT');await assert.rejects(fs.stat('src/engine.mjs'),e=>e.code==='ENOENT');await assert.rejects(fs.stat('skills'),e=>e.code==='ENOENT');
 });
 test('Codex managed profiles omit model to prevent overriding a Jev spawn-time decision',()=>{

@@ -576,7 +576,8 @@ test('a routing packet nothing vouches for skips nothing: the call is routed on 
   const unknown = await handleHook({ ...first(f.project, 'toolu_unknown'), tool_input: { ...updated, subagent_type: 'jev4_implement_standard_high_0000000000' } }, 'claude', deps);
   assert.match(unknown.hookSpecificOutput.additionalContext, /UNREGISTERED_PROFILE_IDENTITY/);
 
-  // Codex spawn shape: a self-chosen managed agent_type with a typed packet is routed as well.
+  // Codex spawn shape: a self-chosen managed agent_type with a typed packet is routed as well. A Codex rewrite
+  // changes only model and reasoning effort (the message can be encrypted), so the packet text stays as sent.
   const c = await fixture(t);
   const codexJudge = client();
   const codexDeps = { config: c.config, apiKey: 'fixture-key', client: codexJudge, runtimeEnv: {} };
@@ -586,9 +587,8 @@ test('a routing packet nothing vouches for skips nothing: the call is routed on 
   const spawned = await handleHook(spawn, 'codex', codexDeps);
   assert.ok(codexJudge.count >= 1);
   assert.ok(updatedOf(spawned));
-  assert.equal(count(updatedOf(spawned).message, '<jev-routing>'), 1);
-  assert.ok(!updatedOf(spawned).message.includes('0'.repeat(64)));
-  assert.equal((await storeOf(c, 'codex').getTask('call_forged_1')).route.profile, updatedOf(spawned).agent_type);
+  const task = await storeOf(c, 'codex').getTask('call_forged_1');
+  assert.deepEqual(updatedOf(spawned), { ...spawn.tool_input, model: task.route.model, reasoning_effort: task.route.effort });
 });
 
 test('a problem with the rewrite index never turns a call that needs no decision into a hook error', async t => {
@@ -756,7 +756,8 @@ test('Codex-shaped events: a rewritten spawn issued again under a new id is reco
   const pre = event(f.project, 'codex', { tool_use_id: 'call_refused_1' });
   const routed = await handleHook(pre, 'codex', deps);
   const updated = updatedOf(routed);
-  assert.match(updated.agent_type, /^jev4_/);
+  const chosen = (await storeOf(f, 'codex').getTask('call_refused_1')).route;
+  assert.deepEqual(updated, { ...pre.tool_input, model: chosen.model, reasoning_effort: chosen.effort }, 'only model and effort change');
   assert.equal(routed.hookSpecificOutput.permissionDecision, 'allow');
   const calls = judge.count;
   const second = { ...pre, tool_use_id: 'call_reissued_1', tool_input: structuredClone(updated) };
@@ -798,4 +799,34 @@ test('a re-issue is never linked across sessions', async t => {
   assert.deepEqual(await handleHook(again(f.project, 'toolu_reissued_1', updatedOf(routed)), 'claude', deps), {});
   assert.equal((await storeOf(f).getTask('toolu_reissued_1')).reissueOf, 'toolu_refused_1');
   assert.equal(judge.count, calls2);
+});
+
+test('a Codex input this extension returned skips only the explicit-settings check, and only under the same policy', async t => {
+  const f = await fixture(t);
+  const judge = client();
+  const deps = { config: f.config, apiKey: 'fixture-key', client: judge, runtimeEnv: {} };
+  const pre = event(f.project, 'codex', { tool_use_id: 'call_own_1' });
+  const returned = updatedOf(await handleHook(pre, 'codex', deps));
+  await handleHook({ ...pre, hook_event_name: 'PostToolUse', tool_response: { task_name: 'toggle' } }, 'codex', deps);
+  const calls = judge.count;
+  // Same policy, plan mode: the plan-mode guard still applies to the returned input.
+  const plan = await handleHook({ ...pre, tool_use_id: 'call_own_2', permission_mode: 'plan', tool_input: structuredClone(returned) }, 'codex', deps);
+  assert.match(plan.hookSpecificOutput.additionalContext, /PLAN_MODE_PRESERVED/);
+  // After a policy change the returned input is no longer vouched for: it is preserved, never routed again.
+  f.config.minimumConfidence -= 0.01;
+  for (const permission_mode of ['plan', 'default']) {
+    const stale = await handleHook({ ...pre, tool_use_id: 'call_own_' + permission_mode, permission_mode, tool_input: structuredClone(returned) }, 'codex', deps);
+    assert.match(stale.hookSpecificOutput.additionalContext, /EXPLICIT_NATIVE_SETTINGS_PRESERVED/);
+    assert.equal(stale.hookSpecificOutput.updatedInput, undefined);
+  }
+  assert.equal(judge.count, calls);
+});
+
+test('a routed Codex call gives its routing context to Main, since the worker message is unchanged', async t => {
+  const f = await fixture(t);
+  const deps = { config: f.config, apiKey: 'fixture-key', client: client(), runtimeEnv: {} };
+  const pre = event(f.project, 'codex', { tool_use_id: 'call_ctx_1' });
+  const out = await handleHook(pre, 'codex', deps);
+  assert.equal(out.hookSpecificOutput.updatedInput.message, pre.tool_input.message);
+  assert.match(out.hookSpecificOutput.additionalContext, /did not receive this routing context:\n\S/);
 });

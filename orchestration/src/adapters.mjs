@@ -43,22 +43,23 @@ export function denyOutput(reason){return {hookSpecificOutput:{hookEventName:'Pr
 export function rewrite(e,d,route,text,cfg,alreadyRewritten=false){
   assert(!d.custom,'CUSTOM_AGENT_PRESERVED');
   const input=structuredClone(e.input);
-  if(!alreadyRewritten)input[d.key]=d.text+'\n\n'+text;
   if(e.runtime==='claude'){
+    if(!alreadyRewritten)input[d.key]=d.text+'\n\n'+text;
     // The supported effort surface is the installed subagent frontmatter, not an invented Agent argument.
     delete input.model;
     input.subagent_type=route.profile;
     // Do not return allow: it would approve a call rather than only changing arguments.
     return {hookSpecificOutput:{hookEventName:'PreToolUse',updatedInput:input,additionalContext:`Jev route: ${route.role} / ${route.tier} / effort=${route.effort??'not requested'}; native execution remains in this session.`}};
   }
-  // Both current native spawn protocols accept model. Preserve task_name, fork settings, effort, and permissions.
+  // Preserve Codex's native role and message, which can carry encrypted content.
   assert(cfg.safety?.codexRewriteApproved===true,'CODEX_REWRITE_REQUIRES_EXPLICIT_APPROVAL');
   if(e.tool_name==='collaborationspawn_agent')assert(cfg.safety?.codexCollaborationRewriteApproved===true,'COLLABORATION_REWRITE_REQUIRES_EXPLICIT_APPROVAL');
   input.model=route.model;
   if(route.effort!==null&&route.effort!==undefined)input.reasoning_effort=route.effort;
   else delete input.reasoning_effort;
-  input.agent_type=route.profile;
-  return {hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'allow',updatedInput:input,additionalContext:`Jev route: ${route.role} / ${route.tier} / effort=${route.effort??'not requested'}; only this native delegation was rewritten.`}};
+  // The worker's message is not changed, so the routing context (required documents, step goals) cannot reach the
+  // worker through it; it is given to Main, which can pass it on.
+  return {hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'allow',updatedInput:input,additionalContext:`Jev route: ${route.role} / ${route.tier} / effort=${route.effort??'not requested'}; only model and effort of this native delegation were changed. The worker's message is unchanged and did not receive this routing context:\n${text}`}};
 }
 export function hookMatchers(runtime,readAdvice=false,controller=false){
   const native=runtime==='claude'?'Agent|Task|Workflow':'Agent|spawn_agent|agents\\.spawn_agent|multi_agent\\.spawn_agent|collaborationspawn_agent';

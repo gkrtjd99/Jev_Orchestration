@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {defaults,parseEnv,validateConfig,loadConfig} from '../src/config.mjs';
 import {readPrivateEnv} from '../src/safety.mjs';
 import {eligibleProfiles,candidateRubric,summarizeEvidence,optimizeCandidates,taskClass} from '../src/optimizer.mjs';
@@ -20,6 +21,115 @@ for(const mode of ['shadow','advisory','active'])test('no egress consent makes z
 test('unconfirmed capabilities avoid even a classification request',async t=>{const f=await fixture(t),d=deps(f);f.config.registry.models.forEach(m=>m.availability='declared');await handleHook(event(f.project),'claude',d);assert.equal(d.client.count,0);});
 for(const rt of ['claude','codex'])test(rt+' advisory evaluates but never changes the pending tool',async t=>{const f=await fixture(t),d=deps(f);f.config.mode='advisory';const o=await handleHook(event(f.project,rt),rt,d);assert.equal(d.client.count,2);assert.equal(o.hookSpecificOutput.updatedInput,undefined);assert.equal(o.hookSpecificOutput.permissionDecision,undefined);assert.match(o.hookSpecificOutput.additionalContext,/UNCHANGED/);});
 test('Codex active rewrite requires separate acknowledgement of allow semantics',async t=>{const f=await fixture(t),d=deps(f);f.config.safety.codexRewriteApproved=false;const o=await handleHook(event(f.project,'codex'),'codex',d);assert.equal(o.hookSpecificOutput.updatedInput,undefined);assert.equal(o.hookSpecificOutput.permissionDecision,undefined);assert.equal(d.client.count,2);});
+
+test('Codex rejects a higher-tier explicit worker before project and egress checks',async t=>{
+ const f=await fixture(t),d=deps(f);
+ f.config.mode='off';
+ f.config.safety.codexMainModelCeiling=true;
+ f.config.safety.allowEgress=false;
+ const raw=event(f.home,'codex',{model:'gpt-6.2-sol'});
+ raw.tool_input.agent_type='owner-specialist';
+ raw.tool_input.model='gpt-6.2-astra';
+ for(const tool_name of ['spawn_agent','agents.spawn_agent','multi_agent.spawn_agent','collaborationspawn_agent']){
+  const out=await handleHook({...raw,tool_name},'codex',d);
+  assert.equal(out.hookSpecificOutput.permissionDecision,'deny');
+  assert.equal(out.hookSpecificOutput.updatedInput,undefined);
+ }
+ raw.tool_input.model='gpt-6.1-terra';
+ assert.deepEqual(await handleHook(raw,'codex',d),{});
+ raw.tool_input.model='unknown-worker';
+ assert.equal((await handleHook(raw,'codex',d)).hookSpecificOutput.permissionDecision,'deny');
+ assert.equal(d.client.count,0);
+});
+
+test('Codex candidates and rewritten model stay at or below the active caller tier',async t=>{
+ // A route only moves work down from the native tier, so the ceiling matters when Main itself runs a low tier.
+ const f=await fixture(t);
+ f.config.safety.codexMainModelCeiling=true;
+ const inspected=[];
+ const client={async evaluate(state,questions){
+  if(state.candidates)inspected.push(...state.candidates.map(p=>p.model));
+  return {response:answer(questions),cached:false};
+ }};
+ const sol=event(f.project,'codex',{model:'gpt-6.2-sol',tool_use_id:'call_sol'});
+ const routed=await handleHook(sol,'codex',{config:f.config,client});
+ assert.equal(routed.hookSpecificOutput.updatedInput.model,'gpt-6.1-terra');
+ assert.equal(routed.hookSpecificOutput.updatedInput.message,sol.tool_input.message);
+ assert.equal(routed.hookSpecificOutput.updatedInput.agent_type,sol.tool_input.agent_type);
+ const luna=event(f.project,'codex',{model:'gpt-6-luna',tool_use_id:'call_luna'});
+ const held=await handleHook(luna,'codex',{config:f.config,client});
+ assert.equal(held.hookSpecificOutput?.updatedInput,undefined,'no worker above a micro Main');
+ assert.match(held.hookSpecificOutput.additionalContext,/no_compatible_profile/);
+ // The second Jev judgment between tiers is off by default (optimization.jevSelectProfile); candidates sent
+ // to it must stay within the ceiling as well.
+ assert.ok(inspected.every(model=>['gpt-6.2-sol','gpt-6.1-terra','gpt-6-luna'].includes(model)));
+ f.config.safety.codexMainModelCeiling=false;
+ const open=await handleHook({...luna,tool_use_id:'call_luna_open'},'codex',{config:f.config,client});
+ assert.equal(open.hookSpecificOutput.updatedInput.model,'gpt-6.1-terra','without the ceiling the light tier is used');
+});
+
+test('trusted Codex folders expand routing only with the scope flag and egress',async t=>{
+ const f=await fixture(t),d=deps(f);
+ const codexHome=path.join(f.home,'.codex');
+ const project=path.join(f.root,'new-trusted-project');
+ await fs.mkdir(codexHome);
+ await fs.mkdir(project);
+ const trust=level=>fs.writeFile(path.join(codexHome,'config.toml'),`[projects.${JSON.stringify(project)}]\ntrust_level = ${JSON.stringify(level)}\n`);
+ await trust('trusted');
+ d.runtimeEnv.CODEX_HOME=codexHome;
+ const raw=event(project,'codex');
+ assert.deepEqual(await handleHook(raw,'codex',d),{});
+ f.config.safety.codexTrustedProjects=true;
+ f.config.safety.allowEgress=false;
+ assert.deepEqual(await handleHook(raw,'codex',d),{});
+ assert.equal(d.client.count,0);
+ f.config.safety.allowEgress=true;
+ const routed=await handleHook(raw,'codex',d);
+ assert.ok(routed.hookSpecificOutput.updatedInput.model);
+ assert.equal(d.client.count,2);
+ await trust('untrusted');
+ assert.deepEqual(await handleHook({...raw,tool_use_id:'after-revocation'},'codex',d),{});
+ assert.deepEqual(await handleHook(event(project),'claude',d),{});
+ assert.equal(d.client.count,2);
+});
+
+test('only a stalled Main Sol turn may explicitly exceed its ceiling for Astra',async t=>{
+ const f=await fixture(t),d=deps(f);
+ f.config.safety.codexMainModelCeiling=true;
+ f.config.safety.codexSolAstraEscalation=true;
+ const codexHome=path.join(f.home,'.codex');
+ const sessions=path.join(codexHome,'sessions','2026','12','04');
+ await fs.mkdir(sessions,{recursive:true});
+ d.runtimeEnv.CODEX_HOME=codexHome;
+ const session_id=randomUUID(),turn_id=randomUUID();
+ const transcript_path=path.join(sessions,`rollout-2026-12-04T00-00-00-${session_id}.jsonl`);
+ const raw=event(f.project,'codex',{session_id,turn_id,transcript_path,model:'gpt-6.2-sol'});
+ raw.tool_input.model='gpt-6.2-astra';
+ const writeEvidence=(age,failed)=>{
+  const started=Math.floor((Date.now()-age)/1000)*1000;
+  const record=(time,type,payload)=>({timestamp:new Date(time).toISOString(),type,payload});
+  const rows=[record(started-1000,'session_meta',{id:session_id,session_id,source:'exec',thread_source:'user'}),
+   record(started,'event_msg',{type:'task_started',turn_id,root_turn_id:turn_id,started_at:started/1000,
+    turn_attribution:{turn_id,root_turn_id:turn_id,parent_turn_id:null,initiating_agent_path:null}})];
+  if(failed)rows.push(record(started+2000,'event_msg',{type:'item_completed',thread_id:session_id,turn_id,
+   started_at_ms:started+1000,completed_at_ms:started+2000,item:{id:'call-1',type:'CommandExecution',status:'failed',exit_code:1}}));
+  return fs.writeFile(transcript_path,rows.map(row=>JSON.stringify(row)).join('\n')+'\n');
+ };
+ await writeEvidence(60_000,true);
+ assert.equal((await handleHook(raw,'codex',d)).hookSpecificOutput.permissionDecision,'deny');
+ await writeEvidence(360_000,false);
+ assert.equal((await handleHook(raw,'codex',d)).hookSpecificOutput.permissionDecision,'deny');
+ await writeEvidence(360_000,true);
+ assert.equal((await handleHook({...raw,agent_id:'child'},'codex',d)).hookSpecificOutput.permissionDecision,'deny');
+ const allowed=(await handleHook(raw,'codex',d)).hookSpecificOutput;
+ assert.equal(allowed.permissionDecision,undefined);
+ assert.equal(allowed.updatedInput,undefined);
+ assert.match(allowed.additionalContext,/explicit Astra delegation/);
+ const audit=(await new SessionStore(f.config,f.project,'codex',session_id).events()).find(e=>e.type==='codex_astra_escalation');
+ assert.equal(audit.failedAttempts,1);
+ assert.equal(d.client.count,0);
+});
+
 for(const rt of ['claude','codex'])for(const field of ['model','reasoning_effort'])test(rt+' preserves explicit '+field,async t=>{const f=await fixture(t),d=deps(f),e=event(f.project,rt);e.tool_input[field]='owner-selected';const o=await handleHook(e,rt,d);assert.equal(o.hookSpecificOutput?.updatedInput,undefined);assert.equal(d.client.count,0);});
 test('unknown Codex permission-affecting fields preserve original input',async t=>{const f=await fixture(t),d=deps(f),e=event(f.project,'codex');e.tool_input.sandbox_mode='read-only';const o=await handleHook(e,'codex',d);assert.equal(d.client.count,0);assert.equal(o.hookSpecificOutput?.permissionDecision,undefined);});
 test('current Claude forced subagent environment overrides routing',async t=>{const f=await fixture(t),d=deps(f);d.runtimeEnv.CLAUDE_CODE_SUBAGENT_MODEL='owner-model';await handleHook(event(f.project),'claude',d);assert.equal(d.client.count,0);});

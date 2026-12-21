@@ -1,8 +1,10 @@
 import path from 'node:path';
-import {applicationGuard,secretLike} from './safety.mjs';
+import {applicationGuard,codexModelCeiling,isSolAstraRequest,secretLike} from './safety.mjs';
 import { performance } from 'node:perf_hooks';
 import { eventInput, isDelegation, delegation, isRead, contextOutput, denyOutput, rewrite } from './adapters.mjs';
 import { projectFor } from './config.mjs';
+import { trustedCodexProject } from './codex-projects.mjs';
+import { codexAstraEscalationEvidence } from './codex-escalation.mjs';
 import { SessionStore, WORKFLOW_ROUTE_PREFIX, BRIEF_CHARS } from './state.mjs';
 import { inventory, revisionFingerprint, readDocumentMetadata } from './documents.mjs';
 import { routeQuestions, failureQuestions, readQuestions, QUESTION_VERSION } from './questions.mjs';
@@ -71,8 +73,31 @@ function skillsEvent(taskId,mode,result,injected){
 function failedResponse(e){return e.event==='PostToolUseFailure'||e.tool_response?.is_error===true||e.tool_response?.success===false;}
 export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,runtimeEnv=process.env}={}){
   const began=performance.now();const e=eventInput(raw,runtime);
-  if(!cfg.enabledRuntimes.includes(runtime)||cfg.mode==='off')return {};
-  const project=await projectFor(cfg,e.cwd);if(!project)return {};
+  if(!cfg.enabledRuntimes.includes(runtime))return {};
+  const codexHome=runtimeEnv.CODEX_HOME;
+  let modelCeiling;
+  if(runtime==='codex'&&cfg.safety.codexMainModelCeiling&&e.event==='PreToolUse'&&isDelegation(e)){
+    modelCeiling=codexModelCeiling(e,cfg.registry);
+    if(modelCeiling.denial){
+      if(!cfg.safety.codexSolAstraEscalation||!isSolAstraRequest(e,cfg.registry))return denyOutput(modelCeiling.denial);
+      const evidence=await codexAstraEscalationEvidence(e,{codexHome});
+      if(!evidence)return denyOutput('Jev: Sol may delegate to Astra after five minutes and a recorded work failure in this same turn.');
+      try{
+        // Recorded with the project's own session events; a folder outside the allowlist gets no state.
+        const auditProject=cfg.mode==='off'?null:await projectFor(cfg,e.cwd);
+        if(!auditProject)throw new Error('NO_AUDIT_PROJECT');
+        const store=new SessionStore(cfg,auditProject,runtime,e.session_id);
+        await store.record('codex_astra_escalation',{taskId:e.tool_use_id??null,turnId:e.turn_id,
+          elapsedMs:evidence.elapsedMs,failedAttempts:evidence.failedAttempts},e.tool_use_id);
+      }catch{/* The native decision does not depend on local audit writes. */}
+      return contextOutput(e.event,'Jev: the current Sol turn met the delay and failed-attempt requirements for an explicit Astra delegation.');
+    }
+    cfg={...cfg,registry:modelCeiling.registry};
+  }
+  if(cfg.mode==='off')return {};
+  const project=await projectFor(cfg,e.cwd)??(runtime==='codex'&&cfg.safety.codexTrustedProjects&&cfg.safety.allowEgress
+    ?await trustedCodexProject(e.cwd,{codexHome,pythonPath:cfg.safety.codexTrustPython??undefined}):null);
+  if(!project)return {};
   const store=new SessionStore(cfg,project,runtime,e.session_id);
   const visible=['active','advisory'].includes(cfg.mode);const active=cfg.mode==='active';
   // One kernel per hook call, built on first use so events that never judge pay nothing.
@@ -395,7 +420,12 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
     if(e.event==='SessionStart'){
       if(e.source==='clear')await store.record('session_reset');
       await store.record('session_started',{source:e.source||'unknown',runtime});
-      return visible?contextOutput('SessionStart',await store.restoreContext()):{};
+      if(!visible)return {};
+      const restored=await store.restoreContext();
+      const escalation='A Sol Main may explicitly request Astra only after five minutes and a recorded work failure in the same turn.';
+      const showEscalation=runtime==='codex'&&cfg.safety.codexMainModelCeiling&&cfg.safety.codexSolAstraEscalation
+        &&restored.length+escalation.length+1<=cfg.maxContextChars;
+      return contextOutput('SessionStart',showEscalation?restored+'\n'+escalation:restored);
     }
     if(e.event==='UserPromptSubmit'){
       if(e.agent_id||e.agent_type)return {}; // Child prompts must not replace the parent goal.
@@ -475,6 +505,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
     }
     if(e.event==='PreToolUse'&&isDelegation(e)){
       if(!cfg.safety.allowEgress){await store.record('routing_skipped',{reason:'egress_not_approved'});return visible?warning(e.event,'EGRESS_NOT_APPROVED'):{};}
+      if(modelCeiling&&!cfg.registry.models.some(m=>m.runtime===runtime&&m.enabled))return visible?warning(e.event,'NO_MODEL_WITHIN_CODEX_CEILING'):{};
       if(cfg.optimization.requireConfirmedAvailability&&!cfg.registry.models.some(m=>m.runtime===runtime&&m.enabled&&m.availability==='confirmed'))return visible?warning(e.event,'CAPABILITIES_UNCONFIRMED'):{};
       if(runtime==='claude'&&(runtimeEnv.CLAUDE_CODE_SUBAGENT_MODEL_FORCE==='1'||runtimeEnv.CLAUDE_CODE_SUBAGENT_MODEL)){
         await store.record('forced_model_override_detected');return visible?warning(e.event,'NATIVE_FORCED_MODEL_OVERRIDE'):{};
@@ -484,7 +515,15 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       if(e.input.resume){await store.record('native_resume_preserved');return {};}
       if(d.managed&&!Object.hasOwn(cfg.installedProfiles[runtime]||{},d.kind)){await store.record('unknown_managed_identity_preserved');return visible?warning(e.event,'UNREGISTERED_PROFILE_IDENTITY'):{};}
       if(d.custom){await store.record('custom_agent_preserved',{agentType:d.kind});return {};}
-      const guard=applicationGuard(e,d,cfg);
+      let guard=applicationGuard(e,d,cfg);
+      // A Codex rewrite sets model and reasoning_effort, so when Main issues the call again with exactly the input
+      // this extension returned, it looks like explicit native settings. When that rewrite was made under the
+      // current policy (so the re-issue or repeat check below links the call and nothing routes it again), only
+      // the explicit-settings check is skipped; plan mode, unreviewed keys and an encrypted brief still apply.
+      if(guard==='EXPLICIT_NATIVE_SETTINGS_PRESERVED'&&runtime==='codex'){
+        const origin=await store.rewriteOrigin(hash(e.input));
+        if(origin&&origin.task.policy===policyFingerprint(cfg))guard=applicationGuard(e,d,cfg,{ownRewrite:true});
+      }
       if(guard){await store.record('routing_skipped',{reason:guard});return visible?warning(e.event,guard):{};}
       if(secretLike(d.text,apiKey)){await store.record('routing_skipped',{reason:'secret_guard'});return visible?warning(e.event,'SECRET_GUARD'):{};}
       if(typeof e.tool_use_id!=='string'||!e.tool_use_id){await store.record('unsupported_input',{tool:e.tool_name});return visible?warning(e.event,'MISSING_TOOL_USE_ID'):{};}
@@ -529,7 +568,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
           const {task}=earlier;const route=task.route;
           const skills=await store.getEvent('skills',earlier.taskId);
           const failed=route.taskSignature?await store.failureFor(route.taskSignature):null;
-          const message=failed?`Jev: this delegation repeats an input this extension already routed (profile ${route.profile}), and a failure (${failed.category}, ${failed.count} recorded attempt${failed.count===1?'':'s'}) is on record for that task. The call is left exactly as issued and was NOT routed again, so no retry escalation was applied. To get retry routing, issue the delegation with the original task text (without the appended <jev-routing> block) and the original agent type. No worker was started by this extension.`:'';
+          const message=failed?`Jev: this delegation repeats an input this extension already routed (profile ${route.profile}), and a failure (${failed.category}, ${failed.count} recorded attempt${failed.count===1?'':'s'}) is on record for that task. The call is left exactly as issued and was NOT routed again, so no retry escalation was applied. To get retry routing, ${runtime==='codex'?'issue the delegation without the model and reasoning_effort fields this extension set':'issue the delegation with the original task text (without the appended <jev-routing> block) and the original agent type'}. No worker was started by this extension.`:'';
           await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route,...(task.label?{label:task.label}:{}),...(task.targets?{targets:task.targets}:{}),...(task.brief?{brief:task.brief}:{}),...(task.continuedFrom?{continuedFrom:task.continuedFrom}:{}),
             ...(task.skillsText?{skillsText:task.skillsText}:{}),...(object(skills)?{skills}:{}),repeatOf:earlier.taskId,...(message?{message}:{})});
           await store.record('delegation_repeated',{taskId:e.tool_use_id,repeatOf:earlier.taskId,decisionId:route.decisionId||null,
@@ -555,11 +594,16 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       // The skills block is optional context: it is dropped, never truncated, when the budget is exceeded.
       const fits=(base,skills)=>typeof skills==='string'&&skills.length>0&&base.length+2+skills.length<=cfg.maxContextChars;
       const withSkills=(base,skills)=>fits(base,skills)?base+'\n\n'+skills:base;
+      // Codex workers keep their message, so selected skills are not injected (recorded as such); the routing
+      // context goes to Main instead (adapters.mjs).
+      const workerText=(base,skills)=>runtime==='claude'?withSkills(base,skills):base;
       const adviceText=route=>'Jev advisory: consider native profile '+route.profile+' ('+route.model+', '+route.effort+'). The pending tool call is UNCHANGED; do not create a duplicate worker. '+routeContext(route,cfg);
       const advice=(route,skills='')=>contextOutput(e.event,withSkills(adviceText(route),skills));
       return await withLock(store.taskFile(e.tool_use_id)+'.lock',async()=>{
         const previous=await store.getTask(e.tool_use_id);
         if(previous){
+          if(previous.route&&modelCeiling&&!modelCeiling.permits(previous.route.model))
+            return denyOutput('The pending Codex worker model exceeds the current model ceiling. Start a new delegation.');
           if(previous.stamp!==stamp)return visible?warning(e.event,'WORKSPACE_OR_GOAL_CHANGED'):{};
           if(previous.policy!==policy)return visible?warning(e.event,'POLICY_CHANGED_DURING_PENDING_CALL'):{};
           if(previous.deferred&&previous.inputHash===inputHash)return visible?contextOutput(e.event,previous.message):{};
@@ -567,7 +611,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
             if(canRewrite){
               const p=profileCatalog(cfg.registry,runtime).find(x=>x.profileId===previous.route.profile);
               await assertInstalledProfile(cfg,p,project,e.cwd);
-              return withNotice(rewrite(e,d,previous.route,withSkills(routeContext(previous.route,cfg),previous.skillsText),cfg,inputHash===previous.outputHash),previous.continuedFrom?continuedNotice(previous.continuedFrom,previous.route):'');
+              return withNotice(rewrite(e,d,previous.route,workerText(routeContext(previous.route,cfg),previous.skillsText),cfg,inputHash===previous.outputHash),previous.continuedFrom?continuedNotice(previous.continuedFrom,previous.route):'');
             }
             return visible?withNotice(advice(previous.route,previous.skillsText),previous.continuedFrom?continuedNotice(previous.continuedFrom,previous.route):''):{};
           }
@@ -638,8 +682,8 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
           if(!cfg.nativeProfiles)throw Object.assign(new Error('NATIVE_PROFILES_REQUIRED_FOR_EFFORT'),{code:'NATIVE_PROFILES_REQUIRED_FOR_EFFORT'});
           route.application=await assertInstalledProfile(cfg,decision.profile,project,e.cwd);
           const context=routeContext(route,cfg);
-          injected=fits(context,skillsText);
-          output=rewrite(e,d,route,withSkills(context,skillsText),cfg);
+          injected=runtime==='claude'&&fits(context,skillsText);
+          output=rewrite(e,d,route,workerText(context,skillsText),cfg);
         }
         // The exact skills text is stored so an idempotent replay reproduces the identical rewrite.
         const outputHash=hash(output.hookSpecificOutput?.updatedInput||e.input);
