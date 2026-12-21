@@ -13,6 +13,18 @@ export const hash = x => createHash('sha256').update(typeof x === 'string' ? x :
 /** fetch() rejects with TypeError('fetch failed') and a system cause (ECONNREFUSED, ENOTFOUND, ...) when no HTTP exchange happened. */
 export const networkFailure = e => e instanceof TypeError && (e.message === 'fetch failed' || typeof e.cause?.code === 'string');
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
+/**
+ * The files and code names a task names: backticked spans and path-like words, at most 8 of up to 80 characters.
+ * Kept with a routed delegation so that, if it fails, the continuation judge can tell that job from another one of
+ * the same kind (continuation-eval, 2026-11-30). An item that needed redaction, or looks like an assignment, is
+ * dropped; the hook also drops any item secretLike() flags before storing the list.
+ */
+export function taskTargets(text) {
+  const s = new Set(); const t = String(text ?? '');
+  for (const m of t.matchAll(/`([^`\n]{1,80})`/g)) s.add(m[1].trim());
+  for (const m of t.matchAll(/(?:^|[\s(])((?:[\w.-]+\/)+[\w.-]+|[\w-]+\.(?:ts|tsx|js|mjs|cjs|py|go|rb|rs|c|h|cc|cpp|kt|swift|java|sql|tf|yaml|yml|json|toml|md))(?![\w/-]|\.\w)/g)) s.add(m[1].replace(/\.+$/, ''));
+  return [...s].filter(x => x && !x.includes('=') && redact(x, 80) === x).slice(0, 8);
+}
 export const within = (base, file) => { const r = path.relative(base, file); return r === '' || (!r.startsWith('..'+path.sep) && r !== '..' && !path.isAbsolute(r)); };
 export function redact(value, max = 6000) {
   return String(value ?? '')

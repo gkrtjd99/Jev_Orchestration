@@ -19,6 +19,13 @@ export function finalizeRoute(profile,features,docs,result,config,extra={}) {
 }
 /** From this probability on, a delegation is taken as the continuation of the open failed attempt. */
 export const CONTINUATION_MIN=0.7;
+/** The judge's probability that a delegation continues the open failed attempt: the mean of the two continuation
+ * questions (questions.mjs), or the first alone when the second has no answer. null without an answer. */
+export function continuationScore(answers){
+  const a=answers?.continuation?.noul,b=answers?.continuation_followup?.noul;
+  if(typeof a!=='number')return null;
+  return typeof b==='number'?(a+b)/2:a;
+}
 export async function routeTask({state,docs,delegation,config,runtime,project,client,scope,evidence:providedEvidence,step=null,openRetry=null,observed:providedObserved=null,explore=true}) {
   const began=performance.now();
   if(delegation.text.length>config.maxTaskChars)return {deferred:true,reason:'task_exceeds_safe_classification_budget',stageCount:0};
@@ -40,7 +47,7 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
   const eligibility=eligibleProfiles(config.registry,runtime,features,config,{contextTokens:config.optimization.requiredContextTokens});
   // The same job in other words: a failed attempt is open, this delegation does not repeat its text, and the judge
   // reads it as another attempt at that work or the rest of it. It is then routed, and filed, as that task's retry.
-  const continued=!state.retry&&!!openRetry&&classify.response.answers.continuation?.noul>=CONTINUATION_MIN;
+  const continued=!state.retry&&!!openRetry&&continuationScore(classify.response.answers)>=CONTINUATION_MIN;
   const retry=state.retry||(continued?openRetry:null);
   const recovery=recoveryCandidates(eligibility.candidates,retry,config,runtime);
   eligibility.candidates=recovery.candidates;

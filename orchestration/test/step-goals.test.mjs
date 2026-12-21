@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { hash, writeJSON } from '../src/util.mjs';
 import { planContext, stepMarker, stepSignature, MAX_STEP_DEPTH } from '../src/plan-context.mjs';
-import { supervisorQuestions, goalQuestions, goalVerdict, goalSentence, goalFailureCategory, GOAL_MET, GOAL_NOT_MET } from '../src/kernel/supervisor.mjs';
+import { supervisorQuestions, goalQuestions, goalVerdict, goalSentence, goalFailureCategory, GOAL_MET, GOAL_NOT_MET, CLOSE_MIN, KEPT_OPEN_SENTENCE } from '../src/kernel/supervisor.mjs';
 import { handleHook } from '../src/hooks.mjs';
 import { SessionStore } from '../src/state.mjs';
 import { fixture, event, answer } from './helpers.mjs';
@@ -241,6 +241,33 @@ test('without a plan step, a report confidently classified as retry is a failed 
   assert.deepEqual([other.route.tier, other.route.recoveryAction], ['light', 'none']);
 });
 
+test('a continued delegation closes the unfinished job only when its report shows that job done', async t => {
+  // The continuation is judged from the task text before any work; the report names what was changed.
+  const f = await setup(t, { steps: null });
+  const TASK = 'Fix recurring events shifted by an hour in `calsync/recurrence.py`.';
+  const first = await attempt(f, judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 }), 'tool-1', TASK, 'Tests still fail.');
+  const asked = c => c.calls.filter(x => Object.hasOwn(x.questions, 'finished')).map(x => [Object.hasOwn(x.questions, 'closes_unfinished'), x.state.unfinished ?? null]);
+  // Taken for that job, finished, but the report shows other work: the failure stays open and Main is told.
+  const wrong = judge({ outcome: 'complete', continuation: 0.9, closes_unfinished: CLOSE_MIN - 0.2 }, { outcomeConfidence: 0.95 });
+  const other = await attempt(f, wrong, 'tool-2', 'Fix shifted recurring availability blocks.', 'Changed `availability/expand.py`; tests pass.');
+  assert.equal(other.route.continued, true);
+  assert.deepEqual(asked(wrong), [[true, { description: 'toggle', brief: TASK }]]);
+  assert.ok(other.text.includes(KEPT_OPEN_SENTENCE));
+  assert.equal((await eventsOf(f, 'failure_resolved')).length, 0);
+  const note = (await eventsOf(f, 'supervisor')).find(x => x.taskId === 'tool-2');
+  assert.deepEqual([note.keptOpen, note.closes], [true, CLOSE_MIN - 0.2]);
+  // Still open: the next delegation is asked again, and a report that shows the job closes it.
+  const right = judge({ outcome: 'complete', continuation: 0.9, closes_unfinished: 0.9 }, { outcomeConfidence: 0.95 });
+  const again = await attempt(f, right, 'tool-3', 'Try the recurring event fix again.', 'Changed `calsync/recurrence.py`; tests pass.');
+  assert.equal(again.route.taskSignature, first.route.taskSignature);
+  assert.ok(!again.text.includes(KEPT_OPEN_SENTENCE));
+  assert.equal((await eventsOf(f, 'failure_resolved')).length, 1);
+  // Not asked for a delegation that was not continued.
+  const plain = judge({ outcome: 'complete' });
+  await attempt(f, plain, 'tool-4', 'Write the changelog entry.');
+  assert.deepEqual(asked(plain), [[false, null]]);
+});
+
 test('without a plan step, the failed task is still the next attempt after the user sends another prompt', async t => {
   // Seen in a real session: Main reports the failure to the user and stops; the user answers "try that again".
   const f = await setup(t, { steps: null });
@@ -268,7 +295,7 @@ test('the same job in other words: after a failed attempt the judge decides whet
   const unrelated = judge({ outcome: 'retry', continuation: 0.1, finished: 0.5 }, { outcomeConfidence: 0.4 });
   const other = await attempt(f, unrelated, 'tool-2', 'Write the changelog entry.');
   // The judge is told in a few words what the unfinished job was (Main's description of that delegation) and what this one is.
-  assert.deepEqual(asked(unrelated), [[true, { attempts: 1, description: 'toggle' }]]);
+  assert.deepEqual(asked(unrelated), [[true, { attempts: 1, description: 'toggle', brief: TASK }]]);
   assert.equal(unrelated.calls.find(x => Object.hasOwn(x.questions, 'continuation')).state.description, 'toggle');
   assert.equal((await eventsOf(f, 'failure'))[0].label, 'toggle');
   assert.deepEqual([other.route.effort, other.route.recoveryAction, other.route.continued], ['high', 'none', undefined]);
@@ -277,6 +304,14 @@ test('the same job in other words: after a failed attempt the judge decides whet
   const again = judge({ outcome: 'retry', continuation: 0.9 }, { outcomeConfidence: 0.9 });
   const second = await attempt(f, again, 'tool-3', 'The toggle is already written. Run the release check once more.', 'Still failing.');
   assert.deepEqual([second.route.tier, second.route.effort, second.route.recoveryAction, second.route.continued], ['light', 'xhigh', 'more_effort_same_model', true]);
+  // Main is told that the delegation was taken for the unfinished job, so it can recognise a wrong judgment.
+  const notice = 'Jev treated this delegation as another attempt at the unfinished job "toggle" (more_effort_same_model, effort=xhigh).';
+  assert.ok(second.routed.hookSpecificOutput.additionalContext.includes(notice));
+  assert.ok(!other.routed.hookSpecificOutput.additionalContext.includes('Jev treated this delegation'));
+  assert.equal(second.task.continuedFrom, 'toggle');
+  // A replay of the same call shows the same notice.
+  const replay = await handleHook(delegate(f, 'tool-3', 'The toggle is already written. Run the release check once more.'), 'claude', { config: f.config, client: judge({ outcome: 'retry', continuation: 0.9 }) });
+  assert.ok(replay.hookSpecificOutput.additionalContext.includes(notice));
   assert.equal(second.route.taskSignature, first.route.taskSignature);
   // That attempt failed too, so the next continuation climbs again: the last effort of the same model.
   const done = judge({ outcome: 'complete', continuation: 0.9 }, { outcomeConfidence: 0.95 });
@@ -288,6 +323,86 @@ test('the same job in other words: after a failed attempt the judge decides whet
   const next = await attempt(f, after, 'tool-5', 'Rename the settings file.');
   assert.deepEqual(asked(after), [[false, null]]);
   assert.deepEqual([next.route.effort, next.route.recoveryAction], ['high', 'none']);
+});
+
+test('the judge is also told which files and code names the unfinished job named', async t => {
+  // With only a few words of description the judge took the same change on a neighbouring list, job or report for
+  // the unfinished job; the targets the failed task named tell the two apart (continuation-eval, 2026-11-30).
+  const f = await setup(t, { steps: null });
+  const TASK = 'Fix paging in `pageAlbums` of src/albums/list.ts: page two repeats the last album. Tests in test/albums.test.ts.';
+  const first = await attempt(f, judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 }), 'tool-1', TASK, 'npm test: 1 failed.');
+  assert.deepEqual((await eventsOf(f, 'failure'))[0].targets, ['pageAlbums', 'src/albums/list.ts', 'test/albums.test.ts']);
+  const client = judge({ outcome: 'complete', continuation: 0.1 });
+  const other = await attempt(f, client, 'tool-2', 'Fix paging in src/shared/photos.ts the same way.');
+  const asked = client.calls.find(x => Object.hasOwn(x.questions, 'continuation'));
+  assert.deepEqual(asked.state.unfinished, { attempts: 1, description: 'toggle', targets: ['pageAlbums', 'src/albums/list.ts', 'test/albums.test.ts'], brief: TASK });
+  assert.match(asked.questions.continuation.instructions, /unfinished\.targets/);
+  assert.notEqual(other.route.taskSignature, first.route.taskSignature);
+});
+
+test('the judge is told how the unfinished job began: its first brief, cut short and redacted', async t => {
+  // Without the goal of the failed job the judge still took a new requirement on the same file, or the same fix on a
+  // similarly named file, for that job; the start of its brief tells them apart (continuation-eval, 2026-11-30).
+  const f = await setup(t, { steps: null });
+  const TASK = 'Fix the refresh in src/auth/session.ts so a token is refreshed once, not per request. password=hunter2 is the fixture login. ' + 'Context. '.repeat(80);
+  await attempt(f, judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 }), 'tool-1', TASK, 'npm test: 1 failed.');
+  const kept = (await eventsOf(f, 'failure'))[0].brief;
+  assert.equal(kept.length, 600);
+  assert.ok(kept.startsWith('Fix the refresh in src/auth/session.ts'));
+  assert.ok(!kept.includes('hunter2') && kept.includes('[REDACTED_CREDENTIAL]'));
+  // A later attempt of the same job that fails again says only what is left; the judge still gets the first brief.
+  const again = judge({ outcome: 'retry', continuation: 0.9 }, { outcomeConfidence: 0.9 });
+  await attempt(f, again, 'tool-2', 'The single refresh is in place; only the retry on 401 is left.', 'Still failing.');
+  const next = judge({ outcome: 'complete', continuation: 0.1 });
+  await attempt(f, next, 'tool-3', 'Write the changelog entry.');
+  assert.equal(next.calls.find(x => Object.hasOwn(x.questions, 'continuation')).state.unfinished.brief, kept);
+  assert.match(next.calls.find(x => Object.hasOwn(x.questions, 'continuation')).questions.continuation.instructions, /unfinished\.brief/);
+});
+
+test('continuation is the mean of two questions: a follow-up built on the failed job is not taken for it', async t => {
+  // A follow-up that builds on the job also says earlier work exists; the second question narrows the signs to
+  // earlier work that failed or left part of its goal undone, and the router takes the mean (continuation-eval).
+  const { continuationScore, CONTINUATION_MIN } = await import('../src/router.mjs');
+  assert.equal(continuationScore({ continuation: { noul: 0.9 }, continuation_followup: { noul: 0.3 } }), 0.6);
+  assert.equal(continuationScore({ continuation: { noul: 0.8 } }), 0.8);
+  assert.equal(continuationScore({}), null);
+  const f = await setup(t, { steps: null });
+  const TASK = 'Write the eval script for the checkpoint: accuracy and macro-F1 into metrics.json.';
+  const first = await attempt(f, judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 }), 'tool-1', TASK, 'Crashed on load.');
+  // The first question says yes, the narrowed one no: the mean is under the bar, so it is routed as new work.
+  const followup = judge({ outcome: 'complete', continuation: 0.9, continuation_followup: 0.3 });
+  const other = await attempt(f, followup, 'tool-2', 'Add a calibration plot next to metrics.json.');
+  const asked = followup.calls.find(x => Object.hasOwn(x.questions, 'continuation'));
+  assert.ok(Object.hasOwn(asked.questions, 'continuation_followup'));
+  assert.ok(0.6 < CONTINUATION_MIN && other.route.continued === undefined);
+  assert.notEqual(other.route.taskSignature, first.route.taskSignature);
+});
+
+test('task targets: backticked names and paths, Korean particles cut off, assignments and secrets left out', async () => {
+  const { taskTargets } = await import('../src/util.mjs');
+  assert.deepEqual(taskTargets('src/background/commands.ts에서 `run()`을 고쳐라. README.md에도 적어라.'), ['run()', 'src/background/commands.ts', 'README.md']);
+  assert.deepEqual(taskTargets('Fix `assignTeams` in server/match/lobby.go.'), ['assignTeams', 'server/match/lobby.go']);
+  assert.deepEqual(taskTargets('Use `token=abcd1234efgh5678` and `sk-abcdefghijklmnopqrstuv` there.'), []);
+  assert.deepEqual(taskTargets('Write the changelog entry.'), []);
+  assert.equal(taskTargets(Array.from({ length: 12 }, (_, i) => `\`f${i}\``).join(' ')).length, 8);
+});
+
+test('an open failure that does not say what the job was is not offered to the judge as a job to continue', async t => {
+  // Without that description the judge took unrelated new work for the unfinished job (jev-only-eval, 2026-11-30).
+  const f = await setup(t, { steps: null });
+  const TASK = 'Implement the notification toggle and run the release check.';
+  const first = await attempt(f, judge({ outcome: 'retry' }, { outcomeConfidence: 0.9 }), 'tool-1', TASK, 'The release check did not pass.');
+  // A failure filed without a label (as before delegations carried one) is the open one now.
+  await store(f).record('failure', { category: 'implementation', source: 'report_outcome', taskId: 'tool-1', taskSignature: first.route.taskSignature, profileId: first.route.profile }, 'tool-1');
+  const client = judge({ outcome: 'complete', continuation: 0.99 });
+  const other = await attempt(f, client, 'tool-2', 'Write the changelog entry.');
+  const classify = client.calls.filter(x => Object.hasOwn(x.questions, 'role'));
+  assert.deepEqual(classify.map(x => [Object.hasOwn(x.questions, 'continuation'), x.state.unfinished ?? null]), [[false, null]]);
+  assert.deepEqual([other.route.recoveryAction, other.route.continued], ['none', undefined]);
+  assert.notEqual(other.route.taskSignature, first.route.taskSignature);
+  // The same task text is still that task's retry: it is recognised by its text, not by the judge.
+  const again = await attempt(f, judge({ outcome: 'complete' }), 'tool-3', TASK);
+  assert.equal(again.route.recoveryAction, 'more_effort_same_model');
 });
 
 test('without a plan step, any other report files nothing: unsure whether finished, complete, confident replan or escalate, or a shadow check', async t => {

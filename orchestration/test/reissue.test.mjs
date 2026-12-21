@@ -481,7 +481,9 @@ test('a routing packet nothing vouches for skips nothing: the call is routed on 
   assert.deepEqual((await eventsOf(f, 'routing_packet_unverified')).map(x => Object.keys(x).sort()), [['inputHash', 'taskId', 'time', 'type']]);
   assert.equal((await eventsOf(f, 'route')).length, 1);
   assert.equal((await eventsOf(f, 'routing_skipped')).length, 0);
-  assert.ok(!(await stateText(store.dir)).includes('TASK_MARKER'));
+  // The task text is stored only as the start of each record's brief (hooks.mjs BRIEF_CHARS).
+  const kept = await stateText(store.dir);
+  assert.equal(kept.split('TASK_MARKER').length - 1, (kept.match(/"brief":\s*"[^"]*TASK_MARKER/g) ?? []).length);
   // A replay answers the same; the same input under yet another id is now a verified repeat. Neither is judged.
   assert.deepEqual(await handleHook(structuredClone(second), 'claude', deps), {});
   assert.deepEqual(await handleHook(again(f.project, 'toolu_reissued_2', updated), 'claude', deps), {});

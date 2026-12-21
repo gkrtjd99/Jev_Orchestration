@@ -3,7 +3,7 @@ import {applicationGuard,secretLike} from './safety.mjs';
 import { performance } from 'node:perf_hooks';
 import { eventInput, isDelegation, delegation, isRead, contextOutput, denyOutput, rewrite } from './adapters.mjs';
 import { projectFor } from './config.mjs';
-import { SessionStore, WORKFLOW_ROUTE_PREFIX } from './state.mjs';
+import { SessionStore, WORKFLOW_ROUTE_PREFIX, BRIEF_CHARS } from './state.mjs';
 import { inventory, revisionFingerprint, readDocumentMetadata } from './documents.mjs';
 import { routeQuestions, failureQuestions, readQuestions, QUESTION_VERSION } from './questions.mjs';
 import { routeContext, policyFingerprint, splitRoutingTail } from './policy.mjs';
@@ -15,15 +15,27 @@ import { adaptiveSettings, observedClass, recordObserved } from './observed.mjs'
 import { DecisionLog, decisionLogDir } from './kernel/log.mjs';
 import { loadSkillCatalog, selectSkills, skillContext, localSkillResolver, SKILLS_POINT } from './kernel/skills.mjs';
 import { SUPERVISOR_POINT, supervisorQuestions, supervisorAdvice, supervisorSentence, reportText,
-  goalQuestions, goalVerdict, goalSentence, goalFailureCategory, RETRY_FILED_SENTENCE } from './kernel/supervisor.mjs';
+  goalQuestions, goalVerdict, goalSentence, goalFailureCategory, RETRY_FILED_SENTENCE, closeQuestion, CLOSE_MIN, KEPT_OPEN_SENTENCE } from './kernel/supervisor.mjs';
 import { HandbackLedger, handbackId, handbackPromptAgent, handbackPromptWellFormed, handbackPromptMatch, handbackPromptRecords, handbackReportBinding, validAgentId,
   HANDBACK_WAIT_MS, HANDBACK_HOOK_BUDGET_MS, HANDBACK_GRACE_MS, HANDBACK_POLL_MS, HANDBACK_STALE_MS, HANDBACK_PROMPT_WINDOW_MS,
   HANDBACK_DELIVERY_MAX_AGE_MS, HANDBACK_MAX_JUDGED_PER_TASK } from './kernel/handback.mjs';
 import { parseTaskNotification } from './kernel/notification.mjs';
 import { planContext, stepMarker, stepSignature, taskTextSignature, stepGoalsText, validStepId } from './plan-context.mjs';
 import { handleControllerHook,controllerManagedTool } from './controller-hooks.mjs';
-import { hash, object, redact, sleep, withLock } from './util.mjs';
+import { hash, object, redact, sleep, taskTargets, withLock } from './util.mjs';
 import { scanWorkflowScript, workflowSource, routeDenial, routeNotice, DENY_CLASSES as WORKFLOW_DENY_CLASSES } from './workflow-scan.mjs';
+
+// Told to Main when a delegation is routed as another attempt at the open failed job (router.mjs `continued`). The
+// judge cannot always tell that job from the same fix on another area named only in words (continuation-eval,
+// 2026-11-30), so Main sees the decision and can recognise a wrong one. `label` is Main's own description of the
+// failed delegation (redacted, at most 160 characters).
+export function continuedNotice(label,route){
+  return `Jev treated this delegation as another attempt at the unfinished job ${JSON.stringify(String(label))} (${route.recoveryAction}, effort=${route.effort??'not requested'}). If it is a different job, that judgment was wrong: its only effects are the higher effort and that a report judged complete also closes the failure of that job.`;
+}
+function withNotice(output,notice){
+  const h=output?.hookSpecificOutput;if(!notice||!h)return output;
+  return {...output,hookSpecificOutput:{...h,additionalContext:h.additionalContext?h.additionalContext+'\n\n'+notice:notice}};
+}
 
 function errorCode(error){return /^[A-Z0-9_]+$/.test(error.code||error.message||'')?(error.code||error.message):'JEV_UNAVAILABLE';}
 function warning(event,code){
@@ -78,16 +90,29 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       return (await planContext(project,snap.goalHash,apiKey))?.steps?.[route.step]??null;
     }catch{return null;}
   };
-  // One judge request for a report: the outcome questions, plus one question per completion goal of the step.
+  // The unfinished job a continued delegation was routed as another attempt at, while its failure is still open:
+  // what the judge is told about it (Main's description and the start of its brief). Null otherwise.
+  const continuedJob=async(prior,step)=>{
+    if(step||prior.route.continued!==true||!prior.route.taskSignature)return null;
+    try{
+      const open=await store.openFailure();
+      if(!open||open.signature!==prior.route.taskSignature||!open.label)return null;
+      return {description:open.label,...(open.brief?{brief:open.brief}:{})};
+    }catch{return null;}
+  };
+  // One judge request for a report: the outcome questions, plus one question per completion goal of the step, plus,
+  // for a continued delegation, whether the report shows the unfinished job's goal met (`closes`, a number or null).
   const judgeReport=async(text,prior)=>{
     const step=await stepOf(prior.route);
+    const unfinished=await continuedJob(prior,step);
     const report=redact(text,kernel().kernel.supervisor.maxReportChars);
-    const decision=await kernel().decide(SUPERVISOR_POINT,{state:step?{report,goals:step.doneWhen}:{report},
-      questions:step?{...supervisorQuestions(),...goalQuestions(step.doneWhen)}:supervisorQuestions(),scope,
+    const decision=await kernel().decide(SUPERVISOR_POINT,{state:step?{report,goals:step.doneWhen}:unfinished?{report,unfinished}:{report},
+      questions:step?{...supervisorQuestions(),...goalQuestions(step.doneWhen)}:unfinished?{...supervisorQuestions(),...closeQuestion()}:supervisorQuestions(),scope,
       limits:{timeoutMs:kernel().budget(SUPERVISOR_POINT)},subject:prior.route.taskSignature||null});
     const a=supervisorAdvice(decision.response.answers,kernel().kernel.supervisor);
     const goals=step?{step:step.id,goalVerdict:goalVerdict(decision.response.answers,step.doneWhen.length).verdict}:{};
-    return {decision,a,goals};
+    const c=decision.response.answers?.closes_unfinished?.noul;
+    return {decision,a,goals,closes:unfinished&&typeof c==='number'&&Number.isFinite(c)?c:null};
   };
   // A report that clearly does not show a completion goal is a failed attempt of that step. It is filed like a
   // host-reported failure, under the step, so the next delegation of the step is routed as a retry. Only an
@@ -95,7 +120,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
   // A delegation without a plan step (a job handed straight to one worker) has no goals to check. There the
   // judge is asked whether the work is finished (supervisor.mjs reportVerdict): a report that clearly is not,
   // and that names no blocker and no need to reframe the task, counts as a failed attempt and is filed under
-  // the task text, so the same task delegated again is routed as a retry. Returns {filed:true} or {}.
+  // the task text, so the same task delegated again is routed as a retry. Returns {filed:true}, {keptOpen:true} or {}.
   // What this delegation showed about its profile, for the self-adjusting start (observed.mjs): once per task.
   const observe=async(taskId,prior,passed)=>{
     if(adaptiveSettings(cfg).mode==='off'||!taskId||typeof prior?.route?.profileFingerprint!=='string')return;
@@ -106,13 +131,15 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       await recordObserved(cfg,{fingerprint:prior.route.profileFingerprint,kind,passed,profileId:prior.route.profile||null});
     }catch{/* bookkeeping only */}
   };
-  const fileGoalFailure=async(taskId,prior,decision,a,goals)=>{
+  const fileGoalFailure=async(taskId,prior,decision,a,goals,closes=null)=>{
     if(decision.apply!==true||!prior.route.taskSignature)return {};
     const byGoals=goals.step!==undefined;
     // A report judged finished closes the open failed attempt of its task (state.mjs): later delegations are
-    // no longer asked whether they continue it.
+    // no longer asked whether they continue it. A continued delegation whose report clearly does not show the
+    // unfinished job's own goal leaves it open ({keptOpen:true}); the delegation itself still counts as passed.
     if(!byGoals&&a.verdict==='passed'){
       await observe(taskId,prior,true);
+      if(closes!==null&&closes<CLOSE_MIN)return {keptOpen:true};
       try{await store.record('failure_resolved',{taskSignature:prior.route.taskSignature,taskId});}catch{/* bookkeeping only */}
       return {};
     }
@@ -122,7 +149,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       const category=byGoals?goalFailureCategory(a.outcome):'implementation';
       // A replan or a missing-context report says nothing about the model that ran the step.
       if(category==='implementation')await observe(taskId,prior,false);
-      await store.record('failure',{category,taskId,taskSignature:prior.route.taskSignature,...(prior.label?{label:prior.label}:{}),
+      await store.record('failure',{category,taskId,taskSignature:prior.route.taskSignature,...(prior.label?{label:prior.label}:{}),...(prior.targets?{targets:prior.targets}:{}),...(prior.brief?{brief:prior.brief}:{}),
         profileId:prior.route.profile||null,...(byGoals?{source:'report_goals',step:goals.step}:{source:'report_outcome'})},taskId);
       return byGoals?{}:{filed:true};
     }catch{return {};/* advisory bookkeeping only */}
@@ -140,11 +167,11 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
     const note=async data=>{try{await store.record('supervisor',{taskId:e.tool_use_id,mode,...data},e.tool_use_id);}catch{/* advisory bookkeeping only */}};
     if(secretLike(text,apiKey)||secretLike(text,runtimeEnv?.OPENAI_API_KEY||'')){await note({status:'skipped',reason:'secret_guard'});return null;}
     try{
-      const {decision,a,goals}=await judgeReport(text,prior);
-      const filed=await fileGoalFailure(e.tool_use_id,prior,decision,a,goals);
-      await note({status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,finished:a.finished,decisionId:decision.decisionId,...goals,...filed});
+      const {decision,a,goals,closes}=await judgeReport(text,prior);
+      const filed=await fileGoalFailure(e.tool_use_id,prior,decision,a,goals,closes);
+      await note({status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,finished:a.finished,decisionId:decision.decisionId,...goals,...filed,...(closes!==null?{closes}:{})});
       // The goal sentence is shown whenever a step was checked; the outcome sentence only when the judge is confident.
-      const shown=[a.advisory?a.text:null,filed.filed?RETRY_FILED_SENTENCE:null,goals.step?goalSentence(goals.step,goals.goalVerdict):null].filter(Boolean).join(' ');
+      const shown=[a.advisory?a.text:null,filed.filed?RETRY_FILED_SENTENCE:null,filed.keptOpen?KEPT_OPEN_SENTENCE:null,goals.step?goalSentence(goals.step,goals.goalVerdict):null].filter(Boolean).join(' ');
       return decision.apply&&visible&&shown?contextOutput(e.event,shown):null;
     }catch(error){
       await note({status:'unavailable',code:errorCode(error)});
@@ -201,11 +228,11 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       // A continued agent can hand back many times; the judge requests they spend come out of the session
       // budget routing depends on, so one routed delegation gets a fixed number of judged hand-backs.
       if(!await ledger.slot(taskId,HANDBACK_MAX_JUDGED_PER_TASK)){await skip('handback_limit');return;}
-      const {decision,a,goals}=await judgeReport(text,prior);
+      const {decision,a,goals,closes}=await judgeReport(text,prior);
       // The session event is written first: delivery requires it next to the record, so a prompt hook that
       // sees the judged record must also be able to see the event.
-      const filed=await fileGoalFailure(taskId,prior,decision,a,goals);
-      await note({status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,finished:a.finished,decisionId:decision.decisionId,...goals,...filed});
+      const filed=await fileGoalFailure(taskId,prior,decision,a,goals,closes);
+      await note({status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,finished:a.finished,decisionId:decision.decisionId,...goals,...filed,...(closes!==null?{closes}:{})});
       // No advice text is stored; deliverAdvice rebuilds the sentence from these fields.
       await ledger.write(agentId,{...base,status:'judged',taskId,mode,apply:decision.apply===true,outcome:a.outcome,confidence:a.confidence,
         evidence:a.evidence,advisory:a.advisory,finished:a.finished,decisionId:decision.decisionId,...goals,...filed,time:Date.now()});
@@ -293,7 +320,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       const checked=record.step!==undefined||record.goalVerdict!==undefined;
       const goalText=checked?goalSentence(record.step,record.goalVerdict):null;
       if(checked&&!goalText)return null;
-      if(record.advisory!==true&&record.filed!==true&&!goalText)return null;
+      if(record.advisory!==true&&record.filed!==true&&record.keptOpen!==true&&!goalText)return null;
       const age=Date.now()-record.seenAt;
       if(age<0||age>HANDBACK_DELIVERY_MAX_AGE_MS)return null;
       const text=supervisorSentence(record.outcome,record.confidence,record.evidence);
@@ -304,10 +331,10 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       const logged=await store.getEvent('supervisor','handback:'+id);
       if(!object(logged)||logged.status!=='judged'||logged.source!=='handback'||logged.agentId!==h.agentId||logged.decisionId!==record.decisionId
         ||logged.outcome!==record.outcome||logged.confidence!==record.confidence||logged.evidence!==record.evidence||logged.advisory!==record.advisory||(logged.finished??null)!==(record.finished??null)
-        ||(logged.step??null)!==(record.step??null)||(logged.goalVerdict??null)!==(record.goalVerdict??null)||(logged.filed===true)!==(record.filed===true))return null;
+        ||(logged.step??null)!==(record.step??null)||(logged.goalVerdict??null)!==(record.goalVerdict??null)||(logged.filed===true)!==(record.filed===true)||(logged.keptOpen===true)!==(record.keptOpen===true))return null;
       if(!await h.ledger.claim(id,'delivered'))return null;
       try{await store.record('supervisor_delivered',{taskId:record.taskId??null,agentId:h.agentId,decisionId:record.decisionId,event:e.event},'handback:'+id);}catch{/* advisory bookkeeping only */}
-      return [record.advisory===true?text:null,record.filed===true?RETRY_FILED_SENTENCE:null,goalText].filter(Boolean).join(' ');
+      return [record.advisory===true?text:null,record.filed===true?RETRY_FILED_SENTENCE:null,record.keptOpen===true?KEPT_OPEN_SENTENCE:null,goalText].filter(Boolean).join(' ');
     }catch{return null;}
   };
   // A Main prompt that is the host's task-notification for a background worker. It belongs to this session's
@@ -336,6 +363,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
     const note=async data=>{try{await store.record('supervisor',{taskId,mode,...data,source:'task_notification',agentId:n.agentId,reportHash:n.reportHash},taskId);}catch{/* advisory bookkeeping only */}};
     const shown=(r)=>[r.advisory===true?supervisorSentence(r.outcome,r.confidence,r.evidence):null,
       r.filed===true?RETRY_FILED_SENTENCE:null,
+      r.keptOpen===true?KEPT_OPEN_SENTENCE:null,
       r.step!==undefined?goalSentence(r.step,r.goalVerdict):null].filter(Boolean).join(' ');
     try{
       mode=kernel().point(SUPERVISOR_POINT).mode;
@@ -352,9 +380,9 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       if(secretLike(text,apiKey)||secretLike(text,runtimeEnv?.OPENAI_API_KEY||'')){await note({status:'skipped',reason:'secret_guard'});return null;}
       // A resumed agent notifies again with a new report; one routed delegation gets a fixed number of judged reports.
       if(!await new HandbackLedger(store.dir).slot(taskId,HANDBACK_MAX_JUDGED_PER_TASK)){await note({status:'skipped',reason:'handback_limit'});return null;}
-      const {decision,a,goals}=await judgeReport(text,prior);
-      const filed=await fileGoalFailure(taskId,prior,decision,a,goals);
-      const record={status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,finished:a.finished,decisionId:decision.decisionId,apply:decision.apply===true,...goals,...filed};
+      const {decision,a,goals,closes}=await judgeReport(text,prior);
+      const filed=await fileGoalFailure(taskId,prior,decision,a,goals,closes);
+      const record={status:'judged',outcome:a.outcome,confidence:a.confidence,evidence:a.evidence,advisory:a.advisory,finished:a.finished,decisionId:decision.decisionId,apply:decision.apply===true,...goals,...filed,...(closes!==null?{closes}:{})};
       await note(record);
       return decision.apply===true&&visible?shown(record)||null:null;
     }catch(error){
@@ -483,7 +511,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         if(original){
           const {task}=original;
           const skills=await store.getEvent('skills',original.taskId);
-          await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route:task.route,...(task.label?{label:task.label}:{}),
+          await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route:task.route,...(task.label?{label:task.label}:{}),...(task.targets?{targets:task.targets}:{}),...(task.brief?{brief:task.brief}:{}),...(task.continuedFrom?{continuedFrom:task.continuedFrom}:{}),
             ...(task.skillsText?{skillsText:task.skillsText}:{}),...(object(skills)?{skills}:{}),reissueOf:original.taskId});
           await store.record('delegation_reissued',{taskId:e.tool_use_id,reissueOf:original.taskId,decisionId:task.route.decisionId||null,
             profile:task.route.profile||null,skillsDecisionIds:Array.isArray(skills?.decisionIds)?skills.decisionIds:[],
@@ -502,7 +530,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
           const skills=await store.getEvent('skills',earlier.taskId);
           const failed=route.taskSignature?await store.failureFor(route.taskSignature):null;
           const message=failed?`Jev: this delegation repeats an input this extension already routed (profile ${route.profile}), and a failure (${failed.category}, ${failed.count} recorded attempt${failed.count===1?'':'s'}) is on record for that task. The call is left exactly as issued and was NOT routed again, so no retry escalation was applied. To get retry routing, issue the delegation with the original task text (without the appended <jev-routing> block) and the original agent type. No worker was started by this extension.`:'';
-          await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route,...(task.label?{label:task.label}:{}),
+          await store.putTask(e.tool_use_id,{inputHash,outputHash:inputHash,policy:task.policy,stamp:task.stamp,route,...(task.label?{label:task.label}:{}),...(task.targets?{targets:task.targets}:{}),...(task.brief?{brief:task.brief}:{}),...(task.continuedFrom?{continuedFrom:task.continuedFrom}:{}),
             ...(task.skillsText?{skillsText:task.skillsText}:{}),...(object(skills)?{skills}:{}),repeatOf:earlier.taskId,...(message?{message}:{})});
           await store.record('delegation_repeated',{taskId:e.tool_use_id,repeatOf:earlier.taskId,decisionId:route.decisionId||null,
             profile:route.profile||null,role:route.role,tier:route.tier,model:route.model,effort:route.effort,inputHash,
@@ -539,9 +567,9 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
             if(canRewrite){
               const p=profileCatalog(cfg.registry,runtime).find(x=>x.profileId===previous.route.profile);
               await assertInstalledProfile(cfg,p,project,e.cwd);
-              return rewrite(e,d,previous.route,withSkills(routeContext(previous.route,cfg),previous.skillsText),cfg,inputHash===previous.outputHash);
+              return withNotice(rewrite(e,d,previous.route,withSkills(routeContext(previous.route,cfg),previous.skillsText),cfg,inputHash===previous.outputHash),previous.continuedFrom?continuedNotice(previous.continuedFrom,previous.route):'');
             }
-            return visible?advice(previous.route,previous.skillsText):{};
+            return visible?withNotice(advice(previous.route,previous.skillsText),previous.continuedFrom?continuedNotice(previous.continuedFrom,previous.route):''):{};
           }
           return visible?warning(e.event,'TOOL_ID_REUSED_WITH_DIFFERENT_INPUT'):{};
         }
@@ -558,9 +586,12 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         const parentGoal=cfg.safety.sharePlanContext&&cfg.safety.retainPromptText&&snap.goalEligible?snap.goal:'';
         if(secretLike(parentGoal,apiKey)){await store.record('routing_skipped',{reason:'secret_guard'});return visible?warning(e.event,'SECRET_GUARD'):{};}
         // A failed attempt of a plan-less job that no later report has closed: this delegation may be that job again.
+        // Only a failure that says in a few words what the job was (every failure filed since delegations carry a
+        // label does). Without it the judge took unrelated new work for the unfinished job: 9 of 10 times in the
+        // Jev-only measurement of 2026-11-30 (qa/kernel/results/jev-only-eval-20261130).
         let openRetry=null;
-        if(!retry&&!step){try{const open=await store.openFailure();if(open&&open.category==='implementation')openRetry=open;}catch{/* routing goes on without it */}}
-        const state={retry,...(openRetry?{unfinished:{attempts:openRetry.count,...(openRetry.label?{description:openRetry.label}:{})},description:d.label}:{}),task:redact(d.text,cfg.maxTaskChars),native_role:d.kind,documents:docs,revision,
+        if(!retry&&!step){try{const open=await store.openFailure();if(open&&open.category==='implementation'&&open.label)openRetry=open;}catch{/* routing goes on without it */}}
+        const state={retry,...(openRetry?{unfinished:{attempts:openRetry.count,description:openRetry.label,...(openRetry.targets?.length?{targets:openRetry.targets}:{}),...(openRetry.brief?{brief:openRetry.brief}:{})},description:d.label}:{}),task:redact(d.text,cfg.maxTaskChars),native_role:d.kind,documents:docs,revision,
           promptRevision:routeGoal,...(plan?{plan:plan.context,planRevision:plan.revision}:{}),
           ...(parentGoal?{parentGoal}:{})};
         const judges=kernel();
@@ -616,8 +647,14 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         // there is nothing to change, so nothing is returned (an unchanged updatedInput would only invite the
         // host's refusal round). The route is stored, so the call is checked like any routed call.
         const asIssued=stripped&&canRewrite&&outputHash===inputHash;
+        // The files and code names the task names, and the start of its brief, kept in case it fails: the
+        // continuation judge tells another attempt from a similar job by them (questions.mjs, continuation-eval).
+        const targets=taskTargets(d.text).filter(x=>!secretLike(x,apiKey));
+        const brief=redact(d.text,BRIEF_CHARS);
         if(asIssued)output={};
-        await store.putTask(e.tool_use_id,{inputHash,outputHash,policy,stamp,route,label:d.label,...(skillsText?{skillsText}:{}),...(stripped?{stripped:true}:{}),...(asIssued?{asIssued:true}:{})});
+        const continuedFrom=route.continued&&openRetry?.label?openRetry.label:null;
+        if(continuedFrom)output=withNotice(output,continuedNotice(continuedFrom,route));
+        await store.putTask(e.tool_use_id,{inputHash,outputHash,policy,stamp,route,label:d.label,...(targets.length?{targets}:{}),...(brief&&!secretLike(brief,apiKey)?{brief}:{}),...(continuedFrom?{continuedFrom}:{}),...(skillsText?{skillsText}:{}),...(stripped?{stripped:true}:{}),...(asIssued?{asIssued:true}:{})});
         // Lets a later call with this returned input be recognised under its new tool_use_id (claimReissue, rewriteOrigin).
         if(canRewrite&&(outputHash!==inputHash||asIssued)){try{await store.noteRewrite(outputHash,e.tool_use_id);}catch{/* without the index the next call with this input is routed again, on the text in front of its packet */}}
         await recordSkills(injected);
@@ -658,7 +695,7 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         if(decision.apply!==false){
           const category=decision.response.answers.failure.choice;
           const prior=e.tool_use_id?await store.getTask(e.tool_use_id):null;
-          await store.record('failure',{category,taskId:e.tool_use_id||null,taskSignature:prior?.route?.taskSignature||null,...(prior?.label?{label:prior.label}:{}),profileId:prior?.route?.profile||null},e.tool_use_id||null);
+          await store.record('failure',{category,taskId:e.tool_use_id||null,taskSignature:prior?.route?.taskSignature||null,...(prior?.label?{label:prior.label}:{}),...(prior?.targets?{targets:prior.targets}:{}),...(prior?.brief?{brief:prior.brief}:{}),profileId:prior?.route?.profile||null},e.tool_use_id||null);
           if(category==='implementation')await observe(e.tool_use_id,prior,false);
           return visible?contextOutput(e.event,`Jev failure category: ${category}. Native Main must decide the next step using the actual error. No automatic retry, respawn, or permission escalation was performed.`):{};
         }
@@ -672,7 +709,12 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
     return {};
   }catch(error){
     const code=errorCode(error);
-    try{await store.record('hook_error',{code,event:e.event,tool:e.tool_name||null});}catch{}
+    // A workspace snapshot that gave up says how big the tree was and where, so the cause can be found from state.
+    const raw=error?.detail,detail=raw&&typeof raw==='object'&&Number.isInteger(raw.limit)?{limit:raw.limit,
+      reason:['entries','time'].includes(raw.reason)?raw.reason:null,entries:Number.isInteger(raw.entries)?raw.entries:null,
+      largestTopLevelEntries:Number.isInteger(raw.largestTopLevelEntries)?raw.largestTopLevelEntries:null,
+      largestTopLevel:typeof raw.largestTopLevel==='string'&&/^[\w.\- ]{1,64}$/.test(raw.largestTopLevel)?raw.largestTopLevel:null}:null;
+    try{await store.record('hook_error',{code,event:e.event,tool:e.tool_name||null,...(detail?{detail}:{})});}catch{}
     if(cfg.mode==='controller'&&e.event==='PreToolUse'&&controllerManagedTool(e))
       return denyOutput(`Controller unavailable (${code}); no fallback worker or Main work authorized. Fix hook health or explicitly change mode.`);
     if(active&&runtime==='claude'&&e.event==='PreToolUse'&&e.tool_name==='Workflow'&&cfg.safety.workflowPolicy==='block')

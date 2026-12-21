@@ -100,7 +100,7 @@ test('default kernel config leaves a routed delegation exactly as before', async
   assert.equal(judge.count, 2); // classification + profile selection, nothing else
 
   const task = await store(f).getTask('tool-1');
-  assert.deepEqual(Object.keys(task).sort(), ['inputHash', 'label', 'outputHash', 'policy', 'route', 'stamp']);
+  assert.deepEqual(Object.keys(task).sort(), ['brief', 'inputHash', 'label', 'outputHash', 'policy', 'route', 'stamp']);
   const e = eventInput(raw, 'claude');
   assert.deepEqual(out, rewrite(e, delegation(e), task.route, routeContext(task.route, f.config), f.config));
   assert.equal(out.hookSpecificOutput.updatedInput.prompt, TASK + '\n\n' + routeContext(task.route, f.config));
