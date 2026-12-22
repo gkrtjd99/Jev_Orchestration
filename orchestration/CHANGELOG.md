@@ -1,3 +1,38 @@
+# 미릴리스 — 3.3.0 이후 변경, 2026-12-22
+
+3.3.0 이후 2026-11-27부터 2026-12-22까지의 커밋입니다. 아직 버전 번호가 없고 `package.json`은 3.3.0입니다.
+
+**기본 registry를 runtime마다 네 계층과 effort 사다리로 바꿨습니다(2026-11-27~30).** effort는 작업마다 고르지 않습니다. 모델마다 시작 effort가 하나이고, 실패한 시도는 같은 모델의 다음 effort로, 사다리가 끝나면 다음 계층 모델의 시작 effort로 올라갑니다.
+
+달라지는 것:
+
+- 기본 registry(`src/catalog.mjs`, revision `effort-ladder-2026-11-27`)는 runtime마다 micro·light·standard·strategic 네 계층입니다. Claude는 `claude-haiku-5-5`·`claude-sonnet-5-5`·`claude-opus-5-5`·`claude-fable-5-2`, Codex는 `gpt-6-luna`·`gpt-6.1-terra`·`gpt-6.2-sol`·`gpt-6.2-astra`입니다. 3.3.0에서 Codex light였던 `gpt-6-luna`는 micro가 됐습니다.
+- 사다리: micro는 Haiku `xhigh`, Luna `max` 한 단계뿐입니다. light는 Sonnet `high`→`xhigh`→`max`, Terra `xhigh`→`max`입니다. standard는 `high`→`xhigh`, strategic은 `medium`→`high`→`xhigh`입니다.
+- 3.3.0의 "light는 `xhigh`·`max`로만" 중 Claude light는 바뀌었습니다. 2026-11-29부터 Sonnet은 다시 `high`로 시작합니다. 같은 날 Terra 사다리에서 `ultra` 단계를 뺐습니다. 설치기의 `LIGHT_EFFORT_BELOW_XHIGH` 알림은 이 시작점을 따라, Claude light가 `high`보다 낮거나 Codex light가 `xhigh`보다 낮은 effort를 선언할 때만 나옵니다.
+- 기본 routing(2026-11-29): 첫 시도에서 standard 이상으로 고른 위임은 라우팅하지 않고 native 호출 그대로 둡니다(`optimization.keepNativeFrom`, 기본 `standard`, env `JEV_KEEP_NATIVE_FROM`, `off`로 끔). 재시도는 계속 라우팅합니다. 판정이 확실하지 않다는 이유로 계층을 올리지 않습니다(`optimization.raiseOnUncertainty`, 기본 `false`). 관측에 따라 시작 계층을 옮기는 `optimization.adaptive.mode`는 기본 `off`이고(env `JEV_ADAPTIVE_MODE`), 계층 사이를 고르는 두 번째 판정(`jevSelectProfile`)은 2026-11-27부터 기본 `false`입니다(3.3.0은 `true`).
+- 실패한 일 이어 받기: 열린 실패 시도에 그 일의 설명이 기록돼 있으면, 분류 요청에 이 위임이 그 일의 다른 시도이거나 나머지인지 묻는 질문 두 개를 더합니다. 두 답의 평균(`continuationScore`)이 0.7 이상이면 그 작업의 재시도로 라우팅·기록하고 Main에게 한 줄로 알립니다. `supervisor.outcome` 지점이 `active`이고 이어 받은 위임의 보고가 원래 일의 목표를 보여 주지 못하면(0.3 미만) 실패는 열린 채로 남고 Main에게 알립니다.
+- 판정 질문: 계층 질문은 hard·sensitive·trivial·missing 네 개의 예/아니오 질문이 됐고, 보고 판정은 finished·blocked·reframe 세 개의 예/아니오 질문이 됐습니다. missing 질문은 worker의 접근 권한을 판단하지 않습니다.
+- 계획과 보고: 첫 prompt 알림이 Main에게 일의 크기에 맞는 가장 얕은 구조를 쓰라고 알립니다. 작은 답은 직접 하고, worker 하나로 끝나는 일은 계획 없이 위임하고, 여러 부분이 있는 일은 먼저 계획을 맡긴 뒤 단계마다 위임합니다. `safety.sharePlanContext`(env `JEV_SHARE_PLAN_CONTEXT`, 기본 `false`)가 켜져 있으면, `routing-plan.json`의 `steps`(하위 단계는 한 단계까지)와 위임의 `JEV-STEP: <id>` 줄로 보고를 그 단계의 목표에 맞춰 판정하고 실패를 단계에 기록합니다. worker 보고가 `<task-notification>` prompt나 `SubagentHandback`으로 늦게 도착해도 판정해 Main에게 전합니다(`src/kernel/notification.mjs`, `src/kernel/handback.mjs`). 보고 판정은 모두 `supervisor.outcome` 지점이 켜져 있을 때만 돕니다(기본 `off`, env `JEV_SUPERVISOR_MODE`). 실패 기록과 Main 알림은 `active`일 때만 합니다. host의 기본 `claude` agent type은 general-purpose처럼 라우팅합니다.
+
+**workspace fingerprint가 프로젝트의 git ignore 규칙을 따릅니다(2026-12-21).** 이전에는 항목 2,500개, symlink 하나, 2 MB가 넘는 파일 하나, 해시한 양 16 MB 중 하나에만 걸려도 fingerprint를 보류했고 `.gitignore`를 읽지 않았습니다. 그래서 무시된 큰 폴더가 있는 프로젝트는 대부분의 위임에서 라우팅을 잃었습니다.
+
+- 걷기는 git이 무시하는 것을 뺍니다. git을 실행하지 않고 `src/ignore.mjs`가 프로젝트의 `.gitignore` 파일들, 저장소 최상위와 프로젝트 사이 폴더의 `.gitignore`, `info/exclude`, `core.ignorecase`·`core.precomposeunicode`를 읽습니다. 바깥 규칙이 프로젝트 자체를 무시하면 그 규칙은 쓰지 않습니다. 사용자 전역 excludes 파일(`core.excludesFile`)은 읽지 않습니다.
+- symlink는 따라가지 않고 대상 문자열을 fingerprint에 넣습니다. 2 MB가 넘는 파일과 16 MB를 해시한 뒤의 파일은 내용 대신 크기와 수정 시각으로 기록합니다.
+- 항목이 20,000개를 넘거나 걷기가 2초를 넘을 때만 보류합니다(`WORKSPACE_SNAPSHOT_LIMIT`). 이때 `hook_error` 기록에 이유(`entries`·`time`), 한도, 가장 큰 최상위 폴더가 남습니다.
+
+**Codex 위임(2026-12-21).**
+
+- `spawn_agent`의 brief가 암호화된 토큰이면(`gAAAAA`로 시작하는 토큰, 또는 base64url 문자만으로 된 120자 이상의 문자열) 라우팅하지 않고 그대로 둡니다(`ENCRYPTED_CODEX_BRIEF_PRESERVED`). judge는 그 brief를 읽을 수 없고, 이전 rewrite는 `message`에 route 알림을 붙여 토큰을 깨뜨렸습니다.
+- Codex rewrite는 `model`과 `reasoning_effort`만 바꿉니다. `message`와 `agent_type`은 그대로이고, worker에게 갈 수 없는 routing context는 Main의 context로 줍니다. Codex worker에는 skill 블록을 붙이지 않습니다.
+- opt-in 플래그 세 개를 추가했습니다. 모두 기본 `false`이고 값은 `true`|`false`입니다.
+  - `JEV_CODEX_MAIN_MODEL_CEILING`(`safety.codexMainModelCeiling`): Codex 위임의 후보와 명시한 worker 모델을 요청한 Main 모델의 계층 이하로 제한합니다. 더 높거나 비교할 수 없는 worker 모델, 그리고 Codex가 현재 모델을 알리지 않은 호출은 거부합니다. 이 검사는 `mode`, 프로젝트 허용 목록, egress 검사보다 먼저 돌고, 암호화된 brief의 호출에도 적용됩니다.
+  - `JEV_CODEX_TRUSTED_PROJECTS`(`safety.codexTrustedProjects`): Codex 홈의 `config.toml`에서 `trust_level = "trusted"`인 project를 허용 목록 밖에서도 프로젝트로 인정합니다. `JEV_ALLOW_EGRESS=true`일 때만 씁니다. `config.toml`은 격리된 `python3 -I`의 `tomllib`로 읽고(`src/codex-projects.mjs`), 읽지 못하면 인정하지 않습니다. python 경로는 `safety.codexTrustPython`(절대 경로)으로 바꿀 수 있습니다.
+  - `JEV_CODEX_SOL_ASTRA_ESCALATION`(`safety.codexSolAstraEscalation`): model ceiling이 켜져 있을 때만 씁니다. standard로 confirmed된 Sol Main이 strategic으로 confirmed된 Astra를 명시해 위임하면, Codex session 기록에서 같은 turn이 5분을 넘었고 실패한 명령 실행이나 파일 변경이 있을 때 허용합니다(`src/codex-escalation.mjs`). 조건을 못 채우면 거부합니다. 허용한 호출은 바꾸지 않고, `mode`가 `off`가 아니고 허용 목록 안 프로젝트면 session 기록에 `codex_astra_escalation`을 남깁니다.
+
+**긴 지시는 비밀값을 가린 앞부분으로 판정합니다(2026-12-22).** `maxTaskChars`(기본 6,000자)를 넘는 지시는 이전에는 판정하지 않고 보류했습니다(`task_exceeds_safe_classification_budget`). 이제 가린 지시의 앞부분을 줄이나 단어 경계에서 자르고, 전체 몇 자 중 몇 자를 보냈는지 한 줄을 붙여 judge에게 보냅니다. 길이도 가린 뒤의 텍스트로 잽니다. 잘린 지시는 complexity가 `small`이면 `bounded`(reasoning `routine`)로 올리므로 micro 계층과 기계적 작업 경로를 열지 않습니다. 한 계층 낮은 adaptive 시작과 skill 라우팅도 쓰지 않습니다. route에는 `briefTruncated: {shown, total}`을 기록합니다.
+
+검증 범위: 2026-12-22 `npm test` 778/778, `npm run check` 93개 모듈이 통과했습니다. mock judge와 로컬 fixture로 돌린 계약 검사입니다.
+
 # 3.3.0 — light는 xhigh·max로만 요청, 2026-11-26
 
 **기본 registry의 light 슬롯에서 `high` 프로필을 없앴습니다.** light의 `effortByIntent`가 `{brief:'high', balanced:'xhigh', deep:'xhigh', exhaustive:'max'}`에서 `{brief:'xhigh', balanced:'xhigh', deep:'xhigh', exhaustive:'max'}`로 바뀌어 `supportedEfforts`는 `['xhigh','max']`입니다. Claude(`claude-sonnet-5`)와 Codex(`gpt-6-luna`) 모두 같습니다. 이유: 낮은 비용의 모델을 낮은 effort로 돌리면 훨씬 약한 다른 모델처럼 동작하므로, 낮은 비용의 모델은 항상 가장 높은 effort들로만 씁니다. micro, standard, strategic 슬롯과 "위험이 normal이 아니거나, 불확실하거나, 리뷰이거나, 넓은 구현이면 최소 standard" 규칙은 그대로입니다.
@@ -14,6 +49,8 @@
 기본 동작 비교(`npm run compare:default`): 두 트리를 **기준(kernel 이전) 트리의 기본 registry**로 돌리도록 바꿨고, 두 기본 registry의 차이는 `defaultRegistryDifferences`로 따로 출력합니다. 이 방식으로 hook 출력 168개·judge 호출 21건 일치, 차이 0건입니다. registry 차이는 light 항목의 4줄뿐이고 테스트가 그 4줄과 정확히 같은지 검사합니다. registry를 고정하지 않으면 168개 중 14곳이 다릅니다(`judged` 설정의 위임 `PreToolUse`와 재호출: 프로필 judge에 보내는 light 후보의 `deliberationIntents`, 그리고 registry fingerprint가 들어가는 `decisionId`. 고른 프로필은 같음). 자세한 내용은 `docs/KERNEL.ko.md`의 "기본 동작 비교"에 있습니다.
 
 검증 범위: mock judge와 로컬 fixture로 돌린 계약 검사입니다. light `xhigh`가 light `high`보다 실제 작업에서 나은지, 비용·시간이 얼마나 느는지는 **측정하지 않았습니다**.
+
+이후 변경: 2026-11-27부터 기본 registry는 effort 사다리를 쓰고, 2026-11-29부터 Claude light(Sonnet)는 다시 `high`로 시작합니다. 위의 미릴리스 항목을 보세요.
 
 # 3.2.0 — decision kernel, skill routing, advisory supervisor, 2026-11-25
 

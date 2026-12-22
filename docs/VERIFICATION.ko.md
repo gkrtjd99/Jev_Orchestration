@@ -2,9 +2,9 @@
 
 ## 세 단계는 다른 주장입니다
 
-1. **Unit/contract:** 2026-09-26 현재 오케스트레이션 Node 테스트 **395/395**, 검증기 자기 테스트 **72/72**와 `npm run check`의 **46개 모듈** 통과를 확인했습니다. 코드의 분기·구조·모의 서버 계약을 검사합니다. 모델 판단 정확도가 아닙니다.
+1. **Unit/contract:** 2026-12-22 기록으로 오케스트레이션 Node 테스트 **778/778**과 `npm run check`의 **93개 모듈**이 통과했습니다. 검증기 자기 테스트 **72/72**는 2026-09-26 기록입니다. 그 뒤 테스트와 모듈이 바뀔 수 있으므로 최신 수치는 `bash scripts/test-all.sh` 출력으로 확인하세요. 코드의 분기·구조·모의 서버 계약을 검사합니다. 모델 판단 정확도가 아닙니다.
 2. **Independent offline black box:** verifier는 SUT 소스를 import하지 않고 공개 installer와 stdin hook을 호출합니다. 합성 TypeSafe 응답, 임시 HOME, 원본 source hash를 사용합니다. 별도 acceptance suite는 올바른 reference를 통과시키고 깨진 stub을 거부합니다.
-3. **Real native comparison:** 실제 TypeSafe·Claude 계정과 격리된 프로젝트에서 한 과제의 고정/자연 위임을 각 2쌍 비교했습니다. Codex 0.156.1에서는 새 협업 spawn 이름과 Jev 판단을 권고 모드로 관측했습니다. Claude의 개별 route→child 모델은 관측했습니다. 후속 유지보수 3쌍·웹 1쌍의 child `.jsonl` 최상위 assistant 이벤트에서는 **2/4쌍의 CLI typed effort `high→xhigh`**가 확인됐지만, 제공자 내부 연산량이나 그 변경의 인과적 품질 효과는 관측되지 않았습니다. 원래 채점 계약의 결함과 작은 표본 때문에 품질·비용 우위는 판정하지 않습니다. [실험·사후 재채점 상세](../reports/PLAN_ROUTING_COMPARISON_20260925.md).
+3. **Real native comparison:** 실제 TypeSafe·Claude 계정과 격리된 프로젝트에서 한 과제의 고정/자연 위임을 각 2쌍 비교했습니다. Codex 0.156.1에서는 새 협업 spawn 이름과 Jev 판단을 권고 모드로 관측했습니다. Claude의 개별 route→child 모델은 관측했습니다. 후속 유지보수 3쌍·웹 1쌍의 child `.jsonl` 최상위 assistant 이벤트에서는 **2/4쌍의 CLI typed effort `high→xhigh`**가 확인됐지만([판단 경계 감사](../reports/DECISION_AUDIT_20260925.md)), 제공자 내부 연산량이나 그 변경의 인과적 품질 효과는 관측되지 않았습니다. 원래 채점 계약의 결함과 작은 표본 때문에 품질·비용 우위는 판정하지 않습니다. [고정/자연 위임 비교·사후 재채점 상세](../reports/PLAN_ROUTING_COMPARISON_20260925.md). 이 비교 보고서의 네 route에서는 child effort가 관측되지 않았습니다.
 
 `PASS`, `FAIL`, `BLOCKED`, `INCONCLUSIVE`, `NOT_RUN`을 구분합니다. [2026-09-26 독립 offline 공개 요약](../reports/controller-offline-20260926-final/report.ko.md)는 격리된 HOME의 공개 설치·두 runtime의 이전 라우팅 계약·고장 시 fallback·8개 손상 fixture 거부·SUT 원본 불변을 PASS로 기록합니다. `live_stages=NOT_RUN`이며 새 controller의 품질을 채점하지 않습니다. 공개 요약은 마지막 controller 수용 순서·observer 수정 **이전의 보존 스냅샷**입니다. 이후 전체 offline suite를 임시 비공개 출력에 다시 실행해 exit 0을 확인했지만 원본 JSON을 소급 교체하지 않습니다. offline exit 0은 전체 제품 성능 인증이 아닙니다. 통계 코드의 합성 테스트는 라우터가 우수하다는 근거가 아닙니다.
 
@@ -18,13 +18,13 @@ python3 verification/verify.py --self-test --sut ./orchestration
 python3 verification/verify.py --suite offline --sut ./orchestration --out /tmp/jev-independent-offline
 ```
 
-첫 명령은 별도의 빈 HOME과 제한된 env에서 실행해 사용자 키·모델 override를 테스트에 상속하지 않습니다. asdf Node shim은 격리 HOME에서 동작하지 않으므로 설치된 Node의 실제 실행 파일을 찾아 PATH에 앞세우고, Python 3.11+ interpreter를 선택합니다. macOS의 `/tmp`·`/private/tmp` 별칭은 물리 경로 `TMPDIR`로 통일합니다. 단계별 명령에는 같은 PATH·TMPDIR 조건을 적용해야 합니다. interpreter와 git가 없으면 실패 또는 BLOCKED이며 통과로 바꾸지 않습니다.
+첫 명령은 별도의 빈 HOME과 제한된 env에서 실행해 사용자 키·모델 override를 테스트에 상속하지 않습니다. asdf Node shim은 격리 HOME에서 동작하지 않으므로 설치된 Node의 실제 실행 파일을 찾아 PATH에 앞세우고, Python 3.11+ interpreter를 선택합니다. macOS의 `/tmp`·`/private/tmp` 별칭은 물리 경로 `TMPDIR`로 통일합니다. 단계별 명령에는 같은 PATH·TMPDIR 조건을 적용해야 합니다. interpreter와 git가 없으면 실패 또는 BLOCKED이며 통과로 바꾸지 않습니다. Python 3.11+을 찾지 못하면 exit 2로 끝납니다. `qa/kernel/cost-exp`·`cell-exp` 테스트는 비공개 task set 2 자료가 있을 때만 실행합니다. 이 검사는 스크립트의 마지막 단계입니다. 공개 checkout에서는 이 검사를 건너뛰고 `SKIPPED`를 출력합니다. 앞 단계가 모두 통과했다면 스크립트는 exit 0으로 끝나지만, 건너뛴 검사는 통과로 세지 않습니다([qa/kernel/PRIVATE.ko.md](../qa/kernel/PRIVATE.ko.md)).
 
-검증기와 SUT는 형제 폴더여야 합니다. SUT 내부에 verifier를 넣어 자기 소스를 검사하는 구조는 허용하지 않습니다. 결과 폴더도 SUT 밖이어야 합니다. 오케스트레이션의 unit test·optimizer score·모의 PASS 문구는 black-box 판정에 사용하지 않습니다.
+검증기와 SUT는 서로 겹치지 않는 폴더여야 합니다. 같은 폴더이거나 한쪽이 다른 쪽 안에 있으면 거부합니다. SUT 내부에 verifier를 넣어 자기 소스를 검사하는 구조는 허용하지 않습니다. 결과 폴더도 SUT 밖이어야 하고 검증기 루트 자체여서는 안 되며, 비어 있지 않은 결과 폴더는 덮어쓰지 않습니다. 오케스트레이션의 unit test·optimizer score·모의 PASS 문구는 black-box 판정에 사용하지 않습니다.
 
 ## 훅 없는 ultracode 계획 보조의 별도 검사
 
-[`jev-plan`](ULTRACODE.ko.md)은 기존 hook/controller와 다른 경로입니다. `orchestration/test/ultracode-advisor.test.mjs`와 `ultracode-boundaries.test.mjs`의 **151개** 로컬 검사 및 실제 CLI `--help`·`--dry-run` 실행은 입력·동의·후보·typed 권고·fallback 경계를 검증합니다. 2026-09-26 macOS 실행에서 fail/skip/cancel은 모두 0이었으며, hardlink/Unicode/firmlink 별칭, 키 교체·동시 요청 cap, provider cache 팽창, 안전한 손상 상태의 원본 보존, HTTP 429의 끝나지 않는 body를 취소한 실제 CLI 종료도 검사했습니다. OS별 별칭을 제공하지 않는 환경에서는 해당 회귀가 명시적으로 skip되며 통과로 세지 않습니다. 오류 body 취소 한 줄만 제거한 저장소 밖 복사본에서는 같은 실제 CLI 종료 회귀가 예상대로 실패(exit 1)하는 것도 확인했습니다. 이는 회귀의 검출력 검사이며 실모델 성능 비교가 아닙니다.
+[`jev-plan`](ULTRACODE.ko.md)은 기존 hook/controller와 다른 경로입니다. `orchestration/test/ultracode-advisor.test.mjs`와 `ultracode-boundaries.test.mjs`의 **151개** 로컬 검사(2026-09-26 기록; 이후 테스트 파일이 바뀌었으므로 현재 개수는 `orchestration/`에서 `node --test test/ultracode-advisor.test.mjs test/ultracode-boundaries.test.mjs` 출력으로 확인) 및 실제 CLI `--help`·`--dry-run` 실행은 입력·동의·후보·typed 권고·fallback 경계를 검증합니다. 2026-09-26 macOS 실행에서 fail/skip/cancel은 모두 0이었으며, hardlink/Unicode/firmlink 별칭, 키 교체·동시 요청 cap, provider cache 팽창, 안전한 손상 상태의 원본 보존, HTTP 429의 끝나지 않는 body를 취소한 실제 CLI 종료도 검사했습니다. OS별 별칭을 제공하지 않는 환경에서는 해당 회귀가 명시적으로 skip되며 통과로 세지 않습니다. 오류 body 취소 한 줄만 제거한 저장소 밖 복사본에서는 같은 실제 CLI 종료 회귀가 예상대로 실패(exit 1)하는 것도 확인했습니다. 이는 회귀의 검출력 검사이며 실모델 성능 비교가 아닙니다.
 
 합성 HTTP 서버의 성공은 실제 Jev 판단의 정확도나 Workflow 적용·산출물 품질을 입증하지 않습니다. 얇은 지침의 크기·링크·frontmatter 검사도 호스트가 실제로 지침을 로드했다는 증거가 아닙니다.
 
@@ -78,6 +78,8 @@ native / hooks-off / shadow / active와 지원되는 경우 ultracode를 같은 
 
 ## Claude Workflow 정책의 별도 계약
 
-`JEV_WORKFLOW_POLICY=warn` 기본값과 명시적인 Claude `active`/`block`을 분리해 검사합니다. 명시 정책은 이름 있는 workflow를 포함한 **모든** `Workflow` `PreToolUse`의 `deny`, Jev 요청 0, 상태 기록 실패 시에도 `deny`를 기대합니다. `off`/`shadow`/`advisory`, 허용 프로젝트 밖, `PostToolUse`는 거부하지 않아야 합니다. 그다음 **별개로 생성한** native `Agent` 호출의 `updatedInput`을 검사하되, 거부 자체를 Main의 자동 재위임으로 세지 않습니다. 설치된 훅에 JSON stdin을 넣는 CLI 검사는 내부 함수를 import하지 않는 경계 검사입니다. 잘못된 설정은 훅 exit 1과 빈 출력으로 종료될 수 있으므로 deny로 간주해서는 안 됩니다.
+`JEV_WORKFLOW_POLICY`의 기본 `warn`, Claude `active` 모드의 `block`, 그리고 `route`를 분리해 검사합니다. `block`은 이름 있는 workflow를 포함한 **모든** `Workflow` `PreToolUse`의 `deny`, Jev 요청 0, 상태 기록 실패 시에도 `deny`를 기대합니다. `off`/`shadow`/`advisory`, 허용 프로젝트 밖, `PostToolUse`는 거부하지 않아야 합니다. 그다음 **별개로 생성한** native `Agent` 호출의 `updatedInput`을 검사하되, 거부 자체를 Main의 자동 재위임으로 세지 않습니다. 설치된 훅에 JSON stdin을 넣는 CLI 검사는 내부 함수를 import하지 않는 경계 검사입니다. 잘못된 설정은 훅 exit 1과 빈 출력으로 종료될 수 있으므로 deny로 간주해서는 안 됩니다.
 
-2026-09-25의 이전 실제 계정 비교는 이 새 정책을 사용하지 않았습니다. 새 정책의 독립 시험과 실제 ultracode 재위임·child model/effort·결과 품질 차이는 별개 판정으로 기록해야 합니다. 테스트가 실행되지 않았다면 기존 222/54/31이라는 과거 수치를 새 정책의 통과 결과로 옮기지 않습니다.
+`route`는 `orchestration/test/workflow-route.test.mjs`에서 따로 검사합니다. 배정 없는 `agent()`와 설치되지 않은 프로필의 거부, 모두 배정된 스크립트의 무변경 통과, 저장된 Workflow·읽을 수 없는 스크립트·hook 오류의 무변경 통과, Claude `active`의 `PreToolUse`이고 전송 동의가 있을 때만 적용되는지, `bin/jev-route.mjs`의 배정이 같은 세션의 native `Agent` 호출과 같은 경로로 판단되는지를 봅니다. 실제 Workflow 실행에서 `agentType`이 그 프로필의 모델로 실행되는지는 이 오프라인 검사로 입증되지 않습니다.
+
+2026-09-25의 이전 실제 계정 비교는 이 새 정책을 사용하지 않았습니다. 새 정책의 독립 시험과 실제 ultracode 재위임·child model/effort·결과 품질 차이는 별개 판정으로 기록해야 합니다. 테스트가 실행되지 않았다면 2026-09-25 기록의 오케스트레이션 테스트 222/222, 검증기 자기 테스트 54/54, 독립 offline 31 PASS / 1 NOT_RUN([당시 검증 기록](../reports/VERIFICATION.md))이라는 과거 수치를 새 정책의 통과 결과로 옮기지 않습니다.

@@ -14,6 +14,8 @@ hook의 모든 판단은 `src/kernel/`의 decision kernel을 지나갑니다. �
 | `src/kernel/judges.mjs`, `answers.mjs` | OpenAI Decisions·로컬 judge, 답 검증 |
 | `src/kernel/skills.mjs` | skill 카탈로그, BM25, 선택, 주입 블록 |
 | `src/kernel/supervisor.mjs` | worker 보고에 대한 조언 |
+| `src/kernel/handback.mjs`, `notification.mjs` | 늦게 도착한 worker 보고(`SubagentHandback`, `<task-notification>` prompt)를 확인하고, 그 판정을 Main에 전달 |
+| `src/kernel/observations.mjs` | 결과 수집기(`src/collector.mjs`)의 위임 관측 기록 (hash·숫자·boolean·enum·검증된 식별자만 저장) |
 | `src/kernel/log.mjs`, `calibration.mjs` | decision log와 calibration 지표 |
 | `scripts/skills.mjs` | skill 카탈로그·선택·why-not 조회 (worker를 시작하지 않음) |
 | `scripts/decisions.mjs` | decision log 조회(`show`), 라벨(`label`), calibration 보고(`report`) |

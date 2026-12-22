@@ -17,6 +17,22 @@ export function finalizeRoute(profile,features,docs,result,config,extra={}) {
     proposed:{model:profile.model,effort:profile.effort},effective:{status:'not_observed'},
     registryFingerprint:registryFingerprint(config.registry),routerVersion:ROUTER_VERSION,...extra};
 }
+/** The brief the judge reads. Up to maxTaskChars it is the whole brief (credentials redacted). A longer brief is
+ * judged on its head, cut at a line or word break, followed by one line that says how much was left out. Before
+ * 2026-12-22 such a brief was not judged at all: 76 of 142 deferred delegations were deferred for length alone. */
+export function classificationBrief(text,max){
+  // Redaction can lengthen or shorten the brief, so the limit is checked on the redacted text, the one the judge
+  // reads; the counts in the note and in the route are of that text too.
+  const redacted=redact(text,Infinity);
+  if(redacted.length<=max)return {task:redacted,truncated:null};
+  const note=n=>`\n\n[Brief cut here: the first ${n} of ${redacted.length} characters are shown; the rest was not sent.]`;
+  let head=redacted.slice(0,Math.max(0,max-note(redacted.length).length));
+  if(/[\ud800-\udbff]$/.test(head))head=head.slice(0,-1); // never half a surrogate pair
+  const brk=Math.max(head.lastIndexOf('\n'),head.lastIndexOf(' '));
+  if(brk>=head.length-200&&brk>0)head=head.slice(0,brk);
+  head=head.trimEnd();
+  return {task:head+note(head.length),truncated:{shown:head.length,total:redacted.length}};
+}
 /** From this probability on, a delegation is taken as the continuation of the open failed attempt. */
 export const CONTINUATION_MIN=0.7;
 /** The judge's probability that a delegation continues the open failed attempt: the mean of the two continuation
@@ -28,7 +44,8 @@ export function continuationScore(answers){
 }
 export async function routeTask({state,docs,delegation,config,runtime,project,client,scope,evidence:providedEvidence,step=null,openRetry=null,observed:providedObserved=null,explore=true}) {
   const began=performance.now();
-  if(delegation.text.length>config.maxTaskChars)return {deferred:true,reason:'task_exceeds_safe_classification_budget',stageCount:0};
+  // A brief over maxTaskChars is judged on its head (classificationBrief); the route records that it was cut.
+  const {truncated}=classificationBrief(delegation.text,config.maxTaskChars);
   // A decision kernel exposes per-point judges; a plain client answers every point itself.
   const classifier=client.forPoint?.('delegation.classify')??client;
   const selectorJudge=client.forPoint?.('delegation.profile')??client;
@@ -42,6 +59,9 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
   // A shadow point is logged only: its answer must not steer a native call.
   if(classify.apply===false)return {deferred:true,reason:'classification_point_shadow_only',stageCount:1};
   const features=taskFeatures(classify.response,delegation,config);
+  // A brief too long to show whole is not a trivial task, whatever its start looks like: it does not open the
+  // cheapest tier or the mechanical fast path.
+  if(truncated&&features.complexity==='small'){features.complexity='bounded';features.reasoning='routine';}
   // Missing information is not cured by spending more on a model.
   if(features.information==='missing'&&!features.informationUnclear)return {deferred:true,reason:'gather_missing_context',features,stageCount:1};
   const eligibility=eligibleProfiles(config.registry,runtime,features,config,{contextTokens:config.optimization.requiredContextTokens});
@@ -67,7 +87,8 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
     const starts=eligibility.candidates.filter(p=>p.start).sort((a,b)=>a.policyDistance-b.policyDistance);
     // explore=false (a route asked for a Workflow's agent() call): no trial one tier lower, because no report or
     // failure of that agent comes back to correct it. Starts measured from observations still apply.
-    const choice=adaptiveStart({starts,lower:eligibility.lower,features,observed:seen,settings,draw:explore?exploreDraw(delegation.text):1});
+    // A brief judged on its head is never started one tier lower either: the judge did not see all of the work.
+    const choice=adaptiveStart({starts,lower:truncated?null:eligibility.lower,features,observed:seen,settings,draw:explore?exploreDraw(delegation.text):1});
     if(choice.action!=='none'){selected=choice.profile;reason=choice.action;adaptive={action:choice.action,...choice.basis};options.pool=[choice.profile];}
   }
   // optimization.keepNativeFrom: a first attempt whose selected tier is at or above this one is not routed at all.
@@ -85,7 +106,7 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
       const candidates=options.pool.map(p=>({id:p.profileId,model:p.model,backend:p.backend,effort:p.effort,
         role:p.role,slot:p.slot,deliberationIntents:p.intents,capabilitySource:p.capabilitySource,
         availability:p.availability,rubric:candidateRubric(p,features),policyDistance:p.policyDistance,statistics:statistics[p.profileId]||null}));
-      const choice=await selectorJudge.evaluate({task:redact(delegation.text,config.maxTaskChars),features,
+      const choice=await selectorJudge.evaluate({task:classificationBrief(delegation.text,config.maxTaskChars).task,features,
         ...(state.plan?{plan:state.plan,planRevision:state.planRevision}:{}),
         ...(state.parentGoal?{parentGoal:state.parentGoal}:{}),
         objective:config.optimization.objective,recoveryAction:recovery.action,candidates,baseline:options.baseline.profileId,
@@ -115,7 +136,8 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
     // A delegation that names a plan step is filed under the step, so its next attempt is recognised even when the task text or the plan changed.
     taskSignature:step?stepSignature(state.promptRevision,step):continued?openRetry.signature:taskTextSignature(delegation.text),...(step?{step}:{}),...(continued?{continued:true}:{}),...(adaptive?{adaptive}:{}),
     classification:{role:features.role,complexity:features.complexity,reasoning:features.reasoning,information:features.information},
-    candidateIds:options.pool.map(p=>p.profileId),projectHash:hash(project),evaluationContext:config.optimization.evaluationContext});
+    candidateIds:options.pool.map(p=>p.profileId),projectHash:hash(project),evaluationContext:config.optimization.evaluationContext,
+    ...(truncated?{briefTruncated:truncated}:{})});
   route.decisionId=hash({scope,task:state.task,profile:route.profile,registry:route.registryFingerprint,evidence:observed.revision,version:ROUTER_VERSION});
   // Decision-log ids of the judgments behind this route (null: a plain client without a log, or no judgment made).
   // They go into the session's route event only, so the outcome collector can count judge cost per delegation.

@@ -7,7 +7,7 @@ import {defaultRegistry,validateRegistry,profileCatalog,applyModelEnvironment} f
 import {profileDefinitions,assertInstalledProfile} from '../src/profiles.mjs';
 import {taskFeatures,taskClass,eligibleProfiles,optimizeCandidates,summarizeEvidence,wilsonLower} from '../src/optimizer.mjs';
 import {readEvidence,importEvaluations,validateEvaluation} from '../src/feedback.mjs';
-import {routeTask} from '../src/router.mjs';
+import {routeTask,classificationBrief} from '../src/router.mjs';
 import {recoveryCandidates} from '../src/recovery.mjs';
 import {routeQuestions} from '../src/questions.mjs';
 import {handleHook} from '../src/hooks.mjs';
@@ -92,7 +92,62 @@ for(const [label,patch] of [['self scored',{verification:{source:'worker',passed
 
 test('Jev receives separate explicit candidate criteria after classification',async t=>{const f=await fixture(t);const calls=[];const client={async evaluate(s,q){calls.push({s,q});return {response:answer(q),cached:false};}};const o=await handleHook(event(f.project),'claude',{config:f.config,client});assert.ok(o.hookSpecificOutput.updatedInput);assert.equal(calls.length,2);assert.ok(calls[1].s.candidates.every(x=>Object.hasOwn(x,'effort')&&Object.hasOwn(x,'backend')));assert.match(calls[1].q.profile.instructions,/model-specific/);});
 test('missing critical context passes original call with advice instead of buying a larger model',async t=>{const f=await fixture(t),client=mockClient({information:'missing'});const o=await handleHook(event(f.project),'claude',{config:f.config,client});assert.equal(o.hookSpecificOutput.updatedInput,undefined);assert.match(o.hookSpecificOutput.additionalContext,/gather_missing_context/);assert.equal(client.count,1);});
-test('truncated tasks are deferred without sending a misleading partial classifier input',async t=>{const f=await fixture(t),client=mockClient();const e=event(f.project);e.tool_input.prompt='x'.repeat(f.config.maxTaskChars+1);const o=await handleHook(e,'claude',{config:f.config,client});assert.equal(client.count,0);assert.match(o.hookSpecificOutput.additionalContext,/classification_budget/);});
+test('a brief over maxTaskChars is judged on its head, with a note on the cut, and the route records it',async t=>{
+ const f=await fixture(t),seen=[];
+ const client={async evaluate(state,questions){seen.push(state.task);return {response:answer(questions),cached:false};}};
+ const e=event(f.project);const body='Implement the notification toggle. '.repeat(400);
+ e.tool_input.prompt=body;
+ const o=await handleHook(e,'claude',{config:f.config,client});
+ assert.ok(seen.length>=1);
+ for(const task of seen){
+  assert.ok(task.length<=f.config.maxTaskChars,`${task.length}`);
+  assert.ok(body.startsWith(task.slice(0,task.indexOf('\n\n[Brief cut here'))));
+  assert.match(task,new RegExp(`\\[Brief cut here: the first \\d+ of ${body.length} characters are shown; the rest was not sent\\.\\]$`));
+ }
+ assert.ok(o.hookSpecificOutput.updatedInput,'routed, not deferred');
+ const route=(await new SessionStore(f.config,f.project,'claude','session-test').getTask('tool-1')).route;
+ assert.equal(route.briefTruncated.total,body.length);
+ assert.ok(route.briefTruncated.shown<f.config.maxTaskChars);
+});
+test('a cut brief never takes the cheapest tier or the mechanical fast path',async t=>{
+ const f=await fixture(t);
+ const client={async evaluate(state,questions){return {response:answer(questions,{role:'research',complexity:'small',reasoning:'mechanical'}),cached:false};}};
+ const short=event(f.project,'claude',{tool_use_id:'short'});short.tool_input.prompt='Find where the toggle is defined.';
+ const long=event(f.project,'claude',{tool_use_id:'long'});long.tool_input.prompt='Find where the toggle is defined. '.repeat(300);
+ await handleHook(short,'claude',{config:f.config,client});await handleHook(long,'claude',{config:f.config,client});
+ const store=new SessionStore(f.config,f.project,'claude','session-test');
+ const a=(await store.getTask('short')).route,b=(await store.getTask('long')).route;
+ assert.equal(a.classification.complexity,'small');
+ assert.equal(a.tier,'micro');assert.equal(a.decisionReason,'bounded_mechanical_policy_fast_path');
+ assert.equal(b.classification.complexity,'bounded');
+ assert.notEqual(b.decisionReason,'bounded_mechanical_policy_fast_path');
+ assert.notEqual(b.tier,'micro');
+});
+test('a cut brief is not started one tier lower by adaptive exploration',async t=>{
+ const f=await fixture(t);
+ f.config.optimization.adaptive={mode:'active',exploreRate:1,minimumSamples:10,passFloor:0.8,failCeiling:0.5,window:40};
+ const client={async evaluate(state,questions){return {response:answer(questions,{role:'research',complexity:'small',reasoning:'mechanical'}),cached:false};}};
+ const e=event(f.project,'claude',{tool_use_id:'long'});e.tool_input.prompt='Find where the toggle is defined. '.repeat(300);
+ await handleHook(e,'claude',{config:f.config,client});
+ const r=(await new SessionStore(f.config,f.project,'claude','session-test').getTask('long')).route;
+ assert.ok(r.briefTruncated);assert.notEqual(r.tier,'micro');assert.notEqual(r.decisionReason,'exploring_lower_tier');
+});
+test('classificationBrief keeps a short brief whole and cuts a long one at a break',()=>{
+ assert.deepEqual(classificationBrief('short brief',100),{task:'short brief',truncated:null});
+ // Words of 7 letters plus a space: a plain slice at the head length would end inside a word.
+ const long='abcdefg '.repeat(100);const {task,truncated}=classificationBrief(long,200);
+ assert.ok(task.length<=200);assert.equal(truncated.total,800);
+ const head=task.slice(0,task.indexOf('\n\n[Brief cut here'));
+ assert.equal(head.length,truncated.shown);assert.match(head,/(^| )abcdefg$/,'cut at a word break');
+ assert.ok(long.slice(0,200-(task.length-head.length)).length%8!==0,'the naive cut would split a word');
+ // The limit applies to the redacted text: redaction can push a brief over it or bring it back under.
+ const grows='Call with header Bearer ab and retry. '.repeat(5);
+ assert.ok(grows.length<=200&&classificationBrief(grows,200).truncated,'a brief that redaction lengthens past the limit is cut with the note');
+ const shrinks='see jev-'+'a'.repeat(300)+' now';
+ assert.deepEqual(classificationBrief(shrinks,200),{task:'see [REDACTED_KEY] now',truncated:null});
+ const key=classificationBrief('api_key=abcdefgh1234 '+'x '.repeat(200),150).task;
+ assert.ok(!key.includes('abcdefgh1234'));
+});
 test('selector outage retains a valid policy incumbent, not an invented choice',async t=>{const f=await fixture(t);let n=0;const client={async evaluate(s,q){if(n++)throw new Error('test outage');return {response:answer(q),cached:false};}};const o=await handleHook(event(f.project,'codex'),'codex',{config:f.config,client});assert.equal(o.hookSpecificOutput.updatedInput.model,'gpt-6.1-terra');const task=await new SessionStore(f.config,f.project,'codex','session-test').getTask('tool-1');assert.equal(task.route.decisionReason,'selector_unavailable_incumbent');});
 test('low selector confidence retains the incumbent rather than escalating blindly',async t=>{const f=await fixture(t);const client={async evaluate(s,q){return {response:answer(q,q.profile?{profile:Object.keys(q.profile.criteria).at(-2),confidence:.1}:{}),cached:false};}};const o=await handleHook(event(f.project,'codex'),'codex',{config:f.config,client});assert.equal(o.hookSpecificOutput.updatedInput.model,'gpt-6.1-terra');});
 test('Claude uses declared effort frontmatter and never invents a tool effort field',async t=>{const f=await fixture(t);const o=await handleHook(event(f.project),'claude',{config:f.config,client:mockClient()});const input=o.hookSpecificOutput.updatedInput;assert.equal(input.effort,undefined);assert.equal(input.model,undefined);const rec=f.config.installedProfiles.claude[input.subagent_type];assert.match(await fs.readFile(rec.path,'utf8'),/effort: high/);});
