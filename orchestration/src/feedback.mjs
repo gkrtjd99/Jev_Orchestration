@@ -52,24 +52,30 @@ export function validateEvaluation(row,config) {
  * the key: a profile whose definition changed (for one, a changed `resolvesTo` declaration - the profile id
  * stays the same) starts a new unit, so the same tasks can be imported again under the new definition. The rows
  * of the old definition stay in the store as `stale` (evidenceReport) and are never counted. Within one
- * definition a second, different row for the same task is still refused.
+ * definition a second, different row for the same task is still refused. A tools twin (catalog.mjs toolsOf) is
+ * the unit of the profile it belongs to, because the router counts its rows for that profile (optimizer.mjs
+ * summarizeEvidence): a row for the twin and a different row for its profile, of the same task, are refused too.
  */
-const unitKey=r=>hash([r.context,r.projectHash,r.taskId,r.profileId,r.profileFingerprint]);
+const twinBases=config=>new Map(['claude','codex'].flatMap(rt=>profileCatalog(config.registry,rt)).filter(p=>p.toolsOf).map(p=>[p.profileId,p.toolsOf]));
+const unitKey=(r,bases)=>hash([r.context,r.projectHash,r.taskId,bases.get(r.profileId)??r.profileId,r.profileFingerprint]);
 export async function importEvaluations(config,rows,{acceptEvidence=false}={}) {
   assert(acceptEvidence,'EXPLICIT_EVIDENCE_ACCEPTANCE_REQUIRED');
   assert(Array.isArray(rows)&&rows.length>0&&rows.length<=5000,'INVALID_EVIDENCE_BATCH');
   rows.forEach(r=>validateEvaluation(r,config));
   rows=rows.map(r=>stamped(r,config));
   return withLock(evidenceFile(config)+'.lock',async()=>{
-    const old=await readEvidence(config);const map=new Map(old.rows.map(r=>[unitKey(r),r]));let added=0;
+    // Stored rows are written back as they are, even two that now share a unit (a row for a profile and one for its
+    // tools twin, stored before twins shared a unit): a new row is checked against the first of them.
+    const old=await readEvidence(config);const bases=twinBases(config);const map=new Map();const added=[];
+    for(const r of old.rows){const key=unitKey(r,bases);if(!map.has(key))map.set(key,r);}
     for(const row of rows) {
-      const key=unitKey(row),prev=map.get(key);
+      const key=unitKey(row,bases),prev=map.get(key);
       assert(!prev||unstamped(prev)===unstamped(row),'CONFLICTING_EVALUATION_UNIT');
-      if(!prev){map.set(key,row);added++;}
+      if(!prev){map.set(key,row);added.push(row);}
     }
-    assert(map.size<=20000,'EVIDENCE_STORE_LIMIT');
-    const all=[...map.values()];await writeJSON(evidenceFile(config),{schema:1,rows:all});
-    return {added,duplicate:rows.length-added,total:all.length,revision:hash(all)};
+    const all=[...old.rows,...added];
+    assert(all.length<=20000,'EVIDENCE_STORE_LIMIT');await writeJSON(evidenceFile(config),{schema:1,rows:all});
+    return {added:added.length,duplicate:rows.length-added.length,total:all.length,revision:hash(all)};
   });
 }
 
@@ -85,6 +91,7 @@ export async function evidenceReport(config) {
   const profiles=new Map(['claude','codex'].flatMap(rt=>profileCatalog(config.registry,rt)).map(p=>[p.profileId,p]));
   const kinds=()=>({exact:0,declared:0,unrecorded:0});
   const out={schema:1,rows:rows.length,current:0,stale:0,byMatch:kinds(),byProfile:{},mixedModelProfiles:[]};
+  const pooled={}; // effective models per profile, a tools twin's rows with its profile's (as the router counts them)
   for(const r of rows) {
     const kind=['exact','declared'].includes(r.effective?.modelMatch)?r.effective.modelMatch:'unrecorded';
     const fresh=profiles.get(r.profileId)?.fingerprint===r.profileFingerprint;
@@ -95,11 +102,12 @@ export async function evidenceReport(config) {
     if(fresh) {
       const model=typeof r.effective?.model==='string'&&RESOLVED_MODEL_ID.test(r.effective.model)?r.effective.model:'(other)';
       g.currentEffectiveModels[model]=(g.currentEffectiveModels[model]??0)+1;
+      (pooled[profiles.get(r.profileId)?.toolsOf??id]??=new Set()).add(model);
     }
   }
   // A profile whose current rows name more than one effective model. The router does not pool them: a
   // (context, project, task class) group that holds two models is left unmeasured (optimizer.mjs summarizeEvidence).
-  out.mixedModelProfiles=Object.entries(out.byProfile).filter(([,g])=>Object.keys(g.currentEffectiveModels).length>1).map(([id])=>id).sort();
+  out.mixedModelProfiles=Object.entries(pooled).filter(([,models])=>models.size>1).map(([id])=>id).sort();
   return out;
 }
 /**

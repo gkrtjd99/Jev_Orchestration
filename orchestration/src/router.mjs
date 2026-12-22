@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { taskFeatures, taskClass, eligibleProfiles, optimizeCandidates, summarizeEvidence, candidateRubric, ROUTER_VERSION } from './optimizer.mjs';
-import { registryFingerprint, SLOTS } from './catalog.mjs';
+import { registryFingerprint, SLOTS, profileCatalog } from './catalog.mjs';
+import { fixedRole } from './adapters.mjs';
 import { recoveryCandidates } from './recovery.mjs';
 import { readEvidence } from './feedback.mjs';
 import { adaptiveSettings, adaptiveStart, readObserved, exploreDraw } from './observed.mjs';
@@ -33,6 +34,38 @@ export function classificationBrief(text,max){
   head=head.trimEnd();
   return {task:head+note(head.length),truncated:{shown:head.length,total:redacted.length}};
 }
+/** research, plan and review profiles are read-only (catalog.mjs READONLY_ROLES: a Claude profile gets the tools Read,
+ * Grep, Glob, WebSearch and WebFetch only). The role says what the outcome is, not which tools the work takes: a job
+ * that writes a temporary test, runs a build and pulls screenshots changes no deliverable and was classified as
+ * research, and its read-only worker could do none of it (real session, 2026-12-22). So the selected read-only profile
+ * is swapped for its tools twin (catalog.mjs toolsTwin: the same model, effort, role and fingerprint, without the tool
+ * restriction) when
+ *   the work has to run commands or write files (features.needsTools, the judge's `acts` answer),
+ *   Main named a tools twin itself, or
+ *   this is a retry of an attempt that had the tools, whatever the retry's own answer.
+ * The last two (toolsRequiredBy) set features.needsTools as well, so neither is given micro.
+ * The swap comes after every other decision, so eligibility, keepNativeFrom, the ladder and the statistics are those
+ * of the profile that was selected; only the tools change. A delegation kind that fixes a read-only role (Explore,
+ * Plan, a read-only managed profile) is Main's choice of tools and is kept. Codex has no twins (catalog.mjs). A
+ * read-only profile without a twin (micro, which needsTools never selects, or a custom registry's) leaves the call
+ * native. */
+export function keepTools(selected,features,toolsFrom,config,runtime){
+  if(runtime!=='claude'||!selected.readonly||!features.needsTools)return {};
+  const reason=toolsFrom==='delegation'?'delegation_profile_has_tools':toolsFrom==='retry'?'retry_of_attempt_with_tools':'task_runs_commands_or_writes_files';
+  const twin=selected.toolsTwin?profileCatalog(config.registry,runtime).find(p=>p.profileId===selected.toolsTwin):null;
+  if(!twin)return {deferred:true,reason:'readonly_role_needs_tools'};
+  return {profile:{...twin,start:selected.start,policyDistance:selected.policyDistance},kept:{from:selected.profileId,reason}};
+}
+/** Why a task needs the tools whatever its own `acts` answer: Main named a tools twin ('delegation'), or it is the
+ * retry of an attempt whose profile had them ('retry'; not when Main now names a read-only kind itself). null otherwise. */
+export function toolsRequiredBy(delegation,retry,config,runtime){
+  if(runtime!=='claude')return null;
+  const catalog=profileCatalog(config.registry,runtime);
+  const fixed=fixedRole(delegation);
+  if(fixed)return catalog.find(p=>p.profileId===delegation.kind)?.toolsOf?'delegation':null;
+  const previous=retry?.profileId?catalog.find(p=>p.profileId===retry.profileId):null;
+  return previous&&!previous.readonly?'retry':null;
+}
 /** From this probability on, a delegation is taken as the continuation of the open failed attempt. */
 export const CONTINUATION_MIN=0.7;
 /** The judge's probability that a delegation continues the open failed attempt: the mean of the two continuation
@@ -58,17 +91,18 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
     {timeoutMs:client.budget?.('delegation.classify',config.optimization.routeDeadlineMs)??Math.min(config.timeoutMs,config.optimization.routeDeadlineMs)});
   // A shadow point is logged only: its answer must not steer a native call.
   if(classify.apply===false)return {deferred:true,reason:'classification_point_shadow_only',stageCount:1};
-  const features=taskFeatures(classify.response,delegation,config);
+  // The same job in other words: a failed attempt is open, this delegation does not repeat its text, and the judge
+  // reads it as another attempt at that work or the rest of it. It is then routed, and filed, as that task's retry.
+  const continued=!state.retry&&!!openRetry&&continuationScore(classify.response.answers)>=CONTINUATION_MIN;
+  const retry=state.retry||(continued?openRetry:null);
+  const toolsFrom=toolsRequiredBy(delegation,retry,config,runtime);
+  const features=taskFeatures(classify.response,delegation,config,runtime,{toolsRequired:!!toolsFrom});
   // A brief too long to show whole is not a trivial task, whatever its start looks like: it does not open the
   // cheapest tier or the mechanical fast path.
   if(truncated&&features.complexity==='small'){features.complexity='bounded';features.reasoning='routine';}
   // Missing information is not cured by spending more on a model.
   if(features.information==='missing'&&!features.informationUnclear)return {deferred:true,reason:'gather_missing_context',features,stageCount:1};
   const eligibility=eligibleProfiles(config.registry,runtime,features,config,{contextTokens:config.optimization.requiredContextTokens});
-  // The same job in other words: a failed attempt is open, this delegation does not repeat its text, and the judge
-  // reads it as another attempt at that work or the rest of it. It is then routed, and filed, as that task's retry.
-  const continued=!state.retry&&!!openRetry&&continuationScore(classify.response.answers)>=CONTINUATION_MIN;
-  const retry=state.retry||(continued?openRetry:null);
   const recovery=recoveryCandidates(eligibility.candidates,retry,config,runtime);
   eligibility.candidates=recovery.candidates;
   if(recovery.deferred)return {deferred:true,reason:recovery.action,features,stageCount:1};
@@ -130,14 +164,18 @@ export async function routeTask({state,docs,delegation,config,runtime,project,cl
       reason='selector_unavailable_incumbent';
     }
   } else if(remaining<100)reason='route_deadline_incumbent';
+  const tools=keepTools(selected,features,toolsFrom,config,runtime);
+  if(tools.deferred)return {deferred:true,reason:tools.reason,features,stageCount};
+  const measured=statistics[selected.profileId]||null;
+  if(tools.profile)selected=tools.profile;
   const route=finalizeRoute(selected,features,docs,classify.response,config,{decisionReason:reason,
-    optimizationBasis:options.basis,recoveryAction:recovery.action,evidence:statistics[selected.profileId]||null,selector,
+    optimizationBasis:options.basis,recoveryAction:recovery.action,evidence:measured,selector,
     policyTarget:eligibility.target,stageCount,
     // A delegation that names a plan step is filed under the step, so its next attempt is recognised even when the task text or the plan changed.
     taskSignature:step?stepSignature(state.promptRevision,step):continued?openRetry.signature:taskTextSignature(delegation.text),...(step?{step}:{}),...(continued?{continued:true}:{}),...(adaptive?{adaptive}:{}),
     classification:{role:features.role,complexity:features.complexity,reasoning:features.reasoning,information:features.information},
     candidateIds:options.pool.map(p=>p.profileId),projectHash:hash(project),evaluationContext:config.optimization.evaluationContext,
-    ...(truncated?{briefTruncated:truncated}:{})});
+    ...(truncated?{briefTruncated:truncated}:{}),...(tools.kept?{toolsKept:tools.kept}:{})});
   route.decisionId=hash({scope,task:state.task,profile:route.profile,registry:route.registryFingerprint,evidence:observed.revision,version:ROUTER_VERSION});
   // Decision-log ids of the judgments behind this route (null: a plain client without a log, or no judgment made).
   // They go into the session's route event only, so the outcome collector can count judge cost per delegation.

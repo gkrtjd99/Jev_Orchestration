@@ -9,7 +9,7 @@ export const ALTERNATIVE_PROBABILITY=0.2;
 function plainSlot(f){
   if(f.role==='plan')return 'strategic';
   if(f.risk!=='normal'||f.role==='review'||(f.role==='implement'&&f.complexity==='broad'))return 'standard';
-  if(f.role==='research'&&f.reasoning==='mechanical'&&f.complexity==='small')return 'micro';
+  if(f.role==='research'&&f.reasoning==='mechanical'&&f.complexity==='small'&&!f.needsTools)return 'micro';
   return 'light';
 }
 /** A yes/no answer is taken as yes from 0.5; from UNSURE_FROM up to there it is a 'no' the judge hesitates over. */
@@ -24,15 +24,23 @@ export const UNSURE_FROM=0.3,SETTLED_FROM=0.7;
  *   sensitive  -> risk 'sensitive'
  *   missing    -> information 'missing' (settled from SETTLED_FROM; below that it is `informationUnclear`)
  */
-export function taskFeatures(response,delegation,config) {
+export function taskFeatures(response,delegation,config,runtime=null,{toolsRequired=false}={}) {
   const a=response.answers;
   const p=k=>typeof a[k]?.noul==='number'?a[k].noul:0;
   const yes=k=>p(k)>=0.5,unsure=k=>p(k)>=UNSURE_FROM&&p(k)<0.5;
   const fixed=fixedRole(delegation);
   // 'trivial' opens the cheapest tier, so it must be settled; a 'yes' the judge hesitates over is an ordinary task.
   const hard=yes('hard'),trivial=p('trivial')>=SETTLED_FROM&&!hard;
+  // The work has to run commands or write files (questions.mjs acts). It does not change the role; router.mjs keepTools
+  // uses it to give a read-only profile's tools twin (catalog.mjs), and it keeps the work off the micro tier, which is
+  // for read-only research only. The costs are lopsided, so a 'no' the judge hesitates over counts as a yes: a wrong
+  // yes gives the worker the tools Main's own call had, a wrong no leaves it unable to do the job. Claude only: a
+  // Codex rewrite keeps agent_type, so a profile never takes tools away there. A role fixed by the delegation kind
+  // (Explore, Plan, a managed profile) is Main's own choice of tools and is left alone. `toolsRequired`
+  // (router.mjs toolsRequiredBy): Main named a tools twin, or this retries an attempt that had the tools.
+  const needsTools=runtime==='claude'&&(toolsRequired||(!fixed&&p('acts')>=UNSURE_FROM));
   const chosen={role:fixed||a.role?.choice||'implement',complexity:hard?'broad':trivial?'small':'bounded',risk:yes('sensitive')?'sensitive':'normal',
-    reasoning:hard?'deep':trivial?'mechanical':'routine',information:yes('missing')?'missing':'sufficient',reading:a.reading?.choice??'targeted'};
+    reasoning:hard?'deep':trivial?'mechanical':'routine',information:yes('missing')?'missing':'sufficient',reading:a.reading?.choice??'targeted',needsTools};
   // `uncertain` raises the tier. An unsure answer counts only when it could change the tier: a 'no' the judge
   // hesitates over whose 'yes' leads to a HIGHER tier (a hard implementation, a sensitive task), or a role
   // answer that hesitates towards a role of a higher tier. Hesitating over anything that leaves the tier where
@@ -58,7 +66,7 @@ export const taskClass = f => [f.role,f.complexity,f.reasoning,f.risk,f.informat
 export function targetPolicy(f) {
   let slot=f.role==='plan'?'strategic':f.role==='review'?'standard':
     ['research','documentation'].includes(f.role)?'light':f.complexity==='broad'?'standard':'light';
-  if(f.role==='research'&&f.reasoning==='mechanical'&&f.complexity==='small'&&!f.uncertain&&f.risk==='normal')slot='micro';
+  if(f.role==='research'&&f.reasoning==='mechanical'&&f.complexity==='small'&&!f.needsTools&&!f.uncertain&&f.risk==='normal')slot='micro';
   if((f.risk!=='normal'||f.uncertain)&&SLOTS.indexOf(slot)<2)slot='standard';
   let intent=f.reasoning==='novel'?'exhaustive':f.reasoning==='deep'||f.complexity==='broad'||f.risk!=='normal'?'deep':
     f.reasoning==='mechanical'?'brief':'balanced';
@@ -81,11 +89,12 @@ export function eligibleProfiles(registry,runtime,f,config,{contextTokens=null}=
   let minSlot=0;
   if(f.role==='plan')minSlot=3;
   else if(f.risk!=='normal'||f.uncertain||f.role==='review'||(f.role==='implement'&&f.complexity==='broad'))minSlot=2;
-  else if(f.role!=='research'||f.reasoning!=='mechanical'||f.complexity!=='small')minSlot=1;
+  else if(f.role!=='research'||f.reasoning!=='mechanical'||f.complexity!=='small'||f.needsTools)minSlot=1;
   // The effort is not chosen per task: every model starts at the first rung of its ladder (catalog.mjs) and only
   // a failed attempt climbs (recovery.mjs). The higher rungs stay in the list for that purpose; `start` marks
   // the ones a first attempt may use.
-  const candidates=profileCatalog(registry,runtime).filter(p=>{
+  // A tools twin (catalog.mjs toolsOf) is never a candidate: router.mjs keepTools swaps to it after selection.
+  const candidates=profileCatalog(registry,runtime).filter(p=>!p.toolsOf).filter(p=>{
     let reason=null;
     if(p.role!==f.role)reason='different-role';
     else if(!config.safety?.allowMaxEffort&&p.effort==='max')reason='max-not-authorized';
@@ -100,7 +109,8 @@ export function eligibleProfiles(registry,runtime,f,config,{contextTokens=null}=
   // availability are checked here). Used only by the self-adjusting start (observed.mjs).
   const usable=p=>p.rung===0&&SLOTS.indexOf(p.slot)===minSlot-1&&!(contextTokens!==null&&(p.contextTokens===null||p.contextTokens<contextTokens))&&
     !(config.optimization.requireConfirmedAvailability&&p.availability!=='confirmed');
-  const lower=below.find(usable)||null;
+  // Work that needs tools is not tried on a read-only profile without a tools twin (catalog.mjs: micro).
+  const lower=below.find(p=>usable(p)&&!(f.needsTools&&p.readonly&&!p.toolsTwin))||null;
   return {candidates,target,rejected:reasons,lower:lower?{...lower,start:true,policyDistance:0}:null};
 }
 export function wilsonLower(successes,n,z=1.96) {
@@ -110,7 +120,8 @@ export function wilsonLower(successes,n,z=1.96) {
 }
 export function summarizeEvidence(rows,profiles,{context,projectHash,classKey,now=Date.now(),ttlDays=30}) {
   if(context==='native-default-unvalidated')return {};
-  const allowed=new Map(profiles.map(p=>[p.profileId,p]));const groups=new Map();const seen=new Set();
+  // A run of a profile's tools twin (catalog.mjs toolsTwin) is evidence for that profile: same model, effort and role.
+  const allowed=new Map(profiles.flatMap(p=>[[p.profileId,p],...(p.toolsTwin?[[p.toolsTwin,p]]:[])]));const groups=new Map();const seen=new Set();
   for(const r of rows) {
     const p=allowed.get(r.profileId);
     if(!p||r.profileFingerprint!==p.fingerprint||r.context!==context||r.projectHash!==projectHash||r.taskClass!==classKey)continue;

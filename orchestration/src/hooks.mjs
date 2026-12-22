@@ -10,7 +10,7 @@ import { inventory, revisionFingerprint, readDocumentMetadata } from './document
 import { routeQuestions, failureQuestions, readQuestions, QUESTION_VERSION } from './questions.mjs';
 import { routeContext, policyFingerprint, splitRoutingTail } from './policy.mjs';
 import { routeTask, classificationBrief } from './router.mjs';
-import { assertInstalledProfile } from './profiles.mjs';
+import { assertInstalledProfile, assertNotShadowed } from './profiles.mjs';
 import { profileCatalog, isModelId } from './catalog.mjs';
 import { createKernel } from './kernel/kernel.mjs';
 import { adaptiveSettings, observedClass, recordObserved } from './observed.mjs';
@@ -514,6 +514,16 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
       if(!d){await store.record('unsupported_input',{tool:e.tool_name});return visible?warning(e.event,'UNSUPPORTED_NATIVE_INPUT'):{};}
       if(e.input.resume){await store.record('native_resume_preserved');return {};}
       if(d.managed&&!Object.hasOwn(cfg.installedProfiles[runtime]||{},d.kind)){await store.record('unknown_managed_identity_preserved');return visible?warning(e.event,'UNREGISTERED_PROFILE_IDENTITY'):{};}
+      // A project definition with the name of the profile Main named runs instead of the installed one, with its own
+      // tools. The call is Main's choice of that definition: rewriting it to another profile could give the worker
+      // tools the project took away (a read-only copy of a tools twin, say), so it is left exactly as issued.
+      if(d.managed){
+        const named=profileCatalog(cfg.registry,runtime).find(p=>p.profileId===d.kind);
+        // Any other refusal is left to the check of the profile the call is routed to, as before.
+        if(named)try{await assertNotShadowed(named,project,e.cwd);}catch(error){
+          if(error?.code==='PROJECT_AGENT_SHADOWS_PROFILE'){await store.record('shadowed_managed_identity_preserved',{agentType:d.kind});return {};}
+        }
+      }
       if(d.custom){await store.record('custom_agent_preserved',{agentType:d.kind});return {};}
       let guard=applicationGuard(e,d,cfg);
       // A Codex rewrite sets model and reasoning_effort, so when Main issues the call again with exactly the input
@@ -653,8 +663,9 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         };
         if(decision.deferred){
           // Shadow classification is log-only: nothing is shown to Main and no deferred task is stored.
-          // So is a task kept on its native tier (optimization.keepNativeFrom): the call is simply left alone.
-          if(decision.reason==='classification_point_shadow_only'||decision.reason==='kept_native_tier'){
+          // So is a task kept on its native tier (optimization.keepNativeFrom), and one that needs tools its read-only
+          // profile has no twin for (router.mjs keepTools readonly_role_needs_tools): the call is simply left alone.
+          if(['classification_point_shadow_only','kept_native_tier','readonly_role_needs_tools'].includes(decision.reason)){
             await recordSkills(false);
             await store.record('routing_skipped',{reason:decision.reason});
             return {};
