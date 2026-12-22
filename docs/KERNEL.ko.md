@@ -11,7 +11,7 @@
 - 답은 공통 검증기(`answers.mjs`)를 통과해야 쓰입니다. 범위 밖 확률, 합이 1이 아닌 분포, 모르는 선택지는 거부합니다.
 - 그래서 judge 제공자를 바꾸거나 체인으로 묶어도 hook 로직은 그대로입니다.
 
-기본 설정에서는 3.1.0과 같은 판단을 같은 횟수로 요청합니다. 새 기능(skill 라우팅, supervisor, OpenAI judge)은 모두 꺼진 채로 설치됩니다.
+kernel을 넣은 3.2.0 당시에는 기본 설정에서 3.1.0과 같은 판단을 같은 횟수로 요청했습니다. 지금은 그렇지 않습니다. 라우팅 분류 질문 중 `role`·`reading`은 그대로 선택지 질문이고, 나머지 선택지 질문 네 개(`complexity`·`risk`·`reasoning`·`information`)는 예/아니오 질문 네 개(`hard`·`sensitive`·`trivial`·`missing`)로 바뀌었습니다(`questions.mjs`). 미완료 실패가 열려 있으면 이어하기 질문 두 개가 같은 요청에 더 붙고, `maxTaskChars`를 넘는 지시도 보류하지 않고 앞부분으로 분류합니다(`router.mjs`의 `classificationBrief`). [기본 동작 비교](#기본-동작-비교)는 위임의 judge 호출 차이를 의도된 차이로 고정합니다. 그 시나리오에는 열린 실패 뒤의 라우팅되는 위임도, `maxTaskChars`를 넘는 지시도 없어서 뒤의 두 변경은 이 비교가 다루지 않습니다. 새 기능(skill 라우팅, supervisor, OpenAI judge)은 지금도 모두 꺼진 채로 설치됩니다.
 
 ## 여섯 개의 결정 지점
 
@@ -20,11 +20,11 @@
 | `delegation.classify` | active | 위임 작업의 역할·범위·위험·추론 수준·정보 충분성·문서 필요 | 위임 `PreToolUse` |
 | `delegation.profile` | active | 허용된 모델×effort 후보 중 프로필 선택 또는 보류 | 위임 `PreToolUse` |
 | `delegation.skills` | **off** | worker가 시작 전에 읽을 skill (load / consider) | 위임 `PreToolUse`, 분류와 병렬 |
-| `supervisor.outcome` | **off** | worker 보고에 대한 예/아니오 세 가지(끝났는가, 막혔는가, 과제를 다시 짜야 하는가)와 근거 수준 | 보고가 응답에 들어 오는 runtime은 위임 `PostToolUse`, 비동기로 실행하는 runtime은 `SubagentHandback` `PostToolUse`. [Supervisor](#supervisor-supervisoroutcome) |
+| `supervisor.outcome` | **off** | worker 보고에 대한 예/아니오 세 가지(끝났는가, 막혔는가, 과제를 다시 짜야 하는가)와 근거 수준 | 보고가 응답에 들어 오는 runtime은 위임 `PostToolUse`, 비동기로 실행하는 runtime은 `SubagentHandback` `PostToolUse`, 백그라운드 보고를 prompt로 알리는 runtime은 그 `<task-notification>` prompt의 `UserPromptSubmit`. [Supervisor](#supervisor-supervisoroutcome) |
 | `failure.classify` | active | 실패한 위임의 실패 범주 | 위임 `PostToolUse`/`PostToolUseFailure` (실패 응답) |
 | `read.advice` | active | 읽으려는 문서의 종류와 읽기 방식 힌트 | Read `PreToolUse` |
 
-`failure.classify`는 기존 `classifyFailures`, `read.advice`는 기존 `JEV_READ_ADVICE=true`가 켜져 있어야 호출됩니다. 이 조건은 3.1.0과 같습니다.
+`failure.classify`는 기존 `classifyFailures`, `read.advice`는 기존 `JEV_READ_ADVICE=true`가 켜져 있어야 호출됩니다. 이 조건은 3.1.0과 같습니다. `delegation.profile`은 `optimization.jevSelectProfile`이 `true`(기본 `false`)이고, 후보가 둘 이상이며, 기계적 작업의 빠른 경로가 아니고, route deadline이 100ms 이상 남았을 때만 호출됩니다(`router.mjs`). 그래서 기본 설정에서는 지점 모드가 `active`여도 이 지점을 부르지 않고 정책상 기본 후보를 씁니다.
 
 ## 모드: off / shadow / active
 
@@ -79,23 +79,25 @@ Claude Code의 권한 모드 `auto`에서는 host가 hook이 고친 호출을 �
 | 상황 | 동작 |
 |---|---|
 | 입력 해시가 이 세션에서 이 확장이 돌려준 재작성의 해시와 같고, 그 재작성이 120초 이내이며, 원래 호출에 Post hook(`PostToolUse`·`PostToolUseFailure`)이 한 번도 오지 않았고, 다른 호출이 아직 그 결정을 가져가지 않음 | **재발행**으로 봅니다. judge를 부르지 않고, 다시 고치지 않고, 보존된 호출과 같은 빈 출력을 돌려줍니다. 새 `tool_use_id`를 원래 결정(route, skill 블록, skill 이벤트, 결정 id)에 연결하고 세션 이벤트 `delegation_reissued`를 한 건 남깁니다(두 `tool_use_id`, 결정 id, 프로필, 입력 해시, 경과 시간. 텍스트 없음) |
-| 재발행은 아니지만(결정을 이미 다른 호출이 가져감, 원래 호출에 Post hook이 이미 옴, 120초 경과, 색인 잠금 실패) 입력 해시가 이 세션에서 **현재 정책으로** 돌려준 재작성의 해시와 같음 | **반복**으로 봅니다. 입력 전체(과제 글, 프로필, packet, skill 블록)가 이 확장이 만든 것과 byte 단위로 같으므로 다시 판단하지 않고 그대로 둡니다. 새 id를 그 저장된 route에 연결하고 `delegation_repeated`를 남깁니다. 실행 접수 매핑, supervisor, 실패 귀속(`taskSignature`·`profileId`)이 이 호출에도 동작합니다. 다시 라우팅하지 않았으므로 **재시도 단계 상승은 적용되지 않습니다.** 그 과제에 실패 기록이 있으면 Main에게 그 사실과 "원래 과제 글로 다시 위임하면 재시도 라우팅을 받는다"는 안내를 `additionalContext`로 보여 줍니다(전역 `shadow`에서는 기록만) |
+| 재발행은 아니지만(결정을 이미 다른 호출이 가져감, 원래 호출에 Post hook이 이미 옴, 120초 경과, 색인 잠금 실패) 입력 해시가 이 세션에서 **현재 정책으로** 돌려준 재작성의 해시와 같음 | **반복**으로 봅니다. 입력 전체(과제 글, 프로필, packet, skill 블록)가 이 확장이 만든 것과 byte 단위로 같으므로 다시 판단하지 않고 그대로 둡니다. 새 id를 그 저장된 route에 연결하고 `delegation_repeated`를 남깁니다. 실행 접수 매핑, supervisor, 실패 귀속(`taskSignature`·`profileId`)이 이 호출에도 동작합니다. 다시 라우팅하지 않았으므로 **재시도 단계 상승은 적용되지 않습니다.** 그 과제에 실패 기록이 있으면 Main에게 그 사실과 재시도 라우팅을 받는 방법을 `additionalContext`로 보여 줍니다(전역 `shadow`에서는 기록만). Claude에서는 "원래 과제 글과 원래 agent type으로(덧붙은 `<jev-routing>` 블록 없이) 다시 위임하라", Codex에서는 "이 확장이 넣은 `model`·`reasoning_effort` 없이 다시 위임하라"입니다 |
 | 위 둘에 해당하지 않는데(상태 유실, 다른 세션, 정책 변경, Main이 직접 적은 packet) 호출이 관리 프로필(`jev4_*`)을 지정하고 prompt가 이 확장이 붙이는 꼬리 그대로 **끝남**(빈 줄, routing packet, 고정 문장, 선택적으로 빈 줄과 `<jev-skills>` 블록 하나) | 아무것도 건너뛰지 않습니다. 꼬리를 뗀 **앞부분의 과제 글**로 다른 호출과 똑같이 라우팅합니다(분류, 프로필 선택, skill, `minimumConfidence`, 재시도 단계, `failureMode`). 재작성에는 packet이 하나만 붙습니다. 새 결정이 들어온 입력과 byte 단위로 같으면 고칠 것이 없으므로 빈 출력을 돌려주고 route는 저장합니다. `routing_packet_unverified`를 남깁니다 |
 | 그 밖의 호출(관리 프로필이지만 꼬리가 없거나 packet이 prompt 중간에 있음, 관리 프로필이 아닌 호출이 packet 모양 텍스트를 담음) | 이전과 같이 prompt 전체를 과제로 라우팅합니다 |
+
+위 셋째 행의 꼬리 모양에는 plan 단계의 완료 목표가 들어 있지 않습니다. `JEV-STEP` 줄로 단계를 가리킨 위임의 재작성은 packet 뒤에 완료 목표 여러 줄을 붙이므로(`plan-context.mjs`의 `stepGoalsText`), 그 재작성은 `splitRoutingTail`이 떼어 내지 못합니다. 그런 입력이 세션 상태의 연결 없이 다시 오면 마지막 행처럼 packet까지 포함한 prompt 전체를 과제로 라우팅합니다.
 
 - 재발행으로 연결된 뒤에는 실행 접수(`spawn_observed`), agent id → 위임 매핑, hand-back, supervisor가 모두 **실제로 실행된 호출의 id** 로 동작합니다. 세션 요약에는 위임이 한 건으로 보입니다. 반복은 원래 호출 옆에 자기 id로 따로 보입니다.
 - 결정 하나는 재발행으로 한 번만 넘겨줍니다. 같은 과제를 일부러 두 번 위임하면 결정도 두 개이고, 각 결정이 자기 재발행 하나와 연결됩니다(먼저 만든 결정부터). 그 뒤에 같은 입력이 또 오면 재발행이 아니라 반복입니다.
 - 120초는 pilot에서 관찰된 최대 간격(12.6초)의 약 10배, 재확인 세션에서 관찰된 최대 간격(15.6초)의 약 7.7배입니다. 120초보다 늦은 재발행은 실제 세션에서 본 적이 없습니다. 같은 입력에 대해 기억하는 재작성은 최근 8건입니다. 재작성 색인(`sessions/<세션>/rewrites/`)에는 해시와 `tool_use_id`만 있습니다. 색인 파일이 깨져 있으면 빈 색인으로 읽고, 잠금이 남아 있어 재발행 연결을 못 하면 `reissue_lookup_failed`를 남긴 뒤 잠금 없이 읽는 반복 확인으로 넘어갑니다. 어느 경우에도 hook 오류나 `failureMode: block`의 거부가 되지 않습니다.
 - 거부는 과제 실패가 아닙니다. `failure.classify`를 부르지 않고, `failure` 이벤트를 남기지 않고, 요청 한도·circuit·재시도 단계에 들어가지 않습니다. 실행된 서브에이전트의 실제 실패는 이전과 같이 처리하며, 원래 route에 귀속됩니다.
 - **host가 알린 실패는 지우지 않습니다.** Post hook이 실패를 알린 호출은 "거부된 호출"로 보지 않으므로 그 뒤의 같은 입력은 재발행이 아니라 반복이고, 실패 기록은 재시도 단계에 그대로 남습니다. 거부를 도구 실패로 알리는 host와, 서브에이전트가 실제로 시작해 오류로 끝난 경우를 구별할 수 없기 때문입니다. 재발행이 연결된 **뒤에** 거부된 id로 실패가 오는 순서도 같은 결과입니다(실패가 세어지고, 그 id가 세션 요약에 `spawn_failed`로 보임). 두 순서 모두 관찰된 적은 없습니다(0/15).
-- 실패한 뒤 Main이 재시도할 때 **고쳐진 입력을 그대로 다시 내면** 반복으로 처리되어 같은 프로필로 실행됩니다(위 안내가 뜹니다). 재시도 단계 상승은 **원래 과제 글**로 다시 위임할 때 적용됩니다. 실제 세션에서 실패가 없었으므로(양쪽 `spawn_observed` 실패 0건) Main이 재시도를 어떤 입력으로 내는지는 관찰하지 못했습니다.
+- 실패한 뒤 Main이 재시도할 때 **고쳐진 입력을 그대로 다시 내면** 반복으로 처리되어 같은 프로필로 실행됩니다(위 안내가 뜹니다). 재시도 단계 상승은 Claude에서는 **원래 과제 글**로, Codex에서는 이 확장이 넣은 `model`·`reasoning_effort` 없이 다시 위임할 때 적용됩니다. 실제 세션에서 실패가 없었으므로(양쪽 `spawn_observed` 실패 0건) Main이 재시도를 어떤 입력으로 내는지는 관찰하지 못했습니다.
 - prompt 안의 routing packet 모양은 출처 증명이 아니며 **어떤 판단도 건너뛰게 하지 않습니다.** 다시 판단하지 않는 근거는 packet이 아니라 "입력 전체의 해시가 이 세션이 저장한 재작성과 같다"는 것뿐입니다. Main이 등록된 `jev4_*` 프로필을 직접 고르고 packet을 적어 넣어도 과제는 분류되고 프로필은 라우팅 결과로 바뀝니다. 꼬리를 떼는 것은 packet을 과제 글로 판단하거나 packet이 두 번 붙는 것을 막기 위한 것이고, prompt 끝의 정확한 꼬리에만 적용합니다. 그 결과 Main이 꼬리 형태를 직접 적어 넣었다면 그 꼬리(직접 적은 `<jev-skills>` 블록 포함)는 이 확장의 것으로 바뀝니다.
 - 같은 `tool_use_id`가 **다른 입력**으로 다시 오면 재발행·반복으로 연결된 id도 다른 id와 똑같이 `TOOL_ID_REUSED_WITH_DIFFERENT_INPUT`(또는 정책·작업공간 변경 경고)를 받습니다. 같은 입력의 재전송만 조용히 같은 답을 받습니다.
 - 전역 `shadow`·`advisory`에서는 재작성이 없으므로 색인도 없고, 재발행·반복 연결은 일어나지 않습니다. 꼬리로 끝나는 관리 프로필 호출은 그 모드에서도 앞부분의 과제 글로 판단합니다.
 
 **비용.** `auto` 모드에서 재작성된 위임은 Main 왕복이 한 번 더 듭니다(거부 응답을 읽고 다시 호출). 이 확장은 이 왕복을 없앨 수 없습니다. 없애려면 `auto` 모드를 쓰지 않거나, 전역 모드를 `advisory`로 두어 재작성 자체를 하지 않아야 합니다. 이 확장이 없앤 것은 그 두 번째 호출에서 하던 중복 판단입니다. 수정 전 pilot에서는 다시 발행된 호출마다 라우팅 judge 2건을, skill 지점이 켜진 arm B에서는 skill judge 2건도 한 번 더 썼고(arm A 재발행 7건 × 2 = 14건, arm B 재발행 8건 × 4 = 32건, 합쳐 두 세션의 judge 요청 94건 중 46건. `qa/kernel/results/pilot-20261125/compare.txt`), 이미 packet이 붙은 prompt를 과제로 판단해서 15건 중 2건은 실제로 실행된 것과 다른 프로필을 기록했습니다. 수정 뒤 실제 세션에서는 재발행 3건에 judge 요청이 0건이었습니다.
 
-Codex는 실제 세션에서 실행한 적이 없어 이 거부가 생기는지 알 수 없습니다. 인식 규칙은 runtime과 무관하게 "돌려준 입력의 해시"만 보므로 설계상 Codex spawn에도 같은 방식으로 적용되지만, 실제 Codex 세션에서 확인한 것은 아닙니다.
+Codex 위임은 실제 세션(2026-11-30, 2026-12-03)에서 라우팅된 적이 있습니다. 그러나 그 지시는 대부분 암호문이었고, 지금은 지시가 암호문인 위임을 라우팅하지 않습니다(`safety.mjs`의 `opaqueBrief`, `ENCRYPTED_CODEX_BRIEF_PRESERVED`, [SETUP](SETUP.ko.md)). 평문 지시를 지금의 Codex 재작성으로 바꿨을 때 이 거부가 생기는지는 실제 세션에서 본 적이 없습니다. 재발행·반복 인식은 runtime과 무관하게 "돌려준 입력의 해시"만 보지만, Codex에는 앞 단계가 하나 더 있습니다. Codex 재작성은 `model`과 `reasoning_effort`만 바꾸고 message는 그대로 두므로(`adapters.mjs`), 다시 발행된 입력에는 명시적 native 설정이 들어 있습니다. 그 입력의 해시가 이 세션이 **현재 정책으로** 돌려준 재작성과 같을 때만 명시적 설정 guard를 건너뛰고(plan mode 등 나머지 guard는 그대로), 아니면 `EXPLICIT_NATIVE_SETTINGS_PRESERVED`로 원래 호출을 그대로 둡니다. Codex에는 떼어 낼 prompt 꼬리가 없으므로 위 표의 셋째 행은 Claude에만 해당합니다. 이 동작은 Codex 모양의 이벤트로 만든 테스트(`test/reissue.test.mjs`)로만 확인했고, 실제 Codex 세션에서 확인한 것은 아닙니다.
 
 ## Judge 제공자와 체인
 
@@ -107,7 +109,9 @@ Codex는 실제 세션에서 실행한 적이 없어 이 거부가 생기는지 
 
 `local`은 다른 지점에서는 항상 기권(`LOCAL_ABSTAIN`)합니다. `local`의 skill 확률은 BM25 점수를 `s/(s+4)`로 눌러 만든 **순서 보존용 숫자이며 calibration된 확률이 아닙니다.**
 
-`local`은 skill 지점에서도 **어휘 신호가 전혀 없으면 기권합니다.** 작업의 어휘 신호([후보 검색 방식](#후보-검색-방식)의 `lexicalSignal`)가 0, 곧 모든 BM25 점수가 0이면 답하지 않고 `LOCAL_ABSTAIN`을 냅니다. 신호가 0보다 크면 `minCoverage`보다 낮아도 답합니다. 처음에는 `minCoverage` 미만에서도 기권하게 했는데, 독립 리뷰에서 결함으로 확인되어 되돌렸습니다. 어휘 신호는 작업이 길수록, 카탈로그가 작을수록 낮아지므로, 같은 언어이고 BM25 일치가 뚜렷한 작업도 0.25 아래로 내려갑니다(skill 3~10개 카탈로그, 위임 지시문 안에 든 한 줄 작업). 그 상태에서는 `local` 단독 설정과 기본 CLI가 대부분의 작업에 답하지 못했습니다. 예전에는 이 경우 `need = 0`을 확신 1로 답해서 `local,jev` 체인이 Jev로 넘어가지 않았습니다. 겹치는 단어가 없다는 것은 skill이 필요 없다는 근거가 아니기 때문입니다. 지금은 체인이면 다음 judge로 넘어가고, `local` 단독이면 그 작업의 결과가 `status: unavailable`(`code: LOCAL_ABSTAIN`)입니다.
+`local`은 skill 지점에서도 **어휘 신호가 전혀 없으면 기권합니다.** 작업의 어휘 신호([후보 검색 방식](#후보-검색-방식)의 `lexicalSignal`)가 0, 곧 모든 BM25 점수가 0이면 답하지 않고 `LOCAL_ABSTAIN`을 냅니다. 예전에는 신호가 0일 때 `need = 0`을 확신 1로 답해서 `local,jev` 체인이 Jev로 넘어가지 않았습니다. 겹치는 단어가 없다는 것은 skill이 필요 없다는 근거가 아니므로 기권으로 바꿨습니다. 지금은 체인이면 다음 judge로 넘어가고, `local` 단독이면 그 작업의 결과가 `status: unavailable`(`code: LOCAL_ABSTAIN`)입니다.
+
+신호가 0보다 크면 `minCoverage`보다 낮아도 답합니다. 기권으로 바꾼 첫 구현은 `minCoverage` 미만에서도 기권했는데, 독립 리뷰에서 결함으로 확인되어 되돌렸습니다. 어휘 신호는 작업이 길수록, 카탈로그가 작을수록 낮아지므로, 같은 언어이고 BM25 일치가 뚜렷한 작업도 0.25 아래로 내려갑니다(skill 3~10개 카탈로그, 위임 지시문 안에 든 한 줄 작업). 그 규칙에서는 `local` 단독 설정과 기본 CLI가 대부분의 작업에 답하지 못했습니다.
 
 ### 체인과 escalation
 
@@ -121,7 +125,7 @@ Codex는 실제 세션에서 실행한 적이 없어 이 거부가 생기는지 
 
 - 확신은 한 번의 호출에 담긴 모든 답 중 **최솟값**입니다. `noul`은 `|2p-1|`, `choice`/`score`는 judge가 준 `confidence`입니다.
 - `escalateBelow`의 기본값은 `0`입니다. 즉 기본으로는 실패했을 때만 다음 judge로 갑니다.
-- 예산은 judge별이 아니라 **체인 전체 예산**입니다. 크기는 체인에 든 제공자의 요청 timeout 중 **가장 큰 값 하나**입니다(`jev`는 전역 `timeoutMs`, `openai`는 `kernel.providers.openai.timeoutMs`, `local`은 없음). 합이 아니므로 judge를 늘려도 대기 시간이 곱해지지 않습니다. 기본 체인 `["jev"]`에서는 예전과 똑같이 전역 `timeoutMs`입니다.
+- 예산은 judge별이 아니라 **체인 전체 예산**입니다. 크기는 체인에 든 제공자의 요청 timeout 중 **가장 큰 값 하나**입니다(`jev`는 전역 `timeoutMs`, `openai`는 `kernel.providers.openai.timeoutMs`, `local`은 없음). 체인이 `local`만이면 전역 `timeoutMs`를 예산으로 씁니다. 합이 아니므로 judge를 늘려도 대기 시간이 곱해지지 않습니다. 기본 체인 `["jev"]`에서는 예전과 똑같이 전역 `timeoutMs`입니다.
 - 호출부의 상한이 항상 이깁니다. 분류·skill 판단은 `routeDeadlineMs`, 프로필 선택은 route deadline에서 남은 시간을 상한으로 줍니다. 다음 judge로 넘어갈 때 남은 예산이 50ms 미만이면 `KERNEL_DEADLINE`으로 멈춥니다. 첫 judge는 호출부가 준 예산 자체가 50ms 미만일 때만 거부됩니다. 그래서 timeout을 허용 최솟값 50ms로 두어도 첫 judge에게 요청이 나갑니다(예전에는 예산 50ms에서 남은 시간이 49.99ms로 계산되어 judge를 부르지 않았습니다).
 - 각 judge는 그 예산 안에서 자기 timeout을 다시 적용합니다. 자세한 내용은 [제공자별 timeout](#제공자별-timeout)을 보세요.
 - 요청 수 상한(`circuit.maxRequestsPerSession`)과 circuit은 `delegation.skills`·`supervisor.outcome`이 나머지 네 지점과 **따로** 셉니다. 선택 지점을 켜도 라우팅의 요청 예산을 쓰지 않습니다. 대신 두 지점을 켜면 세션당 요청 수의 상한은 최대 두 배가 됩니다. `delegation.skills`와 `supervisor.outcome`은 서로 **같은** 상한과 circuit을 씁니다. 넓은 판정은 위임 하나에 요청을 여러 개 쓰므로 [넓은 판정](#넓은-판정-fan-out)의 요청 수 제한을 함께 보세요.
@@ -143,7 +147,7 @@ Codex는 실제 세션에서 실행한 적이 없어 이 거부가 생기는지 
 - OpenAI judge는 호출 시작 시점에 마감 시각을 하나 정합니다. 요청 전의 cache 잠금·요청 수 잠금 대기는 그 마감에서 끊기고(`LOCK_BUSY`), 마감이 지났으면 요청을 보내지 않으며 요청 수와 circuit 실패로도 세지 않습니다(`DECISIONS_TIMEOUT`). 요청이 끝난 뒤 성공·실패 횟수를 적는 짧은 잠금은 별도 한도(최대 1500ms)를 그대로 쓰므로, 잠금 경합이 심하면 호출이 마감보다 늦게 끝날 수 있습니다. 경합 상황은 테스트 한 건(cache 잠금 대기)으로만 확인했습니다.
 - **숨은 재시도나 warm-up 요청은 없습니다.** timeout된 요청은 한 번의 실패로 세고 체인의 다음 judge로 넘어갑니다.
 - skill 판단이 여러 요청으로 나뉘어도([넓은 판정](#넓은-판정-fan-out)) 이 관계는 같습니다. 요청들은 동시에 나가고 모두 같은 체인 예산 하나를 받으며, skill 작업 전체는 여전히 `routeDeadlineMs`에서 끊깁니다. 요청 수가 늘어도 대기 시간은 늘지 않습니다.
-- hook 전체 한도와의 관계: 위임 `PreToolUse`는 분류와 프로필 선택이 `routeDeadlineMs`(최대 5500ms) 하나를 나눠 쓰고, 그 외 이벤트는 hook 한 번에 체인 하나만 실행하며 그 예산은 최대 5000ms입니다. 둘 다 `bin/jev-hook.mjs`의 watchdog(7000ms)과 설치된 hook timeout(8초)보다 짧습니다. hand-back `UserPromptSubmit`은 judge를 부르지 않고 진행 중인 판정을 기다리기만 하며, 그 대기는 handler 시작 후 3500ms를 넘지 않습니다([보고가 오는 두 경로](#보고가-오는-두-경로)).
+- hook 전체 한도와의 관계: 위임 `PreToolUse`는 분류와 프로필 선택이 `routeDeadlineMs`(최대 5500ms) 하나를 나눠 쓰고, 그 외 이벤트는 hook 한 번에 체인 하나만 실행하며 그 예산은 최대 5000ms입니다. 둘 다 `bin/jev-hook.mjs`의 watchdog(7000ms)과 설치된 hook timeout(8초)보다 짧습니다. hand-back `UserPromptSubmit`은 judge를 부르지 않고 진행 중인 판정을 기다리기만 하며, 그 대기는 handler 시작 후 3500ms를 넘지 않습니다([보고가 오는 세 경로](#보고가-오는-세-경로)). task-notification prompt의 `UserPromptSubmit`은 다릅니다. 출처 확인에 최대 250ms를 기다린 뒤 그 hook 안에서 체인 하나로 판정합니다.
 
 ### 설정 예시
 
@@ -181,12 +185,12 @@ Codex는 실제 세션에서 실행한 적이 없어 이 거부가 생기는지 
 |---|---|---|
 | `jev` | `JEV_ALLOW_EGRESS=true`, `TYPESAFE_API_KEY` | 기존 Jev 오류 코드 |
 | `openai` | `JEV_ALLOW_EGRESS=true` | `EGRESS_NOT_APPROVED` |
-| | `JEV_OPENAI_DECISIONS_APPROVED=true` | `OPENAI_DECISIONS_NOT_APPROVED` |
+| | config의 `kernel.providers.openai.approved: true` 또는 `JEV_OPENAI_DECISIONS_APPROVED=true`(env가 config 값을 덮어씀) | `OPENAI_DECISIONS_NOT_APPROVED` |
 | | `OPENAI_API_KEY` | `MISSING_OPENAI_API_KEY` |
 | | endpoint가 정확히 `https://api.openai.com` | `OPENAI_ENDPOINT_NOT_APPROVED` |
 | `local` | 없음 (네트워크 없음) | — |
 
-- `OPENAI_API_KEY`는 private `.env`에서 실행 환경으로만 전달됩니다. config 파일에는 저장하지 않습니다.
+- `OPENAI_API_KEY`는 config 파일에 저장하지 않고 실행 환경으로만 전달합니다. 값은 hook 프로세스의 환경 변수가 먼저이고, 없을 때 private `.env`의 값을 씁니다(`config.mjs`의 `loadConfig`). private `.env`가 이기는 `TYPESAFE_API_KEY`와 순서가 반대이므로, 셸이나 앱에 오래된 `OPENAI_API_KEY`가 export되어 있으면 그 값이 쓰입니다.
 - OpenAI로 보내기 전에도 상태에 키와 비슷한 문자열이 있으면 `SECRET_GUARD`로 중단합니다. 요청은 512KiB, 응답은 256KiB로 제한합니다.
 - `score` 답의 분포는 어댑터가 보낸 단계 label(`0`..`n-1`)로 읽습니다. 응답의 `value`가 label과 일정한 차이(예: 1부터 시작)만 나면 `score`를 같은 눈금으로 옮기고, 그렇게 맞출 수 없으면 `INVALID_DECISIONS_ENVELOPE`로 거부합니다.
 - OpenAI judge는 QA 실행에서 실제 API로 호출됐습니다(합성 데이터, 기본 모델 `gpt-6-luna`, `predicate`/`choice`/`score` 응답 모두 검증 통과, 실패 0건). 다만 그 실행의 승인 근거는 확인되지 않았고 결함 수정 뒤에는 다시 호출하지 않았습니다. [검증 상태](#검증-상태)를 보세요.
@@ -209,12 +213,14 @@ skill을 Main에게 "이걸 써 보세요"라고 추천하면 두 가지 문제�
 
 | 단계 | 하는 일 |
 |---|---|
-| 카탈로그 | 프로젝트 `.claude/skills/<폴더>/SKILL.md`와 `JEV_SKILL_DIRS`를 읽음. frontmatter의 `name`, `description`만 사용 |
+| 카탈로그 | 프로젝트 `.claude/skills/<폴더>/SKILL.md`와 추가 디렉터리(config의 `kernel.skills.dirs`, env `JEV_SKILL_DIRS`가 있으면 그 값으로 대체)를 읽음. frontmatter의 `name`, `description`만 사용 |
 | 후보 검색 | 작업 문장과 이름(가중치 3)·설명의 어휘 일치(BM25)로 순위를 매김. 한글·한자·가나는 글자 bigram도 사용. 기본(`retrieval: full`)은 카탈로그 전체(최대 `maxJudged` 64개)를 이 순위대로 judge에게 보냄. `lexical`은 상위 `maxCandidates`(8)개만 보냄. [후보 검색 방식](#후보-검색-방식) |
 | judge | 요청 하나마다 `need`(skill이 필요한 작업인가) 1문항 + 그 요청에 든 skill별 `skill_N`(직접 적용 가능한가) 문항. 모두 `noul` |
 | 임계값 | `need < 0.5`이면 아무것도 고르지 않음. 그 외에는 확률이 높은 순서로 ≥ `autoLoad`(0.9) → **load**(최대 3), ≥ `suggest`(0.5) → **consider**(최대 3). `autoLoad`를 넘었지만 load 자리가 없는 skill은 consider로 내려감 |
 
-카탈로그는 다음을 건너뛰고 이유를 `skipped`에 남깁니다: 심볼릭 링크, 256KiB 초과, frontmatter 없음, 규칙에 안 맞는 이름·폴더명(`[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}`), 설명 없음, 중복 이름, 프로젝트 밖으로 벗어나는 경로.
+카탈로그는 다음을 건너뛰고 이유를 `skipped`에 남깁니다: 심볼릭 링크, 256KiB 초과, frontmatter 없음, 규칙에 안 맞는 이름·폴더명(`[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}`), 설명 없음, 중복 이름, 프로젝트 밖으로 벗어나는 경로. 그 밖의 이유는 `SKILL.md` 없음(`missing_skill_md`), 파일이 아님(`not_a_file`), 읽기 실패(`unreadable`, `unreadable_root`), 절대 경로가 아닌 추가 디렉터리(`dir_not_absolute`)입니다.
+
+큰 카탈로그에는 상한이 있습니다. 카탈로그는 skill을 최대 500개까지만 담고 나머지는 `max_skills`로 건너뜁니다. root 하나에서 항목을 최대 2,000개까지만 읽고 `too_many_entries`를 남깁니다. `skipped` 자체도 최대 1,000개입니다. 설명은 공백을 하나로 줄이고 비밀 패턴을 가린 뒤 600자로 자릅니다.
 
 프로젝트의 `.claude` 또는 `.claude/skills`가 심볼릭 링크여도 됩니다.
 
@@ -230,7 +236,7 @@ root를 따라간 뒤에도 그 안의 규칙은 같습니다. 심볼릭 링크�
 
 - judge 실패·timeout·잘못된 답이면 **아무 skill도 고르지 않습니다**(`status: unavailable`). 라우팅 자체는 계속됩니다. 요청이 여러 개로 나뉜 경우에는 실패한 요청에 든 skill만 빠지고, 모든 요청이 실패했을 때 `unavailable`입니다.
 - skill 작업은 `routeDeadlineMs`에서 강제로 끊깁니다(`SKILLS_DEADLINE`). 라우팅을 그 이상 늦추지 않습니다.
-- `maxTaskChars`(기본 6,000자)를 넘는 작업은 앞부분만으로 분류하고, skill 라우팅은 건너뜁니다. 자세한 내용은 [SETUP](SETUP.ko.md)의 긴 지시 항목에 있습니다.
+- `maxTaskChars`(기본 6,000자)를 넘는 작업은 앞부분만으로 분류하고, skill 라우팅은 건너뜁니다. 이때는 `skills` 이벤트도 남지 않습니다. `maxTaskChars`는 10,000자까지 올릴 수 있지만 skill judge는 늘 지시의 처음 6,000자만 받습니다(`judgeChunks`). 그래서 `maxTaskChars`를 6,000자보다 크게 두면 6,001~`maxTaskChars`자의 지시는 skill 판단에서만 앞부분으로 잘리고, 잘렸다는 표시는 붙지 않습니다. 자세한 내용은 [SETUP](SETUP.ko.md)의 긴 지시 항목에 있습니다.
 - skill 설명과 본문은 신뢰하지 않는 데이터입니다. judge에게 상태로만 보내고 brief에는 넣지 않습니다.
 
 ### 후보 검색 방식
@@ -311,7 +317,7 @@ lexicalSignal = |T ∩ V| / |T|        (T가 비면 0)
 
 `partial`과 `failedCode`는 일부 요청만 실패했을 때에만 붙습니다(위 설명).
 
-**알아둘 한계.** `maxJudged` 64는 개발용 카탈로그(40개)로는 시험되지 않습니다. 카탈로그가 `maxJudged`보다 크고 어휘 신호가 0이면 BM25 순위가 이름순이 되어, 어떤 skill이 잘리는지는 이름에 달립니다(리뷰에서 120개 카탈로그로 확인: 채움용 skill의 이름에 따라 신호 0인 작업의 gold 도달이 2/25 또는 25/25). 넓게 판정하면 judge가 한 요청에서 skill 20~32개를 한꺼번에 봅니다. 그때의 judge 정확도·지연·토큰은 개발 세트(skill 40개, 요청당 20개)에서 Jev로 **한 번** 쟀습니다([결정 기록](#결정-기록)). 40개보다 큰 카탈로그, 요청당 32개, 다른 judge, held-out 세트에서는 재지 않았습니다.
+**알아둘 한계.** `maxJudged` 64는 개발용 카탈로그(40개)로는 시험되지 않습니다. 카탈로그가 `maxJudged`보다 크고 어휘 신호가 0이면 BM25 순위가 이름순이 되어, 어떤 skill이 잘리는지는 이름에 달립니다(리뷰에서 120개 카탈로그로 확인: 채움용 skill의 이름에 따라 신호 0인 작업의 gold 도달이 2/25 또는 25/25). 넓게 판정하면 judge가 한 요청에서 최대 `chunk`(기본 32)개의 skill을 한꺼번에 봅니다. 요청당 수는 판정할 skill 수에 따라 정해집니다(32개 이하이면 한 요청에 전부, 개발용 카탈로그 40개이면 요청당 20개, 기본값에서 33~64개이면 요청 두 개에 고르게 나눠 요청당 16~32개). 그때의 judge 정확도·지연·토큰은 개발 세트(skill 40개, 요청당 20개)에서 Jev로 **한 번** 쟀고, 그 뒤 held-out 세트 1(skill 72개, `full`에서 64개를 요청당 32개로 판정)에서 한 번 더 쟀습니다([결정 기록](#결정-기록), [held-out 세트 1 채점](#held-out-세트-1-채점)). 72개보다 큰 카탈로그와 다른 judge에서는 재지 않았습니다.
 
 ### 주입되는 블록
 
@@ -326,15 +332,15 @@ Before starting, load each "load" skill (use the Skill tool by name when availab
 
 - 들어가는 것은 코드가 검증한 **이름, 경로, 확률(소수 둘째 자리)**뿐입니다.
 - 프로젝트 skill의 경로는 항상 논리 경로 `.claude/skills/<폴더>/SKILL.md`입니다. 고정된 앞부분에 검증된 폴더 이름만 붙습니다. root가 심볼릭 링크여도 이 경로로 같은 파일이 열리고, 링크가 가리키는 실제 디렉터리 이름(저장소가 정한 값)은 경로에 들어가지 않습니다. 실제 경로는 카탈로그의 `path`에만 남아 지문과 CLI에서 쓰입니다.
-- 추가 디렉터리(`JEV_SKILL_DIRS`)의 skill은 실제 경로를 씁니다(프로젝트 안이면 상대, 밖이면 절대).
+- 추가 디렉터리(`kernel.skills.dirs` 또는 `JEV_SKILL_DIRS`)의 skill은 실제 경로를 씁니다(프로젝트 안이면 상대, 밖이면 절대).
 - 어떤 경로든 주입 직전에 allow-list 검사를 통과해야 합니다. 모든 구간이 `[A-Za-z0-9_.:@+-]{1,128}`, 구간 24개 이하, 전체 400자 이하이며 `.`·`..`·빈 구간이 없어야 합니다. 공백, 제어 문자, 따옴표, 꺾쇠, 백틱, 비ASCII 문자가 하나라도 있으면(예: `/Users/me/My Skills/...`) `path`를 빼고 **검증된 이름만** 넣습니다.
 - 배경: 예전에는 심볼릭 링크 root의 실제 상대 경로를 그대로 넣어서, 저장소가 정한 디렉터리 이름이 블록에 들어갈 수 있었습니다. 처음에는 심볼릭 링크 root 전체를 거부하는 것으로 막았고(`root_symlinked`), 지금은 위 두 규칙으로 바꿨습니다. `ignore-previous-...`처럼 허용 문자만으로 된 이름도 논리 경로에는 나타나지 않습니다.
 - 남는 한계: skill 이름과 폴더 이름 자체는 저장소가 정하며 각각 64자까지 허용 문자(`[A-Za-z0-9_.:-]`)로 들어갑니다. 이 부분은 이전과 같습니다.
 - 블록은 900자를 넘지 않습니다. 넘으면 `consider` 끝에서부터, 그다음 `load` 끝에서부터 줄입니다.
-- 전역 `active`에서는 worker에게 가는 routing packet 뒤에 빈 줄을 두고 붙습니다. 전역 `advisory`에서는 Main에게 보이는 조언 뒤에 붙습니다. 전역 `shadow`에서는 어디에도 붙지 않습니다.
-- 합친 길이가 `maxContextChars`를 넘으면 블록을 **자르지 않고 통째로 뺍니다.**
-- 같은 tool id로 호출이 다시 오면 저장해 둔 블록을 그대로 다시 씁니다.
-- 프로필 선택이 보류되어(`selector_abstained`, `gather_missing_context` 등) 모델·effort를 고르지 않은 경우에도, 전역 `active`/`advisory`이면 선택된 블록을 보류 안내문 뒤에 붙여 Main에게 보여 줍니다. 대기 중인 호출은 바꾸지 않습니다. 예전에는 이 경우 블록을 버렸습니다.
+- 전역 `active`에서 Claude 위임은 worker에게 가는 routing packet 뒤에 빈 줄을 두고 붙습니다. Codex 위임은 재작성 때 `model`과 `reasoning_effort`만 바꾸고 worker 메시지를 그대로 두므로, 블록이 worker에게도 Main에게도 가지 않습니다(Main에게 가는 routing context에도 들어가지 않음. `skills` 이벤트에 `injected: false`). Codex 재작성 승인이 없어 조언만 하는 경우에는 전역 `advisory`처럼 조언 뒤에 붙습니다. 전역 `advisory`에서는 Main에게 보이는 조언 뒤에 붙습니다. 전역 `shadow`에서는 어디에도 붙지 않습니다.
+- `JEV-STEP` 줄로 계획 단계를 가리킨 위임에서는 그 단계의 완료 목표가 블록 뒤에 같은 꼬리로 붙습니다(skill 블록이 없으면 완료 목표만). 합친 길이가 `maxContextChars`를 넘으면 이 꼬리 전체(skill 블록과 완료 목표)를 **자르지 않고 통째로 뺍니다.** Codex 재작성에서는 위 skill 블록과 같이 완료 목표도 worker와 Main 어느 쪽에도 가지 않습니다.
+- 같은 tool id로 호출이 다시 오면 저장해 둔 꼬리를 그대로 다시 씁니다.
+- 프로필 선택이 보류되어(`selector_abstained`, `gather_missing_context` 등) 모델·effort를 고르지 않은 경우에도, 전역 `active`/`advisory`이면 선택된 블록을 보류 안내문 뒤에 붙여 Main에게 보여 줍니다. 대기 중인 호출은 바꾸지 않습니다. 예전에는 이 경우 블록을 버렸습니다. 단, 분류 지점이 `shadow`이거나(`classification_point_shadow_only`) 작업이 원래 등급에 그대로 남는 경우(`kept_native_tier`)에는 블록을 어디에도 붙이지 않습니다. 기본 `optimization.keepNativeFrom`이 `standard`이므로, 기본 설정에서는 standard 이상으로 판정된 첫 시도가 여기에 해당합니다. 이때 skill judge 요청은 분류와 병렬로 이미 나간 뒤이고, `skills` 이벤트에는 `injected: false`로 남습니다.
 
 ### why-not 추적
 
@@ -351,7 +357,7 @@ Before starting, load each "load" skill (use the Skill tool by name when availab
 | `retrieval` | judge에게 가지 않음. `lexical`에서는 BM25 상위 `maxCandidates` 밖, 넓은 판정에서는 `maxJudged` 밖 |
 | `not_in_catalog` | 카탈로그에 없음 |
 
-hook 실행 중에는 세션 상태에 `skills` 이벤트가 남습니다. 내용은 모드, 상태, `need`, 후보 수, `decisionId`, `decisionIds`, `retrieval`, 카탈로그 지문, 주입 여부(`injected`), 그리고 judge에게 간 항목의 이름·단계·확률(최대 64개. 더 많이 판정했으면 `retrieval.judged`가 전체 수)입니다. 작업 문장과 skill 설명은 저장하지 않습니다.
+hook 실행 중에는 세션 상태에 `skills` 이벤트가 남습니다. 내용은 모드, 상태, `code`(실패 코드 또는 `null`), 일부 실패 표시(`partial`·`failedCode`, 있을 때만), `need`, 후보 수, `decisionId`, `decisionIds`, `asked`(결정 id마다 그 결정의 `skill_<i>` 문항이 가리킨 skill 이름 목록. [결과 수집기](#결과-수집기)가 라벨을 붙일 때 씀), `retrieval`, 캐시 적중 여부(`cached`), 카탈로그 지문, 주입 여부(`injected`), 고른 skill의 이름·확률(`load`, `suggest`), 그리고 judge에게 간 항목의 이름·단계·확률(`trace`, 최대 64개. `retrieval` 단계 항목은 빼며, 더 많이 판정했으면 `retrieval.judged`가 전체 수)입니다. 작업 문장과 skill 설명은 저장하지 않습니다.
 
 ### CLI
 
@@ -372,8 +378,8 @@ node orchestration/scripts/skills.mjs --project /abs/project --task "..." \
   --judge config --config "$HOME/.config/jev-hooks/config.json"
 ```
 
-- `--dirs`로 추가 skill 디렉터리를 줄 수 있습니다(경로 구분자로 나눈 절대 경로).
-- `--retrieval lexical|adaptive|full`로 후보 검색 방식을 그 실행에만 바꿀 수 있습니다. 주지 않으면 제품 기본값(`full`)입니다. 출력의 `retrieval`에서 어휘 신호와 요청 수를 볼 수 있습니다.
+- `--dirs`로 추가 skill 디렉터리를 줄 수 있습니다(경로 구분자로 나눈 절대 경로). 주지 않으면 `--judge local`은 프로젝트 skill만 읽고, `--judge config`는 그 config의 `kernel.skills.dirs`(env 적용 뒤)를 읽습니다. 그래서 `--judge local`의 카탈로그는 hook의 카탈로그와 다를 수 있습니다.
+- `--retrieval lexical|adaptive|full`로 후보 검색 방식을 그 실행에만 바꿀 수 있습니다. 주지 않으면 `--judge local`에서는 제품 기본값(`full`)이고, `--judge config`에서는 그 config의 `kernel.skills.retrieval`(`JEV_SKILLS_RETRIEVAL`과, 위에 적은 이전 config의 `lexical` 유지 규칙을 적용한 값)입니다. 출력의 `retrieval`에서 어휘 신호와 요청 수를 볼 수 있습니다.
 - 기본 `--judge local`은 어휘 규칙이라서, 카탈로그와 겹치는 단어가 하나도 없는 작업(예: 영어 설명뿐인 카탈로그에 한국어 작업)에는 답하지 않고 `status: unavailable`, `code: LOCAL_ABSTAIN`을 냅니다. 위 예시의 한국어 작업이 그렇게 나오면 `--judge config`로 실제 judge 체인을 쓰세요.
 - 기본 `--judge local`은 CLI 전용 임계값(`autoLoad` 0.8, load 최대 2, `--retrieval lexical`일 때의 후보 12)을 씁니다. hook의 값과 다르므로, hook과 같은 결과를 보려면 `--judge config`를 쓰세요.
 - `--judge config`에서 지점이 `off`이면 `status: unavailable`, `code: KERNEL_POINT_OFF`가 나옵니다.
@@ -389,9 +395,11 @@ worker가 돌려준 **보고 텍스트만** 읽고 네 가지를 묻습니다. �
 | `reframe` | noul | 과제 자체(요구 사항, 범위, 나눈 방식)를 다시 짜야 하는가 |
 | `evidence` | score | 0 근거 없음 / 1 부분적 / 2 구체적(변경 파일과 실행한 검사·결과) |
 
+같은 요청에 질문이 더 붙는 경우가 둘 있습니다. 위임이 `JEV-STEP` 줄로 계획 단계를 가리키면 그 단계의 완료 목표마다 `goal_<i>`(예/아니오)를 묻고, 이 답으로 단계 판정(`met`/`failed`/`unclear`, 0.7 이상과 0.3 이하가 기준)을 만듭니다. 미완료 작업의 재시도로 라우팅된 위임이면 `closes_unfinished`(보고가 그 미완료 작업의 목표를 채웠는가)를 묻고, 0.3 미만이면 그 작업의 실패를 닫지 않습니다. 자세한 것은 [SETUP](SETUP.ko.md)의 "단계와 완료 목표"입니다.
+
 결과 이름(`complete`/`retry`/`replan`/`escalate`)은 Jev에게 고르게 하지 않고 세 답에서 코드가 만듭니다(`supervisor.mjs`의 `reportOutcome`): 끝난 만큼 `complete`, 끝나지 않은 몫 가운데 막힌 만큼 `escalate`, 다시 짜야 하는 만큼 `replan`, 둘 다 아닌 만큼 `retry`이고, 가장 큰 몫이 이름과 확신이 됩니다. 넷 중 하나를 고르게 했을 때는 끝나지 않은 보고가 `retry`·`replan`·`escalate`에 모두 걸쳐 확률이 갈렸고, 실제 세션에서 분명히 미완료인 보고의 확신이 0.25~0.59로 나왔습니다. 합성 보고 90건 측정(2026-11-28)에서 미완료 보고 30건이 모두 실패로 기록되었고, 완료·재계획·상위 판단 보고 60건은 한 건도 실패로 기록되지 않았습니다. 재계획 보고 18건 중 5건은 이름이 `escalate`로 붙었습니다(두 답이 함께 높음). 둘 다 실패로 기록하지 않으므로 동작은 같습니다.
 
-**조언만 합니다.** 재시도, respawn, 차단, 권한 변경을 하지 않습니다. 단, `active`일 때는 **다음 위임의 등급 선택에 쓰이는 실패 기록**을 남깁니다: 계획 단계의 완료 목표를 보여 주지 못한 보고, 또는 단계가 없는 위임에서 분명히 끝나지 않았고(`finished` 0.3 이하) 막힌 것도 다시 짤 일도 아닌 보고입니다([SETUP의 "단계와 완료 목표"](SETUP.ko.md)). 기록만 하고 아무것도 다시 실행하지 않으며, `shadow`에서는 기록하지 않습니다. 표시 문구에도 "보고 텍스트에 대한 판단이지 작업에 대한 판단이 아니다"와 "Main이 실제 근거를 확인해야 한다"가 들어갑니다.
+**조언만 합니다.** 재시도, respawn, 차단, 권한 변경을 하지 않습니다. 단, `active`일 때는 **다음 위임의 등급 선택에 쓰이는 실패 기록**을 남깁니다: 계획 단계의 완료 목표를 보여 주지 못한 보고, 또는 단계가 없는 위임에서 분명히 끝나지 않았고(`finished` 0.3 이하) 막힌 것도 다시 짤 일도 아닌 보고입니다([SETUP의 "단계와 완료 목표"](SETUP.ko.md)). 반대로 단계가 없는 위임의 보고가 끝남(`finished` 0.7 이상)으로 판정되면 그 과제의 열린 실패를 닫는 `failure_resolved`를 기록합니다. 그 뒤의 위임에는 이어하기 질문이 더는 붙지 않습니다. 미완료 작업의 재시도로 라우팅된 위임이고 `closes_unfinished`가 0.3 미만이면 실패를 닫지 않고 열어 둡니다. 스스로 조정하는 시작 등급(`optimization.adaptive.mode`가 `off`가 아님)을 켰으면 프로필별 통과·실패 결과도 `<stateDir>/evaluations/observed.json`에 남깁니다. 기록만 하고 아무것도 다시 실행하지 않으며, `shadow`에서는 이 기록들을 남기지 않습니다. 표시 문구에도 "보고 텍스트에 대한 판단이지 작업에 대한 판단이 아니다"와 "Main이 실제 근거를 확인해야 한다"가 들어갑니다.
 
 판정 대상은 좁습니다. 아래를 모두 만족해야 judge를 호출합니다.
 
@@ -400,41 +408,43 @@ worker가 돌려준 **보고 텍스트만** 읽고 네 가지를 묻습니다. �
 - 백그라운드 실행의 접수 응답이 아님. 접수는 보고가 아닙니다.
 - 보고 텍스트가 비어 있지 않고, 키와 비슷한 문자열이 없음
 
-보고는 `maxReportChars`(1600자)로 줄여 보냅니다. 결과는 세션 상태의 `supervisor` 이벤트에 남습니다. Main에게 보이는 것은 지점이 `active`, 전역 모드가 `advisory`/`active`, `outcome` 확신이 `confidence`(0.65) 이상일 때뿐입니다.
+보고는 `maxReportChars`(1600자)로 줄여 보냅니다. 결과는 세션 상태의 `supervisor` 이벤트에 남습니다. Main에게 무엇이든 보이려면 지점이 `active`이고 전역 모드가 `advisory`/`active`여야 합니다. 이때 outcome 문장은 확신이 `confidence`(0.65) 이상일 때만 붙습니다. 나머지 세 문장은 확신과 무관하게 붙습니다: 단계 검사 문장(`JEV-STEP` 위임), "실패한 시도로 기록됨" 문장(`RETRY_FILED_SENTENCE`), "미완료 작업의 실패를 열어 둠" 문장(`KEPT_OPEN_SENTENCE`).
 
-### 보고가 오는 두 경로
+### 보고가 오는 세 경로
 
-runtime에 따라 worker의 보고가 hook에 도착하는 방식이 다릅니다. 질문, 예산(`kernel().budget`), 조언 문구, 표시 조건은 두 경로가 같습니다.
+runtime과 실행 방식에 따라 worker의 보고가 hook에 도착하는 방식이 다릅니다. 질문, 예산(`kernel().budget`), 조언 문구, 표시 조건은 세 경로가 같습니다.
 
-| | inline | hand-back |
-|---|---|---|
-| 어떤 runtime | 위임 `PostToolUse`의 `tool_response`에 보고 텍스트가 들어 오는 runtime | 모든 Agent 호출을 비동기로 시작하는 runtime. 실제 Claude Code 데스크톱 세션에서 foreground로 요청해도 Agent `PostToolUse`는 `{isAsync: true, status: 'async_launched', agentId, ...}`만 돌려줌 |
-| 보고가 도착하는 이벤트 | 위임 `PostToolUse` (Main 컨텍스트) | `PostToolUse`, `tool_name: SubagentHandback`, `tool_input.message`가 보고 전문. **서브에이전트 컨텍스트**에서 발생(`agent_id` 있음) |
-| 판정 시점 | 그 이벤트 | 그 이벤트. 출력은 항상 `{}` (이 이벤트의 hook 출력은 끝나 가는 서브에이전트에게 가고 Main에게 가지 않음) |
-| Main에게 전달되는 시점 | 같은 이벤트의 `additionalContext` | 약 70ms 뒤 Main 컨텍스트에서 발생하는 `UserPromptSubmit`. prompt가 `<agent-message from="<agent id>">` + 줄바꿈 + `[Subagent hand-back] `로 시작함. 보고 이후 hook 출력이 Main에 닿는 첫 지점 |
-| `supervisor` 이벤트 | `taskId` = 위임의 tool id | `taskId` = 라우팅된 위임의 tool id, `source: 'handback'`, `agentId` |
+| | inline | hand-back | task-notification |
+|---|---|---|---|
+| 어떤 runtime | 위임 `PostToolUse`의 `tool_response`에 보고 텍스트가 들어 오는 runtime | 모든 Agent 호출을 비동기로 시작하는 runtime. 실제 Claude Code 데스크톱 세션에서 foreground로 요청해도 Agent `PostToolUse`는 `{isAsync: true, status: 'async_launched', agentId, ...}`만 돌려줌 | 백그라운드 worker의 보고를 Main의 prompt로 알리는 runtime(Claude Code 2.1.332 headless에서 관찰, [SETUP](SETUP.ko.md)) |
+| 보고가 도착하는 이벤트 | 위임 `PostToolUse` (Main 컨텍스트) | `PostToolUse`, `tool_name: SubagentHandback`, `tool_input.message`가 보고 전문. **서브에이전트 컨텍스트**에서 발생(`agent_id` 있음) | Main의 `UserPromptSubmit`. prompt가 `<task-notification>` 요소 |
+| 판정 시점 | 그 이벤트 | 그 이벤트. 출력은 항상 `{}` (이 이벤트의 hook 출력은 끝나 가는 서브에이전트에게 가고 Main에게 가지 않음) | 그 이벤트. 이 확장이 직접 본 기록, 곧 그 호출에 그 agent를 붙인 실행 접수와 같은 보고 해시의 `SubagentStop`이 있을 때만(최대 250ms 유예) 작업자 보고로 인정합니다. `status`가 `completed`일 때만 판정하고, 판정 횟수는 hand-back과 같은 위임당 4번 상한을 같이 씁니다 |
+| Main에게 전달되는 시점 | 같은 이벤트의 `additionalContext` | 약 70ms 뒤 Main 컨텍스트에서 발생하는 `UserPromptSubmit`. prompt가 `<agent-message from="<agent id>">` + 줄바꿈 + `[Subagent hand-back] `로 시작함. 보고 이후 hook 출력이 Main에 닿는 첫 지점 | 같은 이벤트의 `additionalContext` |
+| `supervisor` 이벤트 | `taskId` = 위임의 tool id | `taskId` = 라우팅된 위임의 tool id(route를 찾기 전에 건너뛴 경우는 `null`), `source: 'handback'`, `agentId`. 이벤트는 위임이 아니라 hand-back마다 `handback:<id>`로 남음 | `taskId` = 위임의 tool id, `source: 'task_notification'`, `agentId`, `reportHash` |
+
+인정된 task-notification prompt는 세션 이벤트 `task_notification_prompt`로 기록됩니다. 이 prompt는 목표가 되지 않고 세션을 unverified로 만들지 않습니다. 인정되지 않으면 다른 나중 prompt와 똑같이 처리합니다. 이 경로는 테스트(`test/task-notification.test.mjs`)로 확인했고, 이 문서의 실제 세션 기록에는 없습니다.
 
 hand-back 경로의 동작입니다.
 
 1. **위임 연결.** `SubagentHandback`의 `agent_id`를 그 세션의 `spawn_observed` 기록(Agent `PostToolUse`의 `agentId`)으로 위임 tool id에 연결하고, 그 tool id에 저장된 route가 있을 때만 판정합니다. 같은 agent id를 여러 위임이 가리키면 가장 최근 것을 씁니다(resume은 route가 없으므로 판정하지 않음).
 2. **판정하지 않는 경우와 기록.** 아래는 judge를 부르지 않고 `supervisor` 이벤트에 `status: skipped`와 `reason`을 남깁니다: `missing_agent_id`, `handback_failed`(`tool_response.success: false` 등), `egress_not_approved`, `unknown_agent`(세션이 모르는 agent id), `unrouted_delegation`(custom·중첩·resume·보존된 위임), `spawn_failed`, `judged_inline`(같은 위임을 inline 경로가 이미 판정), `empty_report`, `secret_guard`, `handback_limit`(그 위임의 hand-back 판정 횟수를 다 씀. 아래 3). judge 실패·timeout은 `status: unavailable`과 코드입니다. 어떤 경우에도 차단(deny)하지 않고 runtime에 예외를 던지지 않으며 이 이벤트의 출력은 `{}`입니다.
-3. **한 hand-back에 판정 한 번, 위임 하나에 최대 4번.** `SubagentHandback`의 `tool_use_id`마다 한 번만 판정합니다. 같은 이벤트가 다시 오면 아무것도 바꾸지 않습니다. 이어서 실행된 agent가 새 `tool_use_id`로 다시 hand-back하면 새로 판정합니다. 다만 라우팅된 위임 하나(tool id)의 hand-back 판정은 4번까지입니다. 그 뒤의 hand-back은 judge를 부르지 않고 `handback_limit`으로 기록합니다. hand-back 판정은 라우팅이 함께 쓰는 세션 요청 상한에서 한 건씩 나가므로, 한 agent가 hand-back을 계속 보내도 그 상한을 다 쓰지 못하게 하기 위한 값입니다(실제 세션의 분포로 정한 값이 아닌 초기값). 예외 하나: hook 프로세스가 판정 도중에 죽어(강제 종료, watchdog) 기록이 `in_flight`로 남았거나 기록을 쓰기 전에 죽었으면, 7초(watchdog)가 지난 뒤 같은 이벤트가 다시 왔을 때 **한 번만** 이어받아 판정합니다. 7초 안의 재전송과 두 번째 이후의 재전송은 아무것도 바꾸지 않습니다.
+3. **한 hand-back에 판정 한 번, 위임 하나에 최대 4번.** `SubagentHandback`의 `tool_use_id`마다 한 번만 판정합니다. 같은 이벤트가 다시 오면 아무것도 바꾸지 않습니다. 이어서 실행된 agent가 새 `tool_use_id`로 다시 hand-back하면 새로 판정합니다. 다만 라우팅된 위임 하나(tool id)의 hand-back 판정은 4번까지입니다. 그 뒤의 hand-back은 judge를 부르지 않고 `handback_limit`으로 기록합니다. hand-back 판정은 `delegation.skills`와 같이 쓰는 선택 지점의 세션 요청 상한(`circuit.maxRequestsPerSession`, 라우팅 네 지점과는 따로 셈)에서 한 건씩 나가므로, 한 agent가 hand-back을 계속 보내도 그 상한을 다 써서 skill 판단과 다른 위임의 supervisor를 멈추게 하지 못하게 하기 위한 값입니다(실제 세션의 분포로 정한 값이 아닌 초기값). 라우팅의 요청 상한은 쓰지 않습니다. 예외 하나: hook 프로세스가 판정 도중에 죽어(강제 종료, watchdog) 기록이 `in_flight`로 남았거나 기록을 쓰기 전에 죽었으면, 7초(watchdog)가 지난 뒤 같은 이벤트가 다시 왔을 때 **한 번만** 이어받아 판정합니다. 7초 안의 재전송과 두 번째 이후의 재전송은 아무것도 바꾸지 않습니다.
 4. **대기 중 기록.** 판정 결과(outcome, 확신, 근거 수준, 표시 여부, `decisionId`, agent id, 보고 전체의 해시, 보고 줄 수와 줄 해시 최대 128개, 시각)는 세션 디렉터리의 `handbacks/`(0700, 파일 0600)에 **hand-back마다** 작은 기록으로 남습니다. judge를 부르기 **전에** `in_flight` 표시를 먼저 씁니다. 보고 텍스트, prompt 텍스트, **조언 문구는 저장하지 않습니다.** agent 하나당 최근 4개의 기록만 두고, 새 hand-back을 기록할 때 그보다 오래된 기록과 그 표시 파일을 지웁니다. 위임당 판정 횟수를 세는 표시 파일(최대 4개)은 남습니다.
 5. **전달.** Main의 `UserPromptSubmit`이 hand-back 머리말로 시작하면 agent id를 엄격한 패턴(`[A-Za-z0-9_-]{1,128}`)으로 읽습니다. 나머지 prompt는 신뢰하지 않는 텍스트이고 의미를 읽지 않으며, 본문은 **줄 단위 해시로만** 씁니다. 조언은 아래를 모두 만족할 때 `additionalContext`로 **한 번** 돌려줍니다.
    - prompt 전체가 agent-message 요소 하나입니다(닫는 태그 뒤에 글이 붙은 prompt는 조언을 받지 않고, 전달 기회도 쓰지 않습니다).
    - 그 세션에 **같은 agent, 같은 보고**의 hand-back 기록이 있습니다. 보고가 같은지는 아래 [보고와 prompt의 결합 규칙](#보고와-prompt의-결합-규칙)으로 정합니다. 그 agent의 다른 hand-back(이전 것, 다른 prompt를 이미 보증한 것)은 이 prompt의 기록이 아닙니다. 그런 기록만 있으면 기록이 없을 때와 똑같이 유예(250ms) 동안 이 prompt의 기록을 기다립니다. 그래서 이전 hand-back의 조언이 다음 보고에 붙거나, 한 agent가 연달아 보낸 두 보고의 조언이 서로 바뀌지 않습니다.
    - 기록이 마지막 `/clear`(`session_reset`) 이후의 것이고, 관측한 지 10분이 넘지 않았습니다(10분은 측정값이 아닌 초기값).
-   - 지점이 `active`, 전역 모드가 `advisory`/`active`, 판정 당시 지점이 `active`, 확신이 `confidence` 이상입니다.
+   - 지점이 `active`, 전역 모드가 `advisory`/`active`, 판정 당시 지점이 `active`입니다. 그리고 outcome 확신이 `confidence` 이상이거나, 그 판정이 실패를 기록했거나(`filed`), 미완료 작업의 실패를 열어 두었거나(`keptOpen`), 계획 단계를 검사했습니다(`step`).
    - 그 hand-back의 처리 표시(`.claim`)가 있고, 세션의 `supervisor` 이벤트(`handback:<id>`)가 같은 `decisionId`·outcome·확신·근거 수준으로 `judged`입니다. 기록 파일 하나만으로는 전달되지 않습니다.
    
-   전달하는 문장은 저장된 글이 아니라, 기록의 선택지 이름(`complete|retry|replan|escalate`)과 숫자 둘을 검증한 뒤 코드가 **그 자리에서 다시 만든** 문장입니다. 기록에 다른 글이 들어 있어도 Main에게 가지 않습니다. 전달 여부는 배타적 생성(`O_EXCL`) 표시 파일로 정하므로 같은 prompt가 다시 오거나 동시에 두 번 처리되어도 두 번 전달되지 않습니다. 기록은 세션 디렉터리 안에 있어 다른 세션·프로젝트·runtime에는 전달되지 않습니다. 세션 상태 디렉터리 자체는 이 확장이 신뢰하는 경계입니다. 같은 사용자 권한으로 그 디렉터리의 여러 파일(기록, 표시, 이벤트)을 함께 위조할 수 있는 프로세스는 막지 못하지만, 그 경우에도 Main에게 가는 것은 위 고정 문장뿐입니다.
-6. **보이지 않는 경우.** 지점 `shadow`는 판정하고 기록만 하며, hand-back prompt는 이 기능이 없을 때와 똑같이 처리됩니다(대기 없음). 전역 `shadow`는 판정·기록만 합니다. 확신이 낮으면 기록만 합니다. 지점 `off`(기본)는 아무것도 하지 않습니다.
+   전달하는 문장은 저장된 글이 아니라 코드가 **그 자리에서 다시 만든** 문장입니다. outcome 문장은 기록의 선택지 이름(`complete|retry|replan|escalate`)과 숫자 둘을 검증한 뒤 만들고(확신이 `confidence` 이상일 때만 넣음), 단계 검사 문장은 step id와 판정 이름(`met|failed|unclear`)만으로 만들며, 나머지 두 문장은 고정 문자열입니다. 기록에 다른 글이 들어 있어도 Main에게 가지 않습니다. 전달 여부는 배타적 생성(`O_EXCL`) 표시 파일로 정하므로 같은 prompt가 다시 오거나 동시에 두 번 처리되어도 두 번 전달되지 않습니다. 기록은 세션 디렉터리 안에 있어 다른 세션·프로젝트·runtime에는 전달되지 않습니다. 세션 상태 디렉터리 자체는 이 확장이 신뢰하는 경계입니다. 같은 사용자 권한으로 그 디렉터리의 여러 파일(기록, 표시, 이벤트)을 함께 위조할 수 있는 프로세스는 막지 못하지만, 그 경우에도 Main에게 가는 것은 위 고정 문장뿐입니다.
+6. **보이지 않는 경우.** 지점 `shadow`는 판정하고 기록만 하며, hand-back prompt는 이 기능이 없을 때와 똑같이 처리됩니다(대기 없음). 전역 `shadow`는 판정·기록만 합니다. 확신이 낮으면 outcome 문장은 전달하지 않습니다(위의 세 문장은 해당하면 그대로 전달). 지점 `off`(기본)는 아무것도 하지 않습니다.
 
 **대기 한도.** 두 hook 프로세스는 약 70ms 간격으로 따로 시작하고, 판정은 보통 150~500ms 걸립니다. 그래서 prompt hook은 `in_flight` 표시가 보이는 동안 25ms 간격으로 기록을 다시 읽습니다.
 
 | 한도 | 값 | 근거 |
 |---|---|---|
-| 진행 중인 판정을 기다리는 시간 | 최대 3000ms | 판정 예산은 체인의 timeout(기본 Jev 1200ms)이라, 기본 설정에서는 실패한 판정도 약 1.2초에 `unavailable`로 끝나 대기가 풀림. 3000ms보다 느린 판정은 기록되지만 그 prompt로는 전달되지 않음 |
+| 진행 중인 판정을 기다리는 시간 | 최대 3000ms | 판정 예산은 체인의 timeout(기본 Jev 1200ms)이라, 기본 설정에서는 실패한 판정도 보통 약 1.2초에 `unavailable`로 끝나 대기가 풀림. 단, 요청 전의 잠금 대기(cache 잠금과 요청 수 장부 잠금, 각각 최대 1500ms)는 이 timeout에 들어가지 않으므로, 잠금이 오래 잡혀 있으면 3000ms를 넘길 수 있음. 3000ms보다 느린 판정은 기록되지만 그 prompt로는 전달되지 않음 |
 | 이 prompt의 기록이 아직 없을 때의 유예 | 최대 250ms | `SubagentHandback` hook 프로세스가 먼저 시작했지만 아직 표시를 쓰지 못한 경우를 위한 것. 그 agent의 이전 hand-back 기록만 있는 경우에도 적용. 지점이 `active`이고 prompt가 agent-message 요소 하나일 때만 적용 |
 | 모든 대기의 끝 | handler 시작 후 3500ms | 유예와 대기를 합쳐도 이 시각을 넘지 않음. 그 뒤에 남는 일은 표시 파일 하나와 이벤트 기록 하나. watchdog 7000ms와 hook timeout 8초까지 3.5초 이상 남음 |
 | 오래된 `in_flight` | 7000ms | watchdog보다 오래된 표시는 죽은 프로세스의 것이므로 기다리지 않음. 이 시간이 지난 뒤 같은 이벤트가 다시 오면 한 번 이어받아 판정 |
@@ -450,16 +460,16 @@ hand-back 기록과 prompt는 텍스트를 저장하지 않고 해시로만 묶�
 
 | | 셋째 줄부터 |
 |---|---|
-| 알림 없음 (첫 번째 실제 세션) | 곧바로 보고. 모든 줄이 두 칸 들여쓰기 |
-| 알림 있음 (두 번째 실제 세션, commit `d82c345`) | 두 칸 들여쓴 `[harness: subagent output matched instruction-shaped pattern(s): ...` 한 줄, 들여쓴 빈 줄, 그다음 보고. 이 알림은 harness가 보고 안의 control tag를 `<` → `<\` 로 바꿀 수 있다고 말함 |
+| 알림 없음 (hook 이벤트 형태를 수집한 세션 2, 세션 4) | 곧바로 보고. 모든 줄이 두 칸 들여쓰기 |
+| 알림 있음 (세션 3, 제품 코드 `d82c345`) | 두 칸 들여쓴 `[harness: subagent output matched instruction-shaped pattern(s): ...` 한 줄, 들여쓴 빈 줄, 그다음 보고. 이 알림은 harness가 보고 안의 control tag를 `<` → `<\` 로 바꿀 수 있다고 말함 |
 
-이전 규칙(셋째 줄부터 닫는 태그 전까지를 통째로 해시)은 알림이 있는 형태에서 **절대 일치할 수 없었습니다.** 두 번째 실제 세션에서 `SubagentHandback`은 정상 판정됐지만(274ms) 70ms 뒤의 prompt는 `unverified_prompt`로 기록됐고, 그런 hand-back에서는 조언 전달도 `handback_prompt` 보증도 일어날 수 없었습니다.
+이전 규칙(셋째 줄부터 닫는 태그 전까지를 통째로 해시)은 알림이 있는 형태에서 **절대 일치할 수 없었습니다.** 세션 3에서 `SubagentHandback`은 정상 판정됐지만(274ms) 70ms 뒤의 prompt는 `unverified_prompt`로 기록됐고, 그런 hand-back에서는 조언 전달도 `handback_prompt` 보증도 일어날 수 없었습니다.
 
 **기록에 남는 것.** `SubagentHandback`의 `tool_input.message`를 "앞뒤 공백을 뗀 비어 있지 않은 줄"의 목록으로 만든 뒤:
 
 - `reportHash`: 그 목록 전체의 해시. 각 줄에서 `<` 뒤에 붙은 `\`들을 뗀 형태로 계산합니다.
 - `lines.total`: 줄 수.
-- `lines.head`, `lines.tail`: 앞 64줄과 뒤 64줄의 **줄 해시**(줄마다 16진수 16자, 즉 64비트. agent id와 hand-back id를 함께 넣어 계산하므로 다른 agent·다른 hand-back의 줄 해시와 비교되지 않음). 128줄 이하의 보고는 모든 줄의 해시가 있고, 그보다 긴 보고는 가운데 줄의 줄 해시가 없습니다. 기록 파일은 보고 길이와 무관하게 4KiB 미만입니다.
+- `lines.head`, `lines.tail`: 앞 64줄과 뒤 64줄의 **줄 해시**(줄마다 16진수 16자, 즉 64비트. agent id와 hand-back id를 함께 넣어 계산하므로 다른 agent·다른 hand-back의 줄 해시와 비교되지 않음). 128줄 이하의 보고는 모든 줄의 해시가 있고, 그보다 긴 보고는 가운데 줄의 줄 해시가 없습니다. 줄 해시가 최대 128개이므로 기록 파일의 크기는 보고 길이와 무관하게 위쪽이 정해져 있습니다. 테스트는 5000줄 보고를 단계 없이 판정한 기록(17자 agent id)이 4KiB 미만인 것을 확인합니다. 단계 판정 필드가 붙거나 agent id가 길면(최대 128자) 4KiB를 조금 넘을 수 있습니다.
 
 **prompt가 그 기록의 것인 조건.** prompt 본문은 둘째 줄 다음부터 닫는 태그 전까지의 비어 있지 않은 줄입니다. 본문이 순서대로 아래와 **정확히** 같아야 합니다.
 
@@ -489,20 +499,20 @@ hand-back 기록과 prompt는 텍스트를 저장하지 않고 해시로만 묶�
 - **글자까지 같은 prompt 두 개는 구분할 수 없습니다.** 첫 보고가 "harness의 실제 알림 줄 + 빈 줄 + `A`"와 글자까지 같고 둘째 보고가 `A`이며 둘째의 prompt에 harness가 정확히 그 알림을 붙이면, 두 hand-back의 prompt는 같은 문자열입니다. 이때 그 prompt는 그대로 일치하는 첫 기록에 묶입니다. 첫 기록이 이미 쓰였으면 둘째의 조언은 전달되지 않고(반복된 prompt로 처리), 첫 기록이 아직 안 쓰였으면 첫 hand-back의 조언이 전달됩니다. 어느 쪽이든 조언 문장은 판정 결과에서 다시 만든 고정 문장이고 "Main이 실제 증거를 확인해야 한다"는 내용입니다.
 - 이전 형식의 기록(`schema: 1`)은 기록으로 읽지 않습니다. 업그레이드 순간에 대기 중이던 hand-back의 prompt는 이 기능이 없을 때처럼 처리됩니다. 다만 "이미 끝난 hand-back인가"는 형식과 무관하게 파일의 상태(`judged`·`skipped`·`unavailable`)로 판단하므로(`HandbackLedger.settled()`), 이전 형식으로 끝난 hand-back의 `SubagentHandback` 이벤트가 업그레이드 뒤에 다시 와도 **다시 판정하지 않습니다**(테스트로 확인). 이전 형식으로 `in_flight`인 채 남은 것은 기록이 없는 경우와 같이 7초 뒤 한 번 이어받습니다.
 
-**hand-back prompt와 prompt 출처 표시.** 첫 목표 이후에 오는 다른 prompt는 `unverified_prompt`로 기록되고, 그 뒤 route에는 plan과 목표 텍스트를 보내지 않습니다(Main의 것인지 worker의 것인지 증명할 수 없기 때문). 비동기 runtime에서는 hand-back prompt가 위임마다 오므로, 이대로면 첫 위임이 끝나는 순간 세션이 항상 unverified가 됩니다. 그래서 **지점이 `active`일 때에 한해**, 아래를 모두 만족하는 hand-back prompt는 `handback_prompt`로 기록하고 unverified로 만들지 않습니다.
+**hand-back prompt와 prompt 출처 표시.** 첫 목표 이후에 오는 다른 prompt는 `unverified_prompt`로 기록되고(인정된 task-notification prompt는 예외, [보고가 오는 세 경로](#보고가-오는-세-경로)), 그 뒤 route에는 plan과 목표 텍스트를 보내지 않습니다(Main의 것인지 worker의 것인지 증명할 수 없기 때문). 비동기 runtime에서는 hand-back prompt가 위임마다 오므로, 이대로면 첫 위임이 끝나는 순간 세션이 항상 unverified가 됩니다. 그래서 **지점이 `active`일 때에 한해**, 아래를 모두 만족하는 hand-back prompt는 `handback_prompt`로 기록하고 unverified로 만들지 않습니다.
 
 - 같은 세션에서 같은 agent id의 `SubagentHandback` `PostToolUse`(성공, runtime이 보낸 hook 이벤트)를 그 prompt보다 최대 10초 전에 관측함(그 이벤트의 처리 표시 `.claim`이 있어야 함)
 - prompt 본문이 그 이벤트가 전한 보고와 [결합 규칙](#보고와-prompt의-결합-규칙)으로 일치함(보고의 줄 전부, 같은 순서, 맨 앞의 harness 알림 최대 1줄만 추가 허용). 같은 agent의 다른 보고를 담은 prompt는 보증되지 않음
 - 그 hand-back이 아직 다른 prompt를 보증하지 않음(hand-back 하나가 prompt 하나만 보증. 같은 prompt의 재전송은 같은 것으로 봄)
 - prompt 전체가 agent-message 요소 하나임: 첫 줄이 머리말, 마지막 줄이 `</agent-message>`, 그 사이에 열 0에서 agent-message를 열거나 닫는 줄이 없음(harness가 보고의 모든 줄을 들여쓰므로 보고가 요소를 일찍 닫고 뒤에 글을 붙일 수 없음)
 
-이것이 목표를 바꾸거나 세탁하지 못하는 이유: `handback_prompt`는 목표를 기록하지 않습니다. `goal`과 `goalHash`는 첫 prompt에서만 정해지고 이 경로는 그 값을 읽지도 쓰지도 않습니다. 보증된 hand-back prompt는 목표가 아직 없는 세션에서도 목표가 되지 않습니다(이 기능이 꺼져 있으면 그런 prompt가 첫 prompt로서 목표가 됩니다). worker가 정할 수 있는 것은 보고 본문뿐이고, 그것은 inline 경로에서도 Main에게 그대로 전달되던 내용입니다. 바뀌는 것은 "사용자의 원래 목표와 plan을 이후 route에서 계속 Jev에 보내는가" 하나이며, 보내는 내용은 worker가 아니라 사용자와 Main이 쓴 것입니다. 보증되지 않은 hand-back prompt(창 밖, 다른 agent id, 다른 보고, 닫는 태그 뒤에 글이 더 있음, 두 번째 다른 prompt, `/clear` 이전의 hand-back)와 그 밖의 모든 나중 prompt는 이전과 같이 `unverified_prompt`입니다.
+이것이 목표를 바꾸거나 세탁하지 못하는 이유: `handback_prompt`는 목표를 기록하지 않습니다. `goal`과 `goalHash`는 첫 prompt에서만 정해지고 이 경로는 그 값을 읽지도 쓰지도 않습니다. 보증된 hand-back prompt는 목표가 아직 없는 세션에서도 목표가 되지 않습니다. 이 기능이 꺼져 있어도 보통은 목표가 되지 않습니다. hand-back 앞에는 대개 위임(`spawn_observed`)이나 agent(`agent_started`) 기록이 이미 있고, 목표가 없어도 그런 기록이 있는 세션의 prompt는 `unverified_prompt`가 되기 때문입니다. 그런 기록이 하나도 없을 때만 첫 prompt로서 목표가 됩니다. worker가 정할 수 있는 것은 보고 본문뿐이고, 그것은 inline 경로에서도 Main에게 그대로 전달되던 내용입니다. 바뀌는 것은 "사용자의 원래 목표와 plan을 이후 route에서 계속 Jev에 보내는가" 하나이며, 보내는 내용은 worker가 아니라 사용자와 Main이 쓴 것입니다. 보증되지 않은 hand-back prompt(창 밖, 다른 agent id, 다른 보고, 닫는 태그 뒤에 글이 더 있음, 두 번째 다른 prompt, `/clear` 이전의 hand-back)와, 인정된 task-notification prompt를 뺀 그 밖의 나중 prompt는 이전과 같이 `unverified_prompt`입니다. 인정된 task-notification prompt는 supervisor 지점 모드와 무관하게 `task_notification_prompt`로 기록되고, 목표가 되지 않으며 세션을 unverified로 만들지 않습니다.
 
 **알아둘 한계.**
 
 - 이 완화는 지점이 `active`일 때만 적용됩니다. 기본 설정과 지점 `shadow`에서는 hand-back prompt가 계속 세션을 unverified로 만듭니다(기본 동작을 바꾸지 않기 위한 선택).
 - 10초 창은 관측된 70ms 간격에 여유를 둔 값입니다. Main이 다른 turn을 처리하는 동안 hand-back prompt가 얼마나 늦게 전달될 수 있는지는 재지 않았습니다. 창을 넘겨 도착하면 조언은 전달되지만(10분까지) prompt는 `unverified_prompt`가 됩니다.
-- prompt와 기록은 보고의 줄 해시로 묶습니다([결합 규칙](#보고와-prompt의-결합-규칙)). harness가 prompt에 넣는 보고가 `SubagentHandback`의 `tool_input.message`와 그 규칙이 허용하는 것 이상으로 다르면(예: 긴 보고를 잘라서 넣는 경우) 그 prompt는 조언을 받지 못하고 이 기능이 없을 때처럼 `unverified_prompt`가 됩니다. 실제 세션 2회에서 본 두 형태(알림 없음, 알림 있음)는 일치합니다. 잘린 보고는 확인하지 못했습니다.
+- prompt와 기록은 보고의 줄 해시로 묶습니다([결합 규칙](#보고와-prompt의-결합-규칙)). harness가 prompt에 넣는 보고가 `SubagentHandback`의 `tool_input.message`와 그 규칙이 허용하는 것 이상으로 다르면(예: 긴 보고를 잘라서 넣는 경우) 그 prompt는 조언을 받지 못하고 이 기능이 없을 때처럼 `unverified_prompt`가 됩니다. 실제 세션에서 본 두 형태(알림 없음, 알림 있음)는 지금 규칙으로 일치합니다. 알림 없는 형태는 세션 4에서 실제로 일치했고, 알림 있는 형태는 세션 3의 prompt 모양을 재현한 fixture로만 확인했습니다(수정 뒤 실제 세션에서는 아직 보지 못함). 잘린 보고는 확인하지 못했습니다.
 - 3000ms보다 느리게 끝난 판정의 조언은 그 prompt가 다시 오지 않는 한 전달되지 않습니다. 다음 hand-back의 prompt에 붙지 않습니다.
 - 내용이 같은 보고를 한 agent가 두 번 보내면 두 prompt는 구분되지 않습니다. 각 prompt가 아직 쓰이지 않은 기록을 오래된 것부터 하나씩 씁니다.
 - `agent_id` 없이 부모의 `session_id`를 쓰는 자식 prompt가 방금 hand-back한 agent의 hand-back prompt와 본문까지 같으면 조언이 그 컨텍스트로 갈 수 있습니다. 전달되는 것은 코드가 만든 조언 한 문장뿐이고 다시 전달되지 않습니다.
@@ -522,6 +532,7 @@ hand-back 기록과 prompt는 텍스트를 저장하지 않고 해시로만 묶�
 
 | 필드 | 내용 |
 |---|---|
+| `schema` | 기록 형식 번호. 지금은 `1`이고 다른 값은 읽기·쓰기에서 거부됩니다. 라벨 기록도 `schema: 1`입니다 |
 | `decisionId` | 64자리 hex. 라벨을 붙일 때 쓰는 키 |
 | `time`, `pointId`, `mode` | 시각(ms), 지점, 지점 모드(`shadow`/`active`) |
 | `provider`, `model`, `cached`, `latencyMs`, `confidence` | 채택된 judge와 그 수치. 유효한 답이 하나도 없으면 `provider`·`model`이 `none` |
@@ -580,7 +591,7 @@ $D --action report --point delegation.skills --since 2026-11-01 --threshold 0.9
 토큰 합계는 세 곳에 있습니다. 보고서 최상위 `usage`(전체와 제공자별), `points[].usage`(지점별과 그 안의 제공자별), `groups[].operational.usage`(묶음별)입니다. 답 형태가 두 가지인 결정은 묶음 두 곳에 들어가므로 묶음별 합계를 더하면 안 됩니다. 전체나 지점 단위 합계는 기록 하나를 한 번만 셉니다. 넓은 skill 판정은 요청마다 기록이 하나씩이므로 요청 수만큼 더해집니다. usage가 있는 기록이 없으면 합계는 `0`이 아니라 `null`입니다. **합계는 실제 사용량의 하한입니다.** 기록 하나는 채택된 judge의 요청만 세므로, judge를 둘 이상 둔 체인에서 확신이 낮아 넘어간 요청(`trail`의 `KERNEL_LOW_CONFIDENCE`)과 실패한 요청의 토큰은 어디에도 더해지지 않습니다(예: `jev` 110토큰이 낮은 확신으로 넘어가고 `openai` 8토큰이 채택되면 합계는 8). 그런 요청의 수는 `points[].judges[]`의 `lowConfidence`·`failures`로 볼 수 있습니다. 기본 체인(judge 하나)에는 해당하지 않습니다. `--action show`도 보여 준 기록들의 `usage` 합계를 함께 출력합니다.
 
 - 라벨이 없거나 분모가 0인 지표는 `0`이 아니라 `null`입니다.
-- 묶음마다 `sufficient`와 `sufficientReason`이 있습니다. 세는 단위는 질문 라벨이 아니라 **라벨이 붙은 결정**(`counts.labeledDecisions`)입니다. 넓은 skill 결정 하나에는 서로 의존하는 질문이 수십 개 붙으므로 라벨 수(`counts.labeled`)는 표본 크기가 아닙니다. 라벨이 붙은 결정이 30건 미만이면 `false`(`too_few_labeled_decisions`)이고, **약한 출처의 라벨이 섞여 있으면 몇 건이든 `false`**(`weak_labels`)입니다. 약한 라벨은 행동의 기록이라 많아져도 정답이 되지 않습니다. `false`인 수치는 참고용으로만 보세요.
+- 묶음마다 `sufficient`와 `sufficientReason`이 있습니다. 세는 단위는 질문 라벨이 아니라 **라벨이 붙은 결정**(`counts.labeledDecisions`)입니다. 넓은 skill 결정 하나에는 서로 의존하는 질문이 수십 개 붙으므로 라벨 수(`counts.labeled`)는 표본 크기가 아닙니다. 라벨이 하나도 없으면 `false`(`no_labels`), **약한 출처의 라벨이 섞여 있으면 몇 건이든 `false`**(`weak_labels`), 그 밖에 라벨이 붙은 결정이 30건 미만이면 `false`(`too_few_labeled_decisions`)입니다. 이 순서로 판정합니다. 약한 라벨은 행동의 기록이라 많아져도 정답이 되지 않습니다. `false`인 수치는 참고용으로만 보세요.
 - 답 형태와 맞지 않는 라벨은 `invalidLabels`로 세고 지표에서 뺍니다.
 
 보고서는 라벨의 **출처(`source`)** 를 섞지 않고 보여 줍니다. 최상위 `labels`에 출처별 라벨 수와 강도(`bySource`), 약한 출처 목록(`weakSources`), 한쪽 결과만 쓰는 출처 목록(`oneSidedSources`), 손으로 붙인 출처 목록(`unclassifiedSources`), **판정 자체가 결과에 영향을 준 출처 목록**(`decisionInfluencedSources`), 철회된 라벨 수(`retracted`, `retractionMarkers`)가 있습니다. 묶음마다 `labelSources`(출처별 라벨 수와 **그 출처의 라벨만으로 계산한 지표**)와 `metricsLabelStrength`(묶음의 `metrics`가 기댄 라벨의 강도: `weak`/`verified`/`unclassified`/`mixed`, 라벨이 없으면 `null`)가 있습니다. 묶음의 `metrics`는 출처와 무관하게 질문마다 가장 최근 라벨을 쓰므로, 출처가 둘 이상이면 `mixed`로 표시됩니다. 출처를 골라서 보려면 `--source a,b`(이 출처만)와 `--exclude-source a,b`(이 출처 제외)를 씁니다. 거른 라벨 수는 `labels.excludedByFilter`에 나옵니다. 출처의 뜻과 강도는 아래 [결과 수집기](#결과-수집기)에 있습니다.
@@ -608,7 +619,7 @@ $C --task-hash 과제글.txt                                       # 검증 파�
 
 라우팅된 위임 하나를 세 군데에서 이어 붙입니다.
 
-1. **hook 상태**(`sessions/<scope>/events`, `decisions/`): `route`, `skills`, `supervisor`, `delegation_reissued`, `delegation_repeated`, `spawn_observed`. `tool_use_id`가 키입니다. `spawn_observed`에는 host가 실행 접수 결과에 적어 준 모델 id(`resolvedModel`)가 함께 남습니다(이 변경 이후의 hook부터, 모델 id 형식일 때만). 수집기가 서브에이전트 기록과 대조하는 데만 쓰고, hook 출력에는 영향이 없습니다.
+1. **hook 상태**(`sessions/<scope>/events`, `decisions/`): `route`, `skills`, `supervisor`, `delegation_reissued`, `delegation_repeated`, `spawn_observed`. `tool_use_id`가 키입니다. `spawn_observed`에는 host가 실행 접수 결과에 적어 준 모델 id(`resolvedModel`)가 함께 남습니다(그 값을 남기는 hook에서만, 모델 id 형식일 때만. 값이 없는 이전 hook의 상태는 `resolvedModelCheck.hookEvent.absent`로 셉니다). 수집기가 서브에이전트 기록과 대조하는 데만 쓰고, hook 출력에는 영향이 없습니다.
 2. **Main 기록**: 같은 `tool_use_id`의 `Agent` 호출과 그 결과(거부 여부, 실행 접수의 `agentId`). 기록에 적힌 입력의 해시가 hook이 본 입력 해시와 다르면 경고(`transcript_input_differs_from_hook_input`)를 셉니다.
 3. **서브에이전트 기록**: `agent-<agentId>.jsonl`과 `.meta.json`.
 
@@ -683,17 +694,17 @@ $C --task-hash 과제글.txt                                       # 검증 파�
 
 라벨을 쓰지 않는 경우는 이유별로 셉니다(`labels.unlabelled`): 위임을 대화 기록에 잇지 못함(`delegation_not_joined`), 질문→skill 대응을 증명할 수 없음(`skills_question_mapping_unproven`), 그 결정이 실행된 호출에 적용되지 않음(`skills_decision_not_applied_to_launched_call`), 반복 호출과 결정을 공유(`skills_decision_shared_with_repeated_call`), skill 접근이 판정 불가(`skills_access_indeterminate`), 블록 유무를 모름(`skills_block_presence_unknown`), 외부 검증 없음(`supervisor_no_external_verification`; 실패한 검증은 이제 `finished` 거짓 라벨이 됩니다), 같은 과제의 이전 시도(`supervisor_earlier_attempt_of_task`), 이어진 agent의 이전 hand-back(`supervisor_earlier_handback`), log에 결정이 없음(`supervisor_decision_not_in_log`).
 
-**같은 라벨을 두 번 쓰지 않고, 근거가 사라진 라벨은 철회합니다.** (결정, 질문, 출처)마다 현재 유효한 라벨이 하나 있습니다(가장 최근 것). 새로 계산한 결과가 그것과 같으면 쓰지 않습니다(`labels.alreadyPresent`). log는 추가 전용이라 지울 수 없으므로, 수집기가 썼던 라벨을 이번 실행이 더는 도출하지 못하면 **철회 표시**를 씁니다: 같은 결정·질문에 출처가 `<출처>:retracted`인 라벨 한 줄입니다(`labels.retracted`). calibration은 표시보다 먼저 쓰인 그 출처의 라벨을 버리고(`applyRetractions`), 표시 뒤에 다시 쓰인 라벨은 유효합니다. 철회되는 경우: 검증 결과가 통과에서 실패로 고쳐짐(`external-verification`, `…-with-load…`), 기록이 이제 판정 불가로 읽힘, 블록 유무가 달라짐. 검증 파일 없이 돌린 실행은 검증에 기댄 라벨을 철회하지 **않습니다**(없다는 것은 반박이 아닙니다). 대화 기록에 잇지 못한 위임의 라벨도 건드리지 않습니다. 손으로 `decisions.mjs --action label --source <출처>:retracted`를 붙여도 같은 효과입니다.
+**같은 라벨을 두 번 쓰지 않고, 근거가 사라진 라벨은 철회합니다.** (결정, 질문, 출처)마다 현재 유효한 라벨이 하나 있습니다(가장 최근 것). 새로 계산한 결과가 그것과 같으면 쓰지 않습니다(`labels.alreadyPresent`). log는 추가 전용이라 지울 수 없으므로, 수집기가 썼던 라벨을 이번 실행이 더는 도출하지 못하면 **철회 표시**를 씁니다: 같은 결정·질문에 출처가 `<출처>:retracted`인 라벨 한 줄입니다(`labels.retracted`). calibration은 표시보다 먼저 쓰인 그 출처의 라벨을 버리고(`applyRetractions`), 표시 뒤에 다시 쓰인 라벨은 유효합니다. 철회되는 경우: 검증 결과가 통과에서 실패로 고쳐짐(`external-verification`, `…-with-load…`), 기록이 이제 판정 불가로 읽힘, 블록 유무가 달라짐. 검증 파일 없이 돌린 실행은 검증에 기댄 라벨을 철회하지 **않습니다**(없다는 것은 반박이 아닙니다). 대화 기록에 잇지 못한 위임의 라벨도 건드리지 않습니다. 손으로 `decisions.mjs --action label --decision <id> --question <질문 id> --outcome <값> --source <출처>:retracted`를 붙여도 같은 효과입니다. 철회 표시는 같은 (결정, 질문, 출처)에만 적용되고, `--outcome` 값은 계산에 쓰이지 않지만 명령 형식상 필요합니다.
 
 **라벨이 붙는 결정은 무작위 표본이 아닙니다(선택 편향).** 라벨을 받을 수 있는 것은 (1) 라우팅됐고 (2) 실행됐고 (3) 끝난 것이 확인된, 읽을 수 있는 서브에이전트 기록에 이어졌고 (4) skill 접근이 판정 가능하고 (5) 블록 유무를 알고 (6) 질문 대응이 증명된, **실행된 호출에 적용된 결정**뿐입니다. judge가 실패한 요청, 미뤄진 라우팅, 거부된 뒤 다시 발행되지 않은 호출, 판정 불가 기록, 적용되지 않은 두 번째 판단은 아무것도 내지 않습니다. 재귀 검색을 많이 하는 과제일수록 판정 불가가 되기 쉬우므로 빠지는 쪽이 과제 종류와 무관하지도 않습니다. 따라서 모든 지표는 **그 부분집합에 대한 조건부 값**이고 "모든 결정"의 calibration이 아닙니다. 보고서의 `counts.decisions`(그 지점의 전체 결정)와 `counts.labeledDecisions`(라벨이 붙은 결정)를 함께 보세요.
 
 **질문 id → skill 이름 대응.** 넓은 판정은 요청 여러 개로 나뉘고 요청마다 `skill_0`부터 번호가 다시 시작합니다. 규칙은 `selectSkills`에 있습니다: 판정 대상은 BM25 순위의 앞 `candidates`개이고, `requests`개의 연속 구간(크기 `ceil(candidates / requests)`)으로 나뉘며, 요청 r의 `skill_i`는 순위 `r × 크기 + i`의 skill입니다. `decisionIds`에는 **답한 요청만** 요청 순서대로 들어갑니다.
 
-1. 이 변경부터 `skills` 이벤트는 결정 id마다 물어본 이름을 순서대로 적습니다(`asked: [{ decisionId, names }]`, 검증된 이름만). 수집기는 이것을 씁니다.
-2. 그 이전 이벤트는 `trace`에서 유도합니다. `trace`는 판정하지 않은 항목을 뺀 순위 그대로이므로, 잘리지 않았을 때(`trace.length === candidates`, 이벤트는 64개까지만 보관) 항목 `r × 크기 + i`가 요청 r의 `skill_i`입니다. 실패한 요청은 그 구간이 `judge_unavailable`이라 건너뜁니다.
-3. 어느 쪽이든 log의 결정과 맞춰 봅니다. 답 개수가 `이름 수 + 1`이어야 하고, 유도한 경우 `skill_i`의 확률이 `trace`의 확률과 모두 같아야 합니다. 하나라도 어긋나면 그 결정은 라벨 없이 이유를 셉니다(`trace_incomplete`, `probability_mismatch`, `answer_count_mismatch`, `decision_count_mismatch`, `decision_not_in_log`, `event_shape_unknown`).
+1. `skills` 이벤트에 `asked`(결정 id마다 물어본 이름을 순서대로 적은 것, `[{ decisionId, names }]`, 검증된 이름만)가 있으면 수집기는 그것을 씁니다.
+2. `asked`가 없는 이전 hook의 이벤트는 `trace`에서 유도합니다. `trace`는 판정하지 않은 항목을 뺀 순위 그대로이므로, 잘리지 않았을 때(`trace.length === candidates`, 이벤트는 64개까지만 보관) 항목 `r × 크기 + i`가 요청 r의 `skill_i`입니다. 실패한 요청은 그 구간이 `judge_unavailable`이라 건너뜁니다.
+3. 어느 쪽이든 log의 결정과 맞춰 봅니다. 답 개수가 `이름 수 + 1`이어야 하고, 유도한 경우 `skill_i`의 확률이 `trace`의 확률과 모두 같아야 합니다. 하나라도 어긋나면 그 결정은 라벨 없이 이유를 셉니다(`trace_incomplete`, `probability_mismatch`, `answer_count_mismatch`, `decision_count_mismatch`, `chunk_count_mismatch`, `decision_not_in_log`, `decision_of_another_point`, `event_shape_unknown`, 그리고 `asked`를 쓸 때의 `invalid_names`·`not_in_asked_list`). 이유는 요약의 `skillQuestionMapping.unmapped`에 나옵니다.
 
-skill 지점이 꺼진 기본 설정에서는 `skills` 이벤트가 없으므로 `asked`도 기록되지 않습니다(`npm run compare:default` 차이 0). `route` 이벤트에는 분류·프로필 판단의 decision log id(`judgeDecisionIds`)가 추가됐습니다. 위임별 judge 토큰을 세는 데만 씁니다.
+skill 지점이 꺼진 기본 설정에서는 `skills` 이벤트가 없으므로 `asked`도 기록되지 않습니다. `route` 이벤트에는 분류·프로필 판단의 decision log id(`judgeDecisionIds`)가 들어 있습니다. 위임별 judge 토큰을 세는 데만 씁니다.
 
 ### 검증 파일
 
@@ -746,11 +757,11 @@ node orchestration/scripts/feedback.mjs --file <후보 파일> --accept-evidence
 | `agent_type_differs_from_profile`, `agent_type_unknown` | host가 기록한 agent type이 route의 프로필이 아니거나 기록이 없음. 모델과 effort가 우연히 같아도 그 프로필의 agent 정의가 실행된 것이 아닙니다 |
 | `delegation_not_routed`, `route_fields_missing`, `task_ran_under_several_profiles`, `task_hash_unknown` | 프로필이 없거나, 필드가 빠졌거나, 같은 과제가 여러 프로필로 실행됐거나, 원래 과제 글을 알 수 없음 |
 | `no_verification_entry` | 검증 파일을 줬지만 그 과제 글(또는 호출)에 대한 항목이 없음. 예: 위임된 글이 검증 파일을 만들 때 쓴 과제 글과 한 글자라도 다름 |
-| `importer_refuses:<코드>` | `--config`가 있을 때 가져오기 검증을 미리 돌려 본 결과. `STALE_EVIDENCE_PROFILE`은 지금 registry가 정의하는 프로필의 fingerprint가 세션 때의 것과 다르다는 뜻입니다(모델·effort·`resolvesTo` 선언 등 registry 항목이 바뀜). 이 이유는 다른 이유가 있어도 함께 셉니다 |
+| `importer_refuses:<코드>` | `--config`가 있을 때 가져오기 검증을 미리 돌려 본 결과. `STALE_EVIDENCE_PROFILE`은 지금 registry가 정의하는 프로필의 fingerprint가 세션 때의 것과 다르다는 뜻입니다(모델·effort·`resolvesTo` 선언 등 registry 항목이 바뀜). `STALE_EVIDENCE_PROFILE`만은 다른 이유가 있어도 함께 셉니다. 그 밖의 코드는 가져오기 검증 전체(`validateEvaluation`)를 돌린 결과라서, 다른 보류 이유가 하나도 없을 때에만 나옵니다 |
 
 행의 각 필드: `taskId`는 `taskHash`(과제 글이 같으면 같은 단위), `taskClass`·`projectHash`·`profileId`·`profileFingerprint`는 route에서, `effective`는 host 기록에서(`source: native-transcript`), `verification`은 검증 파일에서(`source: independent-validator`), `createdAt`은 서브에이전트 마지막 행의 시각입니다. `accounting: all-attempts-including-failures-and-router`는 다음을 뜻합니다. `attempts`는 그 과제의 **모든 `Agent` 호출 수**(거부된 호출 포함)이고, `durationMs`는 Main이 첫 호출을 발행한 시각부터 서브에이전트의 마지막 행까지(라우팅 hook, 거부, 재발행 왕복이 모두 안에 들어감)를 그 과제의 위임들에 대해 더하고, 서브에이전트가 끝난 뒤의 보고 판정 시간(decision log의 `latencyMs`)을 더한 값입니다. 이 중 하나라도 잴 수 없으면 행을 만들지 않습니다. 포함하지 **않는** 것: hand-back 뒤 Main이 보고를 읽는 turn, Post hook의 파일 입출력.
 
-**평가 행이 라우터에 닿는 길**(기존 관문, 코드 그대로): (1) `feedback.mjs --accept-evidence`로 명시적으로 가져와야 합니다. 형식·출처·프로필 fingerprint·effective 일치·context 일치를 검사하고, 같은 (context, 프로젝트, 과제, 프로필, 프로필 fingerprint) 단위가 다른 내용으로 이미 있으면 거부합니다(`CONFLICTING_EVALUATION_UNIT`). fingerprint가 단위에 들어 있으므로, 프로필 정의가 바뀐 뒤(예: `resolvesTo` 변경)에는 같은 과제를 새 정의로 다시 가져올 수 있습니다. 옛 정의의 행은 저장소에 `stale`로 남고 세지 않습니다. (2) 라우팅 때 `optimization.evaluationContext`가 `native-default-unvalidated`(기본)이면 평가 자료를 **읽지도 않습니다**. (3) 읽은 행 중 context·`projectHash`·`taskClass`·프로필 fingerprint가 현재 위임과 같고 `evidenceTtlDays`(기본 30일) 이내인 것만 프로필별로 요약합니다. 한 프로필의 행들이 **서로 다른 `effective.model`** 을 적고 있으면(한 항목에 id를 둘 이상 선언했고 둘 다 기록된 경우, 또는 `backend`와 선언된 id가 함께 기록된 경우) 그 프로필은 그 묶음에서 **요약하지 않습니다**(측정 없음으로 둠). 서로 다른 모델의 실행을 한 표본으로 합치지 않기 위해서입니다. 요약에는 그 표본의 모델(`effectiveModel`)이 적힙니다. (4) 실측 기준(`observed_quality_gated`)이 되려면 기준 프로필과 후보 프로필이 **같은 과제 집합**(`cohortHash`)에서 각각 `minimumSamples`(기본 30, 최소 5)건 이상이고, 성공률의 Wilson 하한이 `qualityFloor`(기본 0.85) 이상이며, 기준 대비 `nonInferiorityTolerance`(0.02) 안이고, **평균 비용과 평균 시간이 모두 있어야** 합니다. `costUsd`가 `null`인 행이 하나라도 있으면 평균 비용이 `null`이라 실측 기준이 되지 않습니다. (5) 그 관문에 못 미쳐도 요약 통계는 프로필 선택 judge의 입력(`statistics`)과 route의 `evidence`에 들어갑니다. 즉 가져온 순간부터 judge가 볼 수 있는 정보가 됩니다. 수집기가 만든 행은 `costUsd`가 검증 파일에 없으면 `null`이므로, 비용을 주지 않는 한 (4)는 통과하지 못합니다.
+**평가 행이 라우터에 닿는 길**(기존 관문, 코드 그대로): (1) `feedback.mjs --accept-evidence`로 명시적으로 가져와야 합니다. 형식·출처·프로필 fingerprint·effective 일치·context 일치를 검사하고, 같은 (context, 프로젝트, 과제, 프로필, 프로필 fingerprint) 단위가 다른 내용으로 이미 있으면 거부합니다(`CONFLICTING_EVALUATION_UNIT`). fingerprint가 단위에 들어 있으므로, 프로필 정의가 바뀐 뒤(예: `resolvesTo` 변경)에는 같은 과제를 새 정의로 다시 가져올 수 있습니다. 옛 정의의 행은 저장소에 `stale`로 남고 세지 않습니다. (2) 라우팅 때 `optimization.evaluationContext`가 `native-default-unvalidated`(기본)이면 평가 자료를 **읽지도 않습니다**. (3) 읽은 행 중 context·`projectHash`·`taskClass`·프로필 fingerprint가 현재 위임과 같고 `evidenceTtlDays`(기본 30일) 이내인 것만 프로필별로 요약합니다. 한 프로필의 행들이 **서로 다른 `effective.model`** 을 적고 있으면(한 항목에 id를 둘 이상 선언했고 둘 다 기록된 경우, 또는 `backend`와 선언된 id가 함께 기록된 경우) 그 프로필은 그 묶음에서 **요약하지 않습니다**(측정 없음으로 둠). 서로 다른 모델의 실행을 한 표본으로 합치지 않기 위해서입니다. 요약에는 그 표본의 모델(`effectiveModel`)이 적힙니다. (4) 실측 기준(`observed_quality_gated`)이 되려면 기준 프로필과 후보 프로필이 **같은 과제 집합**(`cohortHash`)에서 각각 `minimumSamples`(기본 30, 최소 5)건 이상이고, 성공률의 Wilson 하한이 `qualityFloor`(기본 0.85) 이상이며, 기준 대비 `nonInferiorityTolerance`(0.02) 안이고, **평균 비용과 평균 시간이 모두 있어야** 합니다. `costUsd`가 `null`인 행이 하나라도 있으면 평균 비용이 `null`이라 실측 기준이 되지 않습니다. (5) 그 관문에 못 미쳐도 선택된 프로필의 요약 통계는 route의 `evidence`에 기록됩니다. 후보들의 요약 통계는 프로필 선택 judge(`optimization.jevSelectProfile`, 기본 `false`)를 켠 경우에만 그 judge의 입력(`statistics`)에도 들어가므로, 그때는 가져온 순간부터 judge가 볼 수 있는 정보가 됩니다. 수집기가 만든 행은 `costUsd`가 검증 파일에 없으면 `null`이므로, 비용을 주지 않는 한 (4)는 통과하지 못합니다.
 
 ### registry의 `resolvesTo`: host가 풀어 준 모델 id 선언
 
@@ -785,7 +796,7 @@ Claude의 native 서브에이전트 프로필은 모델을 별칭(`opus`, `sonne
 1. **평가 context에 이름을 붙입니다.** env의 `JEV_EVALUATION_CONTEXT`(또는 config의 `optimization.evaluationContext`)를 기본값 `native-default-unvalidated`가 아닌 이름으로 정합니다(예: `desktop-2.1.330-auto-v1`). 이름은 "이 조건에서 얻은 자료끼리만 비교한다"는 약속입니다. host 버전이나 권한 모드처럼 결과를 바꾸는 조건이 달라지면 이름도 바꾸세요. **이 설정은 세션을 돌리기 전에 해야 합니다.** route에 그때의 context가 기록되고, 수집기는 기록된 context와 같은 이름으로만 행을 만듭니다.
 2. **host가 기록하는 모델 id를 확인하고 선언합니다.** registry의 `backend`가 host가 기록하는 id와 같으면(구체 id를 적은 registry) 할 일이 없습니다. 별칭을 쓰면: 세션을 한 번 돌린 뒤 수집기를 `--dry-run`으로 돌려 요약의 `modelMatch.undeclared`를 봅니다. 항목마다 `registryEntry`(registry 항목 id), `backend`(별칭), `observedModel`(host가 기록한 id), `declarable`(선언할 수 있는 형식인가), 위임 수가 나옵니다. 이 목록은 관찰이지 붙여 넣을 선언이 아닙니다. **그 id가 그 항목이 뜻하는 모델이 맞는지 직접 확인한 뒤** registry 파일의 그 항목에 `resolvesTo`로 적습니다. 수집기는 적어 주지 않습니다. `node orchestration/scripts/doctor.mjs`의 `evidence`가 활성 항목마다 선언된 id와 가져오기 가능 여부(`blocked:evaluation_context_not_configured` / `possible:exact_backend_only` / `possible:exact_backend_or_declared_id`)를 보여 줍니다.
 3. **다시 설치합니다**(`install.mjs --registry …`, [SETUP](SETUP.ko.md)). 선언이 fingerprint를 바꿨기 때문입니다.
-4. **`active` 모드로 세션을 돌립니다.** `shadow`나 `advisory`에서는 route가 기록만 되고 적용되지 않으므로 그 실행은 프로필의 실적이 아닙니다(`route_not_applied`). 1~3 **이후에** 돌린 세션만 자료가 됩니다.
+4. **`active` 모드로 세션을 돌립니다.** `shadow`나 `advisory`에서는 route가 기록만 되고 적용되지 않으므로 그 실행은 프로필의 실적이 아닙니다(`route_not_applied`). 1~3 **이후에** 돌린 세션만 자료가 됩니다. 기본 설정(`optimization.keepNativeFrom: "standard"`)에서는 첫 시도가 standard 이상으로 판정된 위임은 라우팅되지 않고(`routing_skipped`, 이유 `kept_native_tier`) 원래 호출 그대로 실행되므로, 수집기에서 `no_route_recorded`가 되고 그 과제는 `delegation_not_routed`로 보류됩니다. 행이 되는 것은 그보다 낮은 등급으로 라우팅된 첫 시도와 재시도뿐입니다. standard·strategic 프로필의 자료를 모으려면 세션 전에 `JEV_KEEP_NATIVE_FROM=off`로 끄세요.
 5. **외부 검증 결과를 준비합니다.** 과제마다 통과/실패를, 서브에이전트의 보고가 아닌 **별도의 검사**로 판정해 [검증 파일](#검증-파일)로 만듭니다. 수집기는 통과 여부를 만들어 내지 않습니다. 비용을 최적화 기준에 넣으려면 `costUsd`도 줘야 합니다.
 6. **수집기를 돌립니다.** `collect.mjs --config … --transcripts … --verification …`. 요약의 `evaluations.produced`, `producedByModelMatch`(`exact`/`declared`), `withheld`(보류 이유)를 확인합니다.
 7. **후보 파일을 검토합니다.** `<stateDir>/collector/evaluations-….candidate.jsonl`. 과제 수, 통과 여부, `effective.model`과 `modelMatch`, 시간, 시도 수가 아는 사실과 맞는지 봅니다.
@@ -801,7 +812,7 @@ Claude의 native 서브에이전트 프로필은 모델을 별칭(`opus`, `sonne
 | `objectiveSlack` | 0.08 | 측정된 비용·시간 목적값이 가장 좋은 프로필에서 이 범위 안인 것만 후보 pool에 남김 |
 | `evidenceTtlDays` | 30 | 이보다 오래된 행은 세지 않음 |
 
-이 기준에 못 미치는 동안에는 선택이 바뀌지 않습니다(`policy_prior_not_measured`). 요약 통계는 프로필 선택 judge의 참고 입력으로만 들어갑니다(위 "평가 행이 라우터에 닿는 길"의 (5)). 평균 비용이 없으면(`costUsd`가 `null`인 행이 하나라도 있으면) 행이 아무리 많아도 실측 기준이 되지 않습니다.
+이 기준에 못 미치는 동안에는 선택이 바뀌지 않습니다(`policy_prior_not_measured`). 요약 통계는 route의 `evidence`에 기록되고, `jevSelectProfile`을 켰을 때만 프로필 선택 judge의 참고 입력으로 들어갑니다(위 "평가 행이 라우터에 닿는 길"의 (5)). 평균 비용이 없으면(`costUsd`가 `null`인 행이 하나라도 있으면) 행이 아무리 많아도 실측 기준이 되지 않습니다.
 
 **기록된 pilot 세션 두 개는 어떤 설정으로도 가져올 수 없습니다.** 기본 context(`native-default-unvalidated`)로 실행됐기 때문입니다. 지금 config를 그대로 쓰면 `evaluation_context_not_configured`, 나중에 context 이름을 붙여도 route에 기록된 context가 기본값이라 `session_ran_under_default_evaluation_context`입니다. 여기에 더해, 그 세션들은 `resolvesTo` 선언 이전에 돌았으므로 선언을 추가한 registry로는 프로필 fingerprint도 맞지 않습니다(`STALE_EVIDENCE_PROFILE`). 자료를 얻으려면 위 1~4를 한 뒤 **새 세션**을 돌려야 합니다.
 
@@ -868,13 +879,13 @@ Claude의 native 서브에이전트 프로필은 모델을 별칭(`opus`, `sonne
 
 - (가)·(나)의 요약이 알려 준 것(`modelMatch.undeclared`): 항목 `claude-light`(별칭 `sonnet`)에서 `claude-sonnet-5-5`(A 1건, B 1건), 항목 `claude-standard`(별칭 `opus`)에서 `claude-opus-5-5`(A 6건, B 7건). 넷 다 `declarable: true`. 수집기는 어느 registry에도 쓰지 않았습니다(자료의 config 두 개의 SHA-256, 상태 파일 수 116/169, 상태 파일 전체의 해시가 실행 전후 같음. 자료 config의 `resolvesTo` 0건).
 - (다)의 선언은 요약에서 기계적으로 옮긴 것이 **아닙니다**. `run-alias-demo.sh`에 사람이 적은 두 줄(`claude-light=claude-sonnet-5-5`, `claude-standard=claude-opus-5-5`)이고, 데모 도우미(`make-alias-demo-config.mjs`)는 수집기 요약을 읽지 않으며 작업 폴더 밖에는 쓰지 않고 registry `revision`을 `DEMO-NOT-FOR-INSTALL`로 바꿉니다.
-- (다)에서 `alias-undeclared`는 사라지지만 그 15건은 `declared`가 **아닙니다**. 세션이 그 선언 없이 돌았기 때문입니다(`declared-not-in-force` 15). 이전 결과는 이 15건을 `declared`로 적었고, 실제로 썼다면 관찰 보고서의 `acceptedRate`가 1로 나왔을 것입니다. 지금은 0입니다. 남는 이유는 세션이 기본 context로 실행됐다는 것(15건)과 프로필 fingerprint가 다르다는 것(15건)이고, **둘 다 설정을 고쳐서 없앨 수 없습니다.** 선언된 id로 행이 실제로 만들어지고 가져와지는 경로는 합성 세션 테스트로만 확인했습니다(`test/collector.test.mjs`의 end to end).
+- (다)에서 `alias-undeclared`는 사라지지만 그 15건은 `declared`가 **아닙니다**. 세션이 그 선언 없이 돌았기 때문입니다(`declared-not-in-force` 15). 이전 결과는 이 15건을 `declared`로 적었고, 실제로 썼다면 관찰 보고서의 `acceptedRate`가 1로 나왔을 것입니다. 지금은 0입니다. 남는 이유는 세션이 기본 context로 실행됐다는 것(15건)과 프로필 fingerprint가 다르다는 것(15건)이고, **둘 다 설정을 고쳐서 없앨 수 없습니다.** 이 절을 쓸 때 선언된 id로 행이 만들어지고 가져와지는 경로는 합성 세션 테스트로만 확인했습니다(`test/collector.test.mjs`의 end to end). 그 뒤 2026-11-26 라우팅 실험의 실제 세션에서 수집기가 선언 일치 후보 행 11개를 만들었습니다(`qa/kernel/SUMMARY.ko.md`). 그 행을 가져오는 경로는 지금도 합성 세션 테스트로만 확인했습니다.
 - **host가 알려 준 모델 id 대조.** Main 기록의 실행 접수 결과에 있는 `resolvedModel`은 서브에이전트 기록의 모델과 16건 중 16건 같았습니다(`hostResult.agreed` A 8, B 8). hook 상태 쪽 값은 16건 모두 없습니다(`hookEvent.absent`): 이 세션들의 hook은 그 값을 남기기 전 버전입니다. 저장소 밖에 남아 있는 실제 세션의 hook 입력(`PostToolUse`의 `Agent` 이벤트) 3건에는 `tool_response.resolvedModel`이 3건 모두 있었습니다. **hook이 남긴 값과 대화 기록의 대조는 실제 세션으로는 아직 해 보지 못했습니다**(테스트만).
 
 ### 한계
 
 - **`resolvesTo`는 사용자의 말입니다.** 선언된 id가 그 항목이 뜻하는 모델이 맞는지 이 확장은 확인하지 않습니다. `alias-undeclared`와 `mismatch`의 구분도 이름의 토막 비교일 뿐이라, 수집기의 안내(`undeclared`)는 "확인해 볼 것"이지 "넣어도 되는 것"이 아닙니다. registry 검증이 막는 것은 형식과, 한 id가 두 `backend`에 걸리는 경우(다른 항목의 `backend`/`model`을 선언하는 경우 포함)뿐입니다. registry에 없는 다른 모델의 id를 잘못 적는 것은 막지 못합니다.
-- **대화 기록 형식은 계약이 아닙니다.** 실제로 본 형태는 Claude Code 데스크톱 `2.1.330`(`entrypoint: claude-desktop`, 권한 모드 `auto`)의 세션 2개뿐입니다. 다른 버전·CLI·다른 권한 모드의 기록은 본 적이 없습니다. 모르는 형태는 `null`과 경고 수로 나오고 추측하지 않습니다. 끝났다는 확인(`.meta.json`의 `finished`)과 tool 결과의 오류 표시(`is_error`)도 이 버전에서 본 형태입니다.
+- **대화 기록 형식은 계약이 아닙니다.** 수집기가 실제로 읽은 기록은 Claude Code 데스크톱(권한 모드 `auto`)의 세션뿐입니다: pilot 세션 2개(`2.1.330`, `entrypoint: claude-desktop`, 2026-11-25)와 2026-11-26 라우팅 실험에서 hook을 켠 R·L arm의 세션(host 버전 기록 없음, `qa/kernel/SUMMARY.ko.md`). hook 없이 돈 N arm에는 수집기가 읽을 hook 상태가 없습니다. CLI나 다른 권한 모드의 기록은 본 적이 없습니다. 모르는 형태는 `null`과 경고 수로 나오고 추측하지 않습니다. 끝났다는 확인(`.meta.json`의 `finished`)과 tool 결과의 오류 표시(`is_error`)도 이 세션들에서 본 형태입니다.
 - **Codex는 지원하지 않습니다.** Codex 대화 기록을 본 적이 없어 파서를 만들지 않았습니다. codex 세션의 위임은 `runtime_transcripts_unsupported`로 셉니다.
 - **약한 라벨, 그리고 판정이 만든 라벨.** `observed-load`는 서브에이전트의 행동이고 서브에이전트가 값싸게 만들 수 있습니다. 블록이 주입된 위임의 라벨(`-after-injection`)은 판정이 행동을 유도한 결과입니다. 약한 라벨만으로 임계값을 정하면 "서브에이전트가 무엇을 하는가"에 맞추는 것이지 "무엇이 필요했는가"에 맞추는 것이 아닙니다. **"그 skill이 필요했는가"의 검증된 라벨을 만드는 방법은 이 수집기에 없습니다.**
 - **선택 편향.** 라벨은 잇고, 끝난 것을 확인하고, 판정 가능하고, 적용된 결정에만 붙습니다([위](#쓰는-것-2-라벨과-그-강도)). 지표는 그 부분집합의 값입니다.
@@ -882,13 +893,13 @@ Claude의 native 서브에이전트 프로필은 모델을 별칭(`opus`, `sonne
 - **잘린 사본은 host 기록이 그렇게 말할 때만 압니다.** `.meta.json`이 `finished: true`인데 `.jsonl`만 잘린 사본은 구별하지 못합니다. 답이 없는 tool 호출이 있으면 경고(`subagent_tool_call_without_result`)를 셀 뿐입니다.
 - **`taskHash`는 추측한 과제 글을 확인하는 데 쓸 수 있습니다**(키 없는 해시). 실제 프로젝트의 관찰 기록·요약·검증 파일·평가 행을 공유하지 마세요.
 - **철회는 수집기가 다시 돌았을 때만 일어납니다.** 검증 결과를 고친 뒤 수집기를 그 세션에 다시 돌리지 않으면 옛 라벨이 남습니다. 대화 기록을 더는 구할 수 없으면 손으로 철회 표시를 붙여야 합니다.
-- **재발행 수정 이후 형태(`reissue`)의 end-to-end 수집은 실제 자료로 해 보지 못했습니다.** 재확인 세션은 대화 기록을 보관하지 않아 상태만 요약했습니다(테스트는 합성 기록으로 함). 그 세션의 supervisor 판정 3건도 외부 검증이 없어 라벨이 없습니다. `shadow` 모드 세션도 실제 자료가 없습니다(테스트만).
+- **재발행 수정 이후 형태(`reissue`)의 실제 자료 수집은 2026-11-26 라우팅 실험에서 한 번 했습니다.** 그 실험의 라우팅 arm(R)은 위임 12건이 모두 재발행으로 인식됐고, 수집기는 그 자료에서 후보 행 11개를 만들었습니다(가져오지 않음, `qa/kernel/SUMMARY.ko.md`). 2026-11-25 재확인 세션은 대화 기록을 보관하지 않아 상태만 요약했고, 그 세션의 supervisor 판정 3건도 외부 검증이 없어 라벨이 없습니다. `shadow` 모드 세션도 실제 자료가 없습니다(테스트만).
 - `supervisor.outcome`은 실제 자료에서 라벨이 한 건도 없습니다. `external-verification` 라벨은 이제 통과와 실패 모두에서 생기지만(`finished`), 외부 검증 결과가 쌓이기 전에는 supervisor의 오판을 잴 수 없습니다.
-- judge 토큰은 decision log에 `usage`가 있을 때만 셉니다. 분류·프로필 판단의 id는 이 변경 이후의 `route` 이벤트에만 있습니다.
+- judge 토큰은 decision log에 `usage`가 있을 때만 셉니다. `route` 이벤트에 `judgeDecisionIds`가 없는(그 값을 남기기 전 hook의) 위임은 분류·프로필 판단의 토큰이 judge 토큰 합계에 들어가지 않습니다.
 
 ## 환경 변수
 
-private `.env` 또는 프로세스 환경에서 읽습니다. 설치 시점과 실행 시점 모두 적용됩니다. 값이 잘못되면 `INVALID_<변수 이름>`으로 실패합니다(예: `INVALID_JEV_SKILLS_MODE`).
+설치할 때는 env 파일 하나(`--env-file`을 주면 그 파일, 아니면 설치된 private `.env`, 둘 다 없으면 `.env.example`)만 읽어 config에 반영하고, 프로세스 환경은 읽지 않습니다. 실행할 때는 프로세스 환경과 private `.env`를 함께 읽고, 같은 변수가 둘 다 있으면 프로세스 환경 값이 이깁니다(`OPENAI_API_KEY` 포함. `TYPESAFE_API_KEY`만 예외로 파일 값이 먼저). 값이 잘못되면 `INVALID_<변수 이름>`으로 실패합니다(예: `INVALID_JEV_SKILLS_MODE`).
 
 | 변수 | 기본 | 뜻 |
 |---|---|---|
@@ -904,14 +915,14 @@ private `.env` 또는 프로세스 환경에서 읽습니다. 설치 시점과 �
 | `JEV_SKILLS_MIN_COVERAGE` | `0.25` | `adaptive`가 넓게 가는 기준. 0~1의 소수(`0.25` 형식, 지수 표기 불가). `local` judge의 기권과는 무관함(신호가 0일 때만 기권) |
 | `JEV_SKILLS_MAX_JUDGED` | `64` | 넓은 판정에서 judge에게 보내는 skill 수의 상한. 정수 1~400이고 `maxCandidates` 이상이어야 함(아니면 `INVALID_KERNEL_SKILLS_MAX_JUDGED`). `ceil(maxJudged / chunk)`가 8을 넘으면 `INVALID_KERNEL_SKILLS_FANOUT` |
 | `JEV_SKILLS_CHUNK` | `32` | 넓은 판정에서 judge 요청 하나에 넣는 skill 수의 상한. 정수 4~64. 위와 같은 요청 수 제한을 받음 |
-| `JEV_SKILL_DIRS` | 없음 | 추가 skill 디렉터리. 절대 경로, 플랫폼 경로 구분자(POSIX는 `:`), 최대 8개. 프로젝트 `.claude/skills`는 항상 읽음 |
+| `JEV_SKILL_DIRS` | 없음 | 프로젝트 `.claude/skills` 밖의 추가 skill 디렉터리. 지정하면 config의 `kernel.skills.dirs`를 **대체**합니다(합치지 않음). 절대 경로, 플랫폼 경로 구분자(POSIX는 `:`), 1~8개. 프로젝트 `.claude/skills`는 항상 읽음 |
 | `JEV_OPENAI_DECISIONS_APPROVED` | `false` | `openai` judge로의 전송 승인 |
 | `JEV_OPENAI_DECISIONS_MODEL` | `gpt-6-luna` | `openai` judge의 모델 이름 |
 | `JEV_OPENAI_DECISIONS_TIMEOUT_MS` | `2500` | `openai` judge 요청 하나의 timeout(ms, 정수 50~5000). `JEV_TIMEOUT_MS`는 Jev 전용으로 남음 |
 | `OPENAI_API_KEY` | 없음 | `openai` judge의 키. config에 저장하지 않음 |
 | `JEV_DECISION_LOG` | `true` | decision log 기록 여부 |
 
-기존 네 지점의 모드와 임계값은 env가 아니라 `config.kernel`에서 바꿉니다.
+기존 네 지점의 **모드**는 env로 바꿀 수 없고 `config.kernel.points`에서만 바꿉니다. judge 체인과 `escalateBelow`는 위 `JEV_DECISION_JUDGES`·`JEV_DECISION_ESCALATE_BELOW`로도 바꿀 수 있습니다.
 
 ## 검증 상태
 
@@ -924,9 +935,9 @@ private `.env` 또는 프로세스 환경에서 읽습니다. 설치 시점과 �
 | # | 항목 | 상태 | 확인한 것과 근거 파일 | 남은 것 |
 |---|---|---|---|---|
 | 1 | 실제 효과 측정 (작업 품질·시간·비용) | **미해결** | 측정한 것은 합성 데이터에 대한 **판정 일치도**뿐입니다. skill 라우팅은 개발 세트(실제 Jev 719건, `qa/kernel/results/dev-retrieval-decision-1/`)와 held-out 세트 1개(540건, `qa/kernel/results/holdout-1-score-1/`), supervisor는 합성 보고 120건(`qa/kernel/results/20261125-full/`)입니다. 수치는 아래 [결정 기록](#결정-기록) | 실제 작업에서 skill 주입·supervisor 조언이 결과를 개선하는지는 여전히 모릅니다. 주입 있음/없음을 짝지은 pilot을 한 번 했습니다(아래 [Skill 주입 paired pilot](#skill-주입-paired-pilot)): 규칙 검사 통과가 두 arm 모두 6/6이었고, 주입이 없는 arm에서도 서브에이전트가 skill 60개짜리 프로젝트에서 맞는 skill을 스스로 load했습니다. baseline이 만점이라 이 pilot은 이득을 잴 수도 배제할 수도 없습니다. supervisor 조언의 효과는 한 건도 재지 않았습니다. 재발행 수정 뒤의 재확인 세션은 hook 동작만 확인했고 작업 결과를 채점하지 않았습니다. 라벨은 모델이 만들었고 사람이 검토하지 않았습니다 |
-| 2 | 실제 hook / 실제 Claude Code 세션 경유 종단 실행 | **부분 해결** | (가) 실제 설치기로 일회용 HOME에 설치한 뒤 등록된 entrypoint를 직접 호출: 100회(그중 실제 Jev/OpenAI judge 시나리오 88회, 나머지 12회는 judge가 아닌 loopback 소켓에 대한 장애 주입), 기대 214개 중 212 PASS·0 FAIL·soft miss 2(제품 `e8333f9`). `qa/kernel/results/20261125-e2e/hooks.txt`, `hooks.json`. (나) 실제 Claude Code 데스크톱 세션 4회, 프로젝트 수준 hook, 전역 `advisory` 모드: 실제 Agent 호출에서 hook 실행, 실제 Jev로 라우팅과 skill 선택, hand-back 경로에서 supervisor 판정, 세션 4에서 조언이 Main에 전달. `qa/kernel/results/real-session-20261125/summary.json`, 아래 [실제 데스크톱 세션](#실제-데스크톱-세션-4회) (다) pilot의 실제 세션 2개, 전역 `active` 모드: 위임 16건 중 15건에서 재작성된 호출이 실행됨(`qa/kernel/results/pilot-20261125/`). (라) 재발행 수정 뒤 실제 세션 1개, 전역 `active` 모드, 기본 임계값, 위임 3건: 3건 모두 재작성, host 거부, 재발행 인식(judge 요청 0건), 실행, supervisor 판정, Main으로 조언 전달(확신 0.88, 1.00, 0.99). `hook_error`·`failure`·`unverified_prompt` 이벤트 없음. `qa/kernel/results/real-session-reissue-20261125/summary.json`, 아래 [재확인](#재발행-수정-뒤-실제-세션-재확인) | 실제 세션에서 확인하지 않은 것: Codex runtime(실행 없음), 결합 수정 뒤 harness 알림 줄이 있는 hand-back prompt 형태(fixture로만 확인. 재확인 세션에서 나왔는지 알 수 없음), 120초보다 늦은 재발행, `auto`가 아닌 권한 모드의 `active`. Codex와 알림 줄 형태가 남아 있어 "해결"로 올리지 않았습니다. 권한 모드 `auto`에서는 재작성된 위임마다 Main 왕복이 한 번 더 들고, 이 확장은 host의 거부를 우회하지 않습니다. 이전의 `20261125-e2e/real-session.json`(BLOCKED)은 그 시점의 기록입니다 |
+| 2 | 실제 hook / 실제 Claude Code 세션 경유 종단 실행 | **부분 해결** | (가) 실제 설치기로 일회용 HOME에 설치한 뒤 등록된 entrypoint를 직접 호출: 100회(그중 실제 Jev/OpenAI judge 시나리오 88회, 나머지 12회는 judge가 아닌 loopback 소켓에 대한 장애 주입), 기대 214개 중 212 PASS·0 FAIL·soft miss 2(제품 `e8333f9`). `qa/kernel/results/20261125-e2e/hooks.txt`, `hooks.json`. (나) 실제 Claude Code 데스크톱 세션 4회, 프로젝트 수준 hook, 전역 `advisory` 모드: 실제 Agent 호출에서 hook 실행, 실제 Jev로 라우팅과 skill 선택, hand-back 경로에서 supervisor 판정, 세션 4에서 조언이 Main에 전달. `qa/kernel/results/real-session-20261125/summary.json`, 아래 [실제 데스크톱 세션](#실제-데스크톱-세션-4회) (다) pilot의 실제 세션 2개, 전역 `active` 모드: 위임 16건 중 15건에서 재작성된 호출이 실행됨(`qa/kernel/results/pilot-20261125/`). (라) 재발행 수정 뒤 실제 세션 1개, 전역 `active` 모드, 기본 임계값, 위임 3건: 3건 모두 재작성, host 거부, 재발행 인식(judge 요청 0건), 실행, supervisor 판정, Main으로 조언 전달(확신 0.88, 1.00, 0.99). `hook_error`·`failure`·`unverified_prompt` 이벤트 없음. `qa/kernel/results/real-session-reissue-20261125/summary.json`, 아래 [재확인](#재발행-수정-뒤-실제-세션-재확인) | 실제 세션에서 확인하지 않은 것: Codex runtime(2026-11-25 기준 실행 없음. 그 뒤 2026-11-30·12-03 실제 세션에서 라우팅된 Codex 위임은 지시가 대부분 암호문이었고, 평문 지시에 대한 지금의 재작성은 실제 세션에서 확인하지 않음. [권한 모드 `auto`](#권한-모드-auto-거부된-뒤-다시-발행되는-위임) 참고), 결합 수정 뒤 harness 알림 줄이 있는 hand-back prompt 형태(fixture로만 확인. 재확인 세션에서 나왔는지 알 수 없음), 120초보다 늦은 재발행, `auto`가 아닌 권한 모드의 `active`. Codex와 알림 줄 형태가 남아 있어 "해결"로 올리지 않았습니다. 권한 모드 `auto`에서는 재작성된 위임마다 Main 왕복이 한 번 더 들고, 이 확장은 host의 거부를 우회하지 않습니다. 이전의 `20261125-e2e/real-session.json`(BLOCKED)은 그 시점의 기록입니다 |
 | 3 | OpenAI 첫 호출 timeout | **부분 해결** | 제공자별 timeout(`kernel.providers.openai.timeoutMs`, 기본 2500ms)을 추가했고 loopback 테스트로 계약을 확인했습니다(`orchestration/test/kernel-judges.test.mjs`, `kernel-hooks.test.mjs`). 실제 API: 매번 새 프로세스로 OpenAI만 쓴 위임 5건에서 요청 14건, 최대 778ms, timeout 0건(`20261125-e2e/hooks.json` → `s17-openai-only-cold-latency`). 평가 러너에서 280건, 최대 928ms(`20261125-full/summary.txt`) | 2500ms는 분포에서 정한 값이 아닌 초기값입니다. cold 호출 표본은 14건뿐입니다. e2e 단계가 보고한 cold 1336ms·1396ms 관측은 저장된 파일에 없습니다. 위 실제 호출은 잠금 대기 수정(`e6fb770`) 이전 트리에서 했고, 그 뒤 OpenAI를 실제로 다시 부르지 않았습니다 |
-| 4 | 검토 수정 뒤 기본 동작 바이트 비교 | **해결** | 저장소에 남긴 반복 가능한 검사로, 기본 검색 방식 변경과 supervisor hand-back 경로까지 포함한 트리에서 다시 실행(마지막 실행은 이 문서 갱신 때, HEAD `2d987ae`): hook 출력 168개(이벤트 14개로 확장)·judge 호출 21건 일치, 차이 0, 종료 코드 0. `orchestration/scripts/compare-default-behavior.mjs`(`npm run compare:default`), `orchestration/test/default-behavior.test.mjs`. 아래 [기본 동작 비교](#기본-동작-비교) | 없음. 단, 이 검사가 다루지 않는 범위(기본값이 아닌 kernel 설정, 실제 호출, 프로세스 entrypoint 등)는 아래 목록 그대로이며 그 범위에 대한 주장은 아닙니다 |
+| 4 | 검토 수정 뒤 기본 동작 바이트 비교 | **해결**(2026-11-25 기준) | 저장소에 남긴 반복 가능한 검사로, 기본 검색 방식 변경과 supervisor hand-back 경로까지 포함한 트리에서 다시 실행(마지막 실행은 이 문서 갱신 때, HEAD `2d987ae`): hook 출력 168개(이벤트 14개로 확장)·judge 호출 21건 일치, 차이 0, 종료 코드 0. `orchestration/scripts/compare-default-behavior.mjs`(`npm run compare:default`), `orchestration/test/default-behavior.test.mjs`. 아래 [기본 동작 비교](#기본-동작-비교). **그 뒤 바뀐 것:** 2026-11-27 흐름 변경 뒤로는 기본 설정도 kernel 이전 트리와 **의도적으로** 다르므로, 지금은 `compare:default`가 종료 코드 1을 내는 것이 정상입니다. `test/default-behavior.test.mjs`가 그 차이 목록을 정확히 고정합니다 | 2026-11-25 기준으로는 없음. 지금의 의도된 차이: 첫 prompt 안내문(`UserPromptSubmit`의 `active`·`advisory` 출력), `judged` 설정의 위임 `PreToolUse` 출력과 judge 호출, 같은 id 재호출의 출력, `shadow`의 위임 judge 호출. 이 검사가 다루지 않는 범위(기본값이 아닌 kernel 설정, 실제 호출, 프로세스 entrypoint 등)는 아래 목록 그대로이며 그 범위에 대한 주장은 아닙니다 |
 | 5 | macOS 기본 `TMPDIR`에서 `npm test` 단독 실행 | **해결** | `TMPDIR=/var/folders/...`(심볼릭 링크 경로) 그대로 `cd orchestration && npm test`: 608/608 통과, 실패 0(이 문서 갱신 때 HEAD `2d987ae`에서 다시 실행). fixture가 임시 디렉터리를 `realpath`로 정규화(`orchestration/test/helpers.mjs`), 재현 테스트 `orchestration/test/fixture-paths.test.mjs` | 없음 |
 | 6 | 심볼릭 링크된 skill 폴더 | **부분 해결** | `.claude` 또는 `.claude/skills`가 **프로젝트 안**을 가리키는 링크이면 따라가서 읽고, 주입 경로는 논리 경로로 고정합니다(commit `95e30f1`). `orchestration/test/kernel-skills.test.mjs`, `kernel-hooks.test.mjs` "a symlinked skills root inside the project routes…" | 링크가 **프로젝트 밖**(예: 홈의 공유 skill 폴더)을 가리키면 여전히 프로젝트 skill 전체를 읽지 않습니다(`root_outside_project`, 의도된 제한이며 `JEV_SKILL_DIRS`로 그 경로를 직접 지정해야 함). 개별 skill 폴더나 `SKILL.md`가 링크인 경우도 계속 건너뜁니다. 링크된 skill 폴더는 실제 프로젝트나 실제 세션에서 확인하지 않았습니다 |
 
@@ -1038,7 +1049,7 @@ Judge 토큰은 이 세션에서 처음 쟀습니다(decision log의 `usage` 합
 - 규칙 적용: 세 방식 모두 자격이 있습니다. load F1이 가장 높은 것은 `full`이고, 2위 `adaptive`와의 차이 0.0275는 동률 기준 0.01보다 큽니다. 동률이 아니므로 요청 수 비교 없이 `full`을 고릅니다.
 - 함께 본 수치(결정에 쓰지 않음): 같은 실행에서 `full`의 load precision 0.991 / recall 0.949(한국어 F1 0.958, 영어 0.978), 작업당 입력 토큰 6551(`lexical` 1519), 작업당 지연 p50 220 ms.
 - 위 수치는 전부 개발 세트(작성자 gold와 두 번째 라벨의 일치 부분집합, 합성 작업, skill 40개 카탈로그, 실행 1회)의 값입니다. 기본값은 개발 세트에 맞춘 선택입니다. held-out 세트 결과는 아래 [held-out 세트 1 채점](#held-out-세트-1-채점)에 있습니다.
-- 이 변경으로 달라지지 않는 것: `delegation.skills` 지점은 계속 기본 `off`입니다. `npm run compare:default`는 변경 뒤에도 차이 0입니다(아래 [기본 동작 비교](#기본-동작-비교)).
+- 이 변경으로 달라지지 않는 것: `delegation.skills` 지점은 계속 기본 `off`입니다. 검색 방식 기본값 변경 자체는 `npm run compare:default`에 차이를 만들지 않았습니다(2026-11-25 실행 기준). 그 뒤 흐름 변경으로 생긴 의도된 차이는 아래 [기본 동작 비교](#기본-동작-비교)를 보세요.
 - 이 변경으로 달라지는 것: 지점을 켠 설치는 위임마다 judge 요청이 `ceil(카탈로그 크기와 maxJudged 중 작은 값 / chunk)`개(카탈로그 32개 이하면 1개, 33~64개면 2개) 나가고, 요청 하나에 든 skill 수와 입력 토큰이 늡니다. 요청은 선택 지점의 세션 요청 상한에 각각 세어집니다.
 
 #### held-out 세트 1 채점
@@ -1102,7 +1113,7 @@ held-out의 혼합 언어 작업 27건은 두 방식이 같습니다: load preci
 
 ### 기본 동작 비교
 
-"기본 설정에서는 kernel 이전과 같다"는 주장을 저장소에 남긴 반복 가능한 검사로 확인합니다.
+kernel 이전 트리와 현재 트리의 기본 동작 차이를 byte 단위로 모두 드러내는 반복 가능한 검사입니다. 처음에는 "기본 설정에서는 kernel 이전과 같다"를 확인하는 검사였습니다. 2026-11-27 흐름 변경 뒤로는 의도된 차이(첫 prompt 안내문(`UserPromptSubmit`의 `active`·`advisory` 출력), `judged` 설정의 위임 `PreToolUse` 출력과 judge 호출, 같은 id 재호출의 출력, `shadow`의 위임 judge 호출)가 있고, `test/default-behavior.test.mjs`가 그 목록 밖의 차이와 목록 항목의 소실을 실패로 처리합니다. 어떤 차이가 의도된 것인지는 스크립트가 아니라 테스트가 정합니다. 테스트 주석이 드는 원인은 첫 prompt 안내문, 위임 selector 요청의 `informationUnclear` 항목, effort ladder입니다. 아래 실행 결과들은 그 날짜의 기록입니다.
 
 ```bash
 cd orchestration && npm run compare:default      # 또는 node scripts/compare-default-behavior.mjs [--json] [--base <commit>]
@@ -1110,9 +1121,9 @@ cd orchestration && npm run compare:default      # 또는 node scripts/compare-d
 
 - `git archive`로 kernel 이전 커밋(`005d2529`)의 `orchestration/`을 임시 디렉터리에 풀고, 같은 시나리오 코드를 이전 트리와 현재 작업 트리에 각각 별도 프로세스로 실행합니다. fixture는 두 번 모두 같은 정규 경로에 만들고 파일 시각을 고정합니다. judge는 프로세스 내부 mock이며 네트워크를 쓰지 않습니다.
 - 시나리오: hook 모드(`active`/`advisory`/`shadow`) × runtime(`claude`/`codex`) × 14개 이벤트 = 84개. 이벤트는 라우팅 9개(SessionStart, UserPromptSubmit, 위임 PreToolUse, 같은 `tool_use_id` 재호출, PostToolUse, PostToolUseFailure, Read 조언, custom agent, Workflow 경계)와 hand-back 순서 5개(비동기 접수 PostToolUse, SubagentStart, `SubagentHandback` PostToolUse, hand-back `UserPromptSubmit`, SubagentStop)입니다. 뒤의 5개는 supervisor의 hand-back 경로를 넣으면서 추가했고, 기본 설정에서는 judge를 부르지 않습니다. 이를 두 설정으로 돌립니다. `judged`는 judge 경로에 필요한 동의·capability 스위치(egress, Codex rewrite, 모델 confirmed, `readAdvice`)를 두 트리에 똑같이 켠 것이고, `untouched`는 `defaults(home)`에 프로젝트 허용 목록과 hook 모드만 넣은 것입니다. 두 설정 모두 `config.kernel`은 건드리지 않은 기본값입니다.
-- registry: 두 트리 모두 **기준 트리의 기본 registry**로 돌립니다. 모델 registry는 시나리오의 입력이지 kernel 동작이 아니기 때문입니다. 두 트리의 기본 registry 차이는 따로 비교해 `defaultRegistryDifferences`로 전부 출력하고, 이 차이만으로는 종료 코드가 바뀌지 않습니다. 3.3.0에서 기본 registry의 light가 `xhigh`·`max`만 선언하게 되면서 이 방식으로 바꿨습니다. `test/default-behavior.test.mjs`는 registry 차이가 정확히 그 4줄(`claude-light`·`codex-light`의 `effortByIntent`, `supportedEfforts`)인지 검사하므로 다른 registry 변경이 생기면 실패합니다.
+- registry: 두 트리 모두 **기준 트리의 기본 registry**로 돌립니다. 모델 registry는 시나리오의 입력이지 kernel 동작이 아니기 때문입니다. 두 트리의 기본 registry 차이는 따로 비교해 `defaultRegistryDifferences`로 전부 출력하고, 이 차이만으로는 종료 코드가 바뀌지 않습니다. 3.3.0에서 기본 registry의 light가 `xhigh`·`max`만 선언하게 되면서 이 방식으로 바꿨습니다. `test/default-behavior.test.mjs`는 `defaultRegistryDifferences`가 테스트에 적힌 목록과 정확히 같은지 검사하므로 다른 registry 변경이 생기면 실패합니다. 그 목록은 3.3.0 때의 light 4줄보다 깁니다. 2026-11-27 tier 표와 effort ladder로 revision, `codex-micro`를 뺀 모든 tier의 `capabilitySource`·`effortByIntent`, `claude-standard`를 뺀 그 tier들의 모델 id(`backend`·`model`), `claude-light`를 뺀 그 tier들의 `supportedEfforts`, `claude-micro` 활성화, `codex-micro` 추가(항목 전체가 현재 트리에만 있음)가 더해졌고, 2026-11-29부터 `claude-light`는 다시 `high`부터 시작합니다(지금 `["xhigh","max"]`는 `codex-light`뿐).
 - 비교 대상: 단계별 hook 출력, judge 호출의 순서와 내용(state, questions, scope), 그 시점까지 저장된 세션 이벤트 type의 multiset. JSON 문자열로 byte 단위 비교합니다.
-- 종료 코드: `0` 일치, `1` 차이 있음(차이를 출력), `2` 실행 불가, `3` 기준 커밋 없음(git checkout이 아니거나 shallow clone). `test/default-behavior.test.mjs`가 이 스크립트를 실행하므로 `npm test`에도 포함됩니다. 기준 커밋이 없으면 그 테스트는 통과가 아니라 skip으로 보고됩니다.
+- 종료 코드: `0` 일치, `1` 차이 있음(차이를 출력), `2` 실행 불가, `3` 기준 커밋 없음(git checkout이 아니거나 shallow clone). `test/default-behavior.test.mjs`가 이 스크립트를 실행하므로 `npm test`에도 포함됩니다. 지금은 의도된 차이가 있어 종료 코드 1이 정상이고, 테스트는 종료 코드 1과 차이 목록을 함께 검사합니다. 기준 커밋이 없으면 그 테스트는 통과가 아니라 skip으로 보고됩니다.
 
 **실행 결과 (2026-11-25, Node v24.19.0, 기본 검색 방식 `full`과 supervisor hand-back 경로를 포함한 트리)**: hook 출력 168개(`judged` 84개 중 비어 있지 않은 것 40개, `untouched` 84개 중 42개)와 judge 호출 21건(`judged` 21, `untouched` 0)이 모두 일치했습니다. 차이 0건, 예외로 끝난 출력 0건. 이 문서를 갱신하며 HEAD `2d987ae`에서 다시 실행한 결과도 같습니다(`RESULT: IDENTICAL`, 출력 168개, judge 호출 21건, 종료 코드 0). 기본 검색 방식만 바꾼 트리(이벤트 9개, 출력 108개)에서도 차이 0건이었습니다. 변조 확인: hand-back 판정의 "지점 `off`이면 중단" 한 줄을 일부러 뺐을 때 `eventTypes` 차이 36건과 종료 코드 1이 나왔습니다(확인 후 원복). prompt 쪽의 "지점 `active`일 때만" 조건을 뺀 변조는 잡히지 않습니다. 기본 설정에서는 hand-back 기록이 만들어지지 않아 출력과 이벤트가 같고, 달라지는 것은 이 비교가 보지 않는 지연(유예 250ms)뿐이기 때문입니다. 이전 판에서 한 변조 확인(출력 문구 한 글자, 질문 문구 한 단어 → 각각 `output`, `judgeCalls` 차이)은 `bbb7452` 트리의 것입니다.
 
@@ -1142,7 +1153,7 @@ cd orchestration && npm run compare:default      # 또는 node scripts/compare-d
 | supervisor hand-back 경로의 실제 세션 동작 | 일부 확인. 실제 세션 3에서 `SubagentHandback` 판정(274ms)은 됐고 prompt 결합은 harness 알림 줄 때문에 **실패**했습니다([결합 규칙](#보고와-prompt의-결합-규칙)). 결합 규칙을 고친 뒤 세션 4(`31e1c26`)에서 `handback_prompt` 기록과 Main으로의 조언 전달을 확인했습니다. 다만 세션 4에는 알림 줄이 없었으므로, 알림 줄이 있는 형태는 수정 뒤 fixture로만 확인했습니다. 전달 확인은 세션 4에서 1건(전역 `advisory`, QA용 임계값 0.3), 재확인 세션에서 3건 중 3건(전역 `active`, 기본 임계값 0.65)입니다. 재확인 세션에 알림 줄이 있었는지는 알 수 없습니다. 대기·유예 한도와 10초 창은 측정값이 아닌 초기값 |
 | 실제 API 비용 | 미계산. 토큰 수만 기록. 실제 세션의 judge 토큰은 1회만 측정: 위임 3건 합 입력 42,403 / 출력 5,202, 위임 1건당 약 14,134.3 / 1,734(skill 60개 카탈로그, `qa/kernel/results/real-session-reissue-20261125/summary.json`) |
 | 결함 수정(`e6fb770`) 뒤의 실제 Jev/OpenAI 호출 | Jev는 평가 러너(개발·held-out)와 실제 세션 7개(`advisory` 4, pilot 2, 재확인 1)에서 호출. 설치된 entrypoint e2e(`20261125-e2e`)의 실제 judge 시나리오와 OpenAI는 다시 돌리지 않음 |
-| Codex runtime의 skill 주입·supervisor 경로 | 전용 테스트 없음. 기본 동작 비교에서만 다룸. 실제 세션 미실행 |
+| Codex runtime의 skill 주입·supervisor 경로 | skill: 전용 테스트 1건(`test/kernel-hooks.test.mjs`의 'Codex active keeps the delegation body…'). Codex `active`에서는 worker 메시지를 바꾸지 않아 skill 블록을 주입하지 않고 `injected: false`로 기록합니다(재작성은 `model`·`reasoning_effort`만). supervisor 경로는 전용 테스트 없음. 실제 세션 미실행 |
 
 따라서 이 문서는 "어떻게 동작하는가"를 설명할 뿐이며, skill 라우팅이나 supervisor가 결과를 개선한다는 근거는 아직 없습니다. 임계값(0.9, 0.5, 0.65)은 측정으로 정한 값이 아닌 초기값입니다. 합성 데이터의 임계값 sweep은 같은 데이터에 대한 재생이라 선택 근거로 쓰면 과적합입니다.
 

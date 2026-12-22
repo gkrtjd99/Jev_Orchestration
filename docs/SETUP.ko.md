@@ -38,7 +38,7 @@ Claude/Codex의 기존 로그인은 native Main/worker 실행용입니다. **Jev
 | standard (Opus / Sol) | `high` | `xhigh`, 그다음 다음 모델 |
 | strategic (Fable / Astra) | `medium` | `high`, 그다음 `xhigh` |
 
-실패한 작업을 다시 위임하면 한 칸만 올라갑니다. 같은 모델에 다음 effort가 있으면 그 effort(`more_effort_same_model`), 없으면 다음 등급 모델의 시작 effort(`escalate_to_next_tier`)입니다. 사용자가 넣은 registry도 같은 규칙으로 읽습니다: 첫 값이 시작 effort입니다. light가 `xhigh`·`max`·`ultra` 밖의 effort를 선언하면 설치할 때 그 항목 id를 알립니다(자동 변환 없음). 등급 사이에서 고르는 두 번째 Jev 판단은 기본으로 꺼져 있고 `optimization.jevSelectProfile`로 켭니다. ultracode 계획 보조(`jev-plan`)는 기계적 작업을 가리지 못하므로 그런 registry에서도 light 후보를 `xhigh`·`max`로만 냅니다. `controller`는 light를 `xhigh`로만 요청하므로, light에 `xhigh`가 없는 registry에서는 일반 근거 탐색이 `confirmed_profile_unavailable`로 보류됩니다. 이미 설치된 config는 저장된 registry를 그대로 유지합니다. 설치기는 그 registry의 light가 `xhigh`보다 낮은 effort를 선언하면 결과의 `notices`(`LIGHT_EFFORT_BELOW_XHIGH`)로 알리기만 하고 바꾸지 않습니다. 새 기본값을 쓰려면 갱신한 registry 파일을 `--registry`로 지정해 다시 설치하세요.
+실패한 작업을 다시 위임하면 한 칸만 올라갑니다. 같은 모델에 다음 effort가 있으면 그 effort(`more_effort_same_model`), 없으면 다음 등급 모델의 시작 effort(`escalate_to_next_tier`)입니다. 사용자가 넣은 registry도 같은 규칙으로 읽습니다: 첫 값이 시작 effort입니다. 등급 사이에서 고르는 두 번째 Jev 판단은 기본으로 꺼져 있고 `optimization.jevSelectProfile`로 켭니다. ultracode 계획 보조(`jev-plan`)는 기계적 작업을 가리지 못하므로, 기본 Sonnet `high`를 포함해 light 후보를 `xhigh`·`max`로만 냅니다. `controller`는 light를 `xhigh`로만 요청하므로, light에 `xhigh`가 없는 registry에서는 일반 근거 탐색이 `confirmed_profile_unavailable`로 보류됩니다. 이미 설치된 config는 저장된 registry를 그대로 유지합니다. 설치기는 light 항목이 기본 시작 effort보다 낮은 effort를 선언하면 결과의 `notices`(`LIGHT_EFFORT_BELOW_XHIGH`)로 그 항목 id만 알리고 바꾸지 않습니다. 허용되는 값은 Claude light(Sonnet)가 `high`·`xhigh`·`max`, Codex light(Terra)가 `xhigh`·`max`·`ultra`입니다. 코드 이름에는 `XHIGH`가 들어 있지만 Sonnet `high`는 알리지 않습니다. 새 기본값을 쓰려면 갱신한 registry 파일을 `--registry`로 지정해 다시 설치하세요.
 
 가용성 확인이 없으면 자동 후보가 생기지 않습니다. 이름을 공식 문서에서 보았다는 사실만으로 모든 항목을 confirmed로 바꾸지 마세요.
 
@@ -58,14 +58,14 @@ Claude/Codex의 기존 로그인은 native Main/worker 실행용입니다. **Jev
 
 기본 구성은 줄인 구성이다(2026-11-28 실제 세션 비교: 합성 과제 12개, Main Opus high, 훅 없음 평균 $3.33 대 줄인 구성 평균 $2.58, 모두 12/12 통과; 과제가 쉬운 편이고 조건당 2~3회뿐이다). `optimization.keepNativeFrom`(기본 `standard`, `.env`의 `JEV_KEEP_NATIVE_FROM`; `off`로 끔)은 첫 시도에서 그 등급 이상으로 판정된 작업을 훅이 아예 손대지 않고 원래 호출 그대로 지나가게 한다. 즉 라우팅은 더 싼 등급으로 내리는 일만 한다(재시도는 그대로 라우팅된다). 손대지 않은 호출은 Main의 모델을 물려받으므로, Main이 Opus보다 큰 모델이면 그 작업은 그 모델에서 돈다. `optimization.raiseOnUncertainty`(기본 `false`, `JEV_RAISE_ON_UNCERTAINTY=true`로 켬)를 켜야 판정이 망설일 때 등급을 올린다. 시작 등급 자동 조정(`JEV_ADAPTIVE_MODE`)과 보고 판정(`JEV_SUPERVISOR_MODE`)도 기본은 꺼져 있다. 이미 설치된 설정 파일에는 예전 값이 적혀 있으므로 다시 설치하거나 `.env`로 바꿔야 적용된다.
 
-이 기록은 훅 자신의 보고 판정에서 나온 것이지 독립 채점이 아닙니다. 독립 채점 결과를 가져와(`scripts/feedback.mjs`) 후보가 측정돼 있으면 그쪽이 우선합니다. 판정 정확도는 [합성 보고 측정](../qa/kernel/results/judge-eval-20261127/README.md)을 보세요.
+이 기록은 훅 자신의 보고 판정에서 나온 것이지 독립 채점이 아닙니다. 독립 채점 결과를 가져와(`node orchestration/scripts/feedback.mjs`) 후보가 측정돼 있으면 그쪽이 우선합니다. 판정 정확도는 [합성 보고 측정](../qa/kernel/results/judge-eval-20261127/README.md)을 보세요.
 
 ### 작업별 시작 등급
 
 | 작업 | 시작 |
 |---|---|
 | 범위가 정해진 읽기 전용 조회 | Haiku xhigh / Luna max |
-| 읽기·문서·범위가 정해진 구현 | Sonnet / Terra xhigh |
+| 읽기·문서·범위가 정해진 구현 | Sonnet high / Terra xhigh |
 | 여러 모듈에 걸친 구현, 검토, 민감하거나 판단이 불확실한 작업 | Opus / Sol high |
 | 계획 | Fable / Astra medium |
 
@@ -89,6 +89,9 @@ JEV_OTEL_ENABLED=false
 JEV_OTEL_ENDPOINT=http://127.0.0.1:4318
 JEV_CODEX_REWRITE_APPROVED=false
 JEV_CODEX_COLLABORATION_REWRITE_APPROVED=false
+JEV_CODEX_MAIN_MODEL_CEILING=false
+JEV_CODEX_TRUSTED_PROJECTS=false
+JEV_CODEX_SOL_ASTRA_ESCALATION=false
 JEV_RETAIN_PROMPT_TEXT=false
 JEV_SHARE_PLAN_CONTEXT=false
 # JEV_WORKFLOW_POLICY: warn | block | route
@@ -98,11 +101,21 @@ JEV_ALLOW_ECONOMY_CANDIDATES=false
 JEV_READ_ADVICE=false
 JEV_OBJECTIVE=balanced
 JEV_EVALUATION_CONTEXT=native-default-unvalidated
+# JEV_ADAPTIVE_MODE: off | record | active
+JEV_ADAPTIVE_MODE=off
+JEV_KEEP_NATIVE_FROM=standard
+JEV_RAISE_ON_UNCERTAINTY=false
 ```
 
-`TYPESAFE_API_KEY` 이외는 이 확장의 설정입니다. `JEV_OBJECTIVE`는 비교 가능한 실제 자료가 없으면 가격/속도 최적화를 증명하지 않습니다. `JEV_EVALUATION_CONTEXT`는 평가 환경 식별자이며 기본 상태에서는 학습 자료를 사용하지 않습니다. 평가 자료를 모으려면 **세션을 돌리기 전에** 기본값이 아닌 이름으로 바꿔야 합니다. 기본값으로 돌린 세션은 나중에 이름을 붙여도 자료가 되지 않습니다.
+`TYPESAFE_API_KEY` 이외는 이 확장의 설정입니다. 위 값은 모두 기본값입니다. 본문에서 따로 다루지 않는 세 값은 다음과 같습니다.
 
-이 설치기는 입력 env를 **`~/.config/jev-hooks/.env`로 복사**합니다. v2.3처럼 원래 외부 파일을 계속 참조하는 방식이 아닙니다. 설치 후에는 설치된 env를 바꾸거나, 원본 env를 변경한 뒤 재설치하세요. 셸 환경 변수가 같은 이름으로 설정돼 있으면 설치된 파일보다 우선합니다. `source`는 불필요합니다.
+- `JEV_MAX_EFFORT_ALLOWED`(기본 `true`): `false`이면 `max` effort 프로필을 후보에서 빼고(`max-not-authorized`), controller도 `max`를 요청할 자리에서 `xhigh`를 요청합니다.
+- `JEV_ALLOW_ECONOMY_CANDIDATES`(기본 `false`): 값은 읽고 검사하지만 현재 코드에서는 라우팅에 쓰이지 않습니다.
+- `JEV_READ_ADVICE`(기본 `false`): `true`이고 `JEV_ALLOW_EGRESS=true`이면 Claude `Read` 호출에도 문서 권고 hook이 실행됩니다. `Read` matcher는 설치할 때 등록되므로 이 값을 바꾸면 다시 설치하세요.
+
+`JEV_OBJECTIVE`는 비교 가능한 실제 자료가 없으면 가격/속도 최적화를 증명하지 않습니다. `JEV_EVALUATION_CONTEXT`는 평가 환경 식별자이며 기본 상태에서는 학습 자료를 사용하지 않습니다. 평가 자료를 모으려면 **세션을 돌리기 전에** 기본값이 아닌 이름으로 바꿔야 합니다. 기본값으로 돌린 세션은 나중에 이름을 붙여도 자료가 되지 않습니다.
+
+이 설치기는 입력 env를 **`~/.config/jev-hooks/.env`로 복사**합니다. v2.3처럼 원래 외부 파일을 계속 참조하는 방식이 아닙니다. 설치 후에는 설치된 env를 바꾸거나, 원본 env를 변경한 뒤 재설치하세요. 셸 환경 변수가 같은 이름으로 설정돼 있으면 설치된 파일보다 우선합니다. 단 `TYPESAFE_API_KEY`는 반대입니다. 설치된 `.env`의 키가 우선하고, 그 파일에 키가 없을 때만 셸의 값을 씁니다. 셸에 남은 옛 키 때문에 라우팅된 위임이 모두 HTTP 401로 끝난 일이 있었기 때문입니다. `source`는 불필요합니다.
 
 기본 endpoint는 TypeSafe의 공식 HTTPS origin만 허용합니다. custom gateway는 신뢰된 config에서 allowlist를 명시적으로 수정해야 하며, 일반 OpenAI chat-completions 주소를 대체 입력으로 넣지 않습니다.
 
@@ -152,11 +165,13 @@ Jev 보조 검사는 기본 꺼짐입니다. `JEV_CONTROLLER_CRITIQUE=true`, `JE
 
 Claude에서 적용을 원하면 `JEV_MODE=active`로 전환합니다. 확인된 registry와 설치 profile hash, 현재 revision이 일치하는 지원 호출만 변경합니다.
 
-Codex `active`는 위임 `message`와 `agent_type`을 보존하고 `model`과 `reasoning_effort`만 재작성합니다. 그래서 필수 문서나 단계 목표 같은 라우팅 안내는 worker에게 가지 않고 Main에게 보여 줍니다. 선택된 skill도 Codex worker에는 넣지 않습니다. `updatedInput`에는 `permissionDecision: allow`가 필요하므로 **`JEV_CODEX_REWRITE_APPROVED=true`를 별도로 설정하기 전에는 active에서도 권고만** 합니다. 실제 0.156.1에서 관측된 `collaborationspawn_agent`는 별도 `JEV_CODEX_COLLABORATION_REWRITE_APPROVED=true`까지 요구합니다. 이름과 입력 필드 관측은 native 응답의 권한 의미를 증명하지 않으므로 격리된 실제 실행에서 검증하기 전에는 켜지 마세요. 두 값은 모델 접근 확인이나 일반적인 sandbox 권한을 대신하지 않습니다. 알려지지 않은 입력이 있으면 변경하지 않습니다.
+Codex `active`는 위임 `message`와 `agent_type`을 보존하고 `model`과 `reasoning_effort`만 재작성합니다. 그래서 필수 문서나 단계 목표 같은 라우팅 안내는 worker에게 가지 않고 Main에게 보여 줍니다. 선택된 skill도 Codex worker에는 넣지 않습니다. `updatedInput`에는 `permissionDecision: allow`가 필요하므로 **`JEV_CODEX_REWRITE_APPROVED=true`를 별도로 설정하기 전에는 active에서도 권고만** 합니다. 실제 0.156.1에서 관측된 `collaborationspawn_agent`는 별도 `JEV_CODEX_COLLABORATION_REWRITE_APPROVED=true`까지 요구합니다. 이 값은 `JEV_CODEX_REWRITE_APPROVED=true`와 함께만 쓸 수 있습니다. 이것만 켜면 설정 검증이 `COLLABORATION_REWRITE_REQUIRES_CODEX_APPROVAL`로 실패해 설치와 hook 실행이 모두 오류로 끝납니다. 이름과 입력 필드 관측은 native 응답의 권한 의미를 증명하지 않으므로 격리된 실제 실행에서 검증하기 전에는 켜지 마세요. 두 값은 모델 접근 확인이나 일반적인 sandbox 권한을 대신하지 않습니다. 알려지지 않은 입력이 있으면 변경하지 않습니다.
 
 Codex가 `spawn_agent`의 지시(`message`)를 암호문으로 넘기면, 그 위임은 라우팅하지 않고 그대로 둡니다(`ENCRYPTED_CODEX_BRIEF_PRESERVED`). 판정 모델은 암호문을 읽을 수 없어서, 그런 판정은 작업을 보지 않고 고른 것과 같습니다. 기록에 남은 Codex 판정 87건 중 81건이 이런 암호문을 보고 내린 것이었습니다. 예전 방식은 라우팅 안내를 `message` 뒤에 붙였는데, 그러면 암호문이 깨졌습니다. 그래서 2026-11-30과 12-03에 라우팅된 Codex 위임 12건이 모두, 하위 에이전트가 일을 시작하기 전에 `invalid_encrypted_content` 오류로 끝났습니다. 지금은 `message`를 건드리지 않습니다. 그래도 지시가 암호문인 동안에는 Codex 위임이 사실상 라우팅되지 않습니다. 아래 모델 상한은 라우팅과 별개로 그대로 적용됩니다.
 
-`JEV_CODEX_MAIN_MODEL_CEILING=true`를 켜면 Codex 훅이 위임을 요청한 턴의 `model`을 기준으로 Jev 후보를 해당 티어 이하로 제한합니다. 명시한 `tool_input.model`이 더 높은 티어이거나 비교할 수 없는 모델이면 프로젝트 allowlist와 전송 동의를 검사하기 전에 로컬에서 거부합니다. 같은 모델은 허용합니다. 티어는 레지스트리의 `micro`, `light`, `standard`, `strategic` 순서를 사용합니다. Codex에서 이후 적용하는 커스텀 역할이나 기본 worker 모델의 효과는 별도 호스트 정책의 범위입니다. 이 옵션은 TypeSafe 전송 범위를 넓히지 않습니다.
+아래 세 Codex 값(`JEV_CODEX_MAIN_MODEL_CEILING`, `JEV_CODEX_TRUSTED_PROJECTS`, `JEV_CODEX_SOL_ASTRA_ESCALATION`)은 모두 기본 `false`입니다. `safety.codexTrustPython`의 기본은 `null`이고, 이때는 `python3`를 씁니다.
+
+`JEV_CODEX_MAIN_MODEL_CEILING=true`를 켜면 Codex 훅이 위임을 요청한 턴의 `model`을 기준으로 Jev 후보를 해당 티어 이하로 제한합니다. 명시한 `tool_input.model`이 더 높은 티어이거나 비교할 수 없는 모델이면 `JEV_MODE`, 프로젝트 allowlist, 전송 동의를 검사하기 전에 로컬에서 거부합니다. 같은 모델은 허용합니다. Codex가 훅 입력에 현재 턴의 `model`을 보내지 않으면 상한을 검사할 수 없으므로 모든 위임을 거부합니다. 티어는 레지스트리의 `micro`, `light`, `standard`, `strategic` 순서를 사용합니다. Codex에서 이후 적용하는 커스텀 역할이나 기본 worker 모델의 효과는 별도 호스트 정책의 범위입니다. 이 옵션은 TypeSafe 전송 범위를 넓히지 않습니다.
 
 `JEV_CODEX_TRUSTED_PROJECTS=true`와 `JEV_ALLOW_EGRESS=true`를 함께 켜면 사용자 Codex `config.toml`에서 `trust_level = "trusted"`로 등록한 프로젝트에도 Jev 라우팅과 위임 본문·제한된 문서 메타데이터 전송이 적용됩니다. 새로 신뢰하거나 신뢰를 해제한 경로는 다음 훅부터 반영됩니다. 기존 Jev allowlist도 사용할 수 있습니다. 전역 범위의 신뢰 설정을 읽으려면 Python 3.11 이상이 필요하며, `safety.codexTrustPython`으로 실행 파일의 절대 경로를 지정할 수 있습니다.
 
@@ -217,11 +232,11 @@ doctor의 HTTP 성공은 인증/응답 확인이며 native child 성공이 아�
 
 ## 7. 이전·중단·해제
 
-v2.3의 기존 패키지에서 `python3 scripts/uninstall.py`로 project hooks를 분리하고, 기존 `.jev`·env·사용자 파일을 백업/보존하세요. 새 설치기는 남은 `.claude/settings.local.json` 또는 `.codex/hooks.json`의 Jev command를 발견하면 중단합니다. `mkdir`나 여러 ZIP 덮어쓰기로 업데이트하지 않습니다.
+v2.3의 기존 패키지에서 `python3 scripts/uninstall.py`로 project hooks를 분리하고, 기존 `.jev`·env·사용자 파일을 백업/보존하세요. 새 설치기는 프로젝트의 `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json` 중 어디에든 Jev command가 남아 있으면 `COMPETING_PROJECT_JEV_HOOKS_REQUIRE_MIGRATION`으로 중단합니다. `mkdir`나 여러 ZIP 덮어쓰기로 업데이트하지 않습니다.
 
 optimized 0.4의 사용자-home 설치는 동일 installer manifest를 활용하되, 새 registry와 env를 명시적으로 검토하세요. 기존 설정을 그대로 가용성/동의 증거로 인정하지 않습니다. 이전 버전의 저-effort registry가 남으면 품질 후보가 줄어들 수 있습니다.
 
-즉시 중단은 설치된 env의 `JEV_MODE=off`입니다. 해제 계획은 `node orchestration/scripts/uninstall.mjs`, 실제 해제는 같은 명령에 `--yes`입니다. 키·상태·백업은 지우지 않으며 사용자가 편집한 agent 파일도 보존합니다.
+즉시 중단은 설치된 env의 `JEV_MODE=off`입니다. `off`는 라우팅과 Jev 전송을 멈추지만, `JEV_CODEX_MAIN_MODEL_CEILING=true`의 로컬 거부는 mode와 프로젝트 allowlist에 상관없이 계속 적용됩니다. 상한까지 멈추려면 그 값도 `false`로 바꾸세요. 해제 계획은 `node orchestration/scripts/uninstall.mjs`, 실제 해제는 같은 명령에 `--yes`입니다. 키·상태·백업은 지우지 않으며 사용자가 편집한 agent 파일도 보존합니다.
 
 ## 문제 해결
 
@@ -231,7 +246,7 @@ optimized 0.4의 사용자-home 설치는 동일 installer manifest를 활용하
 
 위임마다 hook은 작업 폴더의 지문(revision scan)을 로컬에서 만듭니다. Jev가 판정하는 동안 파일이 바뀌면 그 판정을 적용하지 않기 위해서입니다. 파일 내용은 보내지 않습니다.
 
-- **훑는 범위:** 알려진 build/cache/비밀 경로는 훑지 않습니다. git이 무시하는 것도 훑지 않습니다. git을 실행하지 않고 규칙을 직접 읽으며, 읽는 규칙은 다음과 같습니다.
+- **훑는 범위:** 이름이 정해진 항목(`.git`, `.jev`, `.claude`, `.codex`, `.venv`, `venv`, `node_modules`, `__pycache__`, `.pytest_cache`, `.next`, `.nuxt`, `dist`, `build`, `coverage`, `.cache`, `.turbo`, `target`)과 비밀 파일 이름(`.env`, `credentials*`, `secret*`, 키 파일 등)은 어느 깊이에 있든, git이 추적하더라도 훑지 않습니다. 따라서 `.claude/` 안의 변경은 지문에 나타나지 않습니다. git이 무시하는 것도 훑지 않습니다. git을 실행하지 않고 규칙을 직접 읽으며, 읽는 규칙은 다음과 같습니다.
   - 프로젝트와 하위 폴더의 `.gitignore`
   - 프로젝트가 저장소의 하위 폴더이면, 저장소 최상위부터 프로젝트까지 사이 폴더의 `.gitignore`
   - 저장소 git 폴더의 `info/exclude` (linked worktree이면 공용 git 폴더의 것)
@@ -243,13 +258,15 @@ optimized 0.4의 사용자-home 설치는 동일 installer manifest를 활용하
   - 중첩 저장소. git은 항목 하나로 나열하지만, 여기서는 안으로 들어가 훑습니다.
   - git이 이미 추적 중이면서 무시 규칙에도 걸리는 파일. hook은 git의 index를 읽지 않아서 이런 파일은 빠집니다. 실제 저장소 두 곳에서 약 2,000개 중 1개였고, 나머지 목록은 `git ls-files`와 같았습니다.
 
-  사용자 전역 제외 파일(`core.excludesFile`)은 읽지 않습니다. 규칙 수천 개에 복잡한 `**` 패턴이 섞인 경우처럼 비정상적으로 무거운 규칙은 아래의 시간 한도에 걸려 보류될 수 있습니다. 일반 템플릿 규칙(약 300개)은 경로 1,000개를 확인하는 데 10 ms가 걸리지 않습니다.
+  사용자 전역 제외 파일(`core.excludesFile`)은 읽지 않습니다. 256 KiB를 넘는 규칙 파일(`.gitignore`, `info/exclude`, git `config`)도 읽지 않고, 한 파일에서는 처음 2,000개 규칙만 씁니다. 그 밖의 규칙은 알림 없이 버려지므로, 그 규칙이 무시하던 항목은 지문에 들어가 아래의 항목 수 한도에 걸릴 수 있습니다. 여러 파일의 많은 규칙에 복잡한 `**` 패턴이 섞인 경우처럼 비정상적으로 무거운 규칙은 아래의 시간 한도에 걸려 보류될 수 있습니다. 일반 템플릿 규칙(약 300개)은 경로 1,000개를 확인하는 데 10 ms가 걸리지 않습니다.
 - **symlink:** 따라가지 않고, 가리키는 경로 글자를 지문에 넣습니다.
-- **큰 파일:** 2 MiB를 넘는 파일과, 내용 16 MiB를 해시한 뒤의 파일은 크기와 수정 시각으로 대신합니다.
-- **보류:** 다음 두 경우에만 자동 라우팅을 보류하고 원래 native 경로를 유지합니다.
+- **큰 파일과 바이너리:** 2 MiB를 넘는 파일과, 내용 16 MiB를 해시한 뒤의 파일은 크기와 수정 시각으로 대신합니다. 이미지·음성·영상·PDF·압축·폰트·실행 파일 같은 바이너리 확장자는 크기와 상관없이 크기와 수정 시각만 씁니다.
+- **보류:** 다음 두 한도에 걸리면 자동 라우팅을 보류합니다.
   - 제외하고 남은 항목이 20,000개를 넘을 때
   - 한 번 훑는 데 2초가 넘을 때. hook은 위임마다 지문을 두 번 만들고, hook 전체 제한 시간은 8초입니다.
 
-  보류하면 `hook_error`에 이유(`entries` 또는 `time`)와 한도, 항목이 가장 많은 최상위 폴더 이름과 그 항목 수를 기록합니다.
+  훑는 도중 파일 크기나 수정 시각이 바뀌거나(`WORKSPACE_CHANGED_DURING_SNAPSHOT`) 폴더를 읽을 수 없을 때도 `hook_error`로 보류합니다. 보류된 위임은 원래 native 경로로 진행합니다. 단 `failureMode`가 `block`이면 active 모드의 위임은 거부됩니다(기본은 `native`).
+
+  한도로 보류하면 `hook_error`에 이유(`entries` 또는 `time`)와 한도, 항목이 가장 많은 최상위 폴더 이름과 그 항목 수를 기록합니다. 폴더 이름은 영문·숫자·`_`·`.`·`-`·공백으로 된 64자 이하일 때만 기록되고, 그 밖의 이름(예: 한글 이름)은 `null`로 남습니다.
 
 예전에는 `.gitignore`를 따르지 않고 항목 2,500개에서 멈췄습니다. 또 symlink 하나만 있어도 멈췄습니다. 그래서 무시된 로컬 데이터베이스 폴더(약 35만 개)가 있는 프로젝트에서는 2026-12-10~12-21 위임 947건 중 776건이 라우팅되지 않았습니다. 파일 내용도 이제 바이트를 직접 해시합니다. 예전에는 내용을 JSON 숫자 배열로 풀어 쓴 뒤 해시해서, 그 프로젝트에서 지문 한 번에 2.4초가 걸렸습니다. 지금은 0.13초입니다. 훅은 OS 보안 경계가 아닙니다.

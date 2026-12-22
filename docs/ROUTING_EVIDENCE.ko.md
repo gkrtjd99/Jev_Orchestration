@@ -2,7 +2,7 @@
 
 Claude 4개 모델(Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5)과 GPT 4개 모델(6.2 Astra, 6.2 Sol, 6.1 Terra, 6 Luna)의 effort별 공개
 측정을 모으고, 거기서 나오는 라우팅 가설과 그것을 확인할 실험을 적습니다. 이 문서의 라우팅은 **가설**입니다. 이 저장소에서
-잰 것은 5절에 따로 적었습니다.
+잰 것은 5절에 따로 적었고, 6절 1단계(2026-11-27)의 결과는 [`ROUTING_STRUCTURE.ko.md`](ROUTING_STRUCTURE.ko.md)에 있습니다.
 
 읽을 때 주의할 점:
 
@@ -50,7 +50,9 @@ Claude의 effort별 과제당 비용은 max만 공개돼 있습니다. 대신 �
 - 낮은 등급일수록 effort에 따라 점수가 크게 바뀝니다. low에서 xhigh까지 Haiku +16, Sonnet +24, Luna +13(max까지 +18),
   Terra +16(max까지 +22)입니다.
 - 높은 등급은 일찍 평평해집니다. Sol은 high부터 55, 56, 57, Astra는 60, 62, 62, Fable은 62, 62, 65입니다.
-- xhigh에서 max로 가면 토큰이 약 2~3배 늘고 점수는 0~5점 오릅니다. max가 값을 하는 것은 Luna(+5)와 Terra(+6)뿐입니다.
+- xhigh에서 max로 가면 토큰이 약 2~3배 늘고 점수는 0~6점 오릅니다(Astra 0, Opus·Sol +1, Haiku +2, Fable +3, Sonnet·Luna +5,
+  Terra +6). 5점 이상 오르는 것은 Sonnet, Luna, Terra입니다. Luna와 Terra는 과제당 비용이 약 1.5배, 2.4배이고, Sonnet은 출력
+  토큰이 약 3배(1.11억 → 3.35억)로 네 Claude 모델 가운데 가장 많이 늘어납니다.
 - Sonnet은 high에서 xhigh로 9점 오르지만 토큰이 2배입니다. Sonnet xhigh(50, 1.11억 토큰 × $10)와 Opus medium(48, 0.43억
   토큰 × $20)은 점수가 비슷하고 출력 비용은 Sonnet xhigh 쪽이 약 1.3배입니다.
 
@@ -65,9 +67,9 @@ Claude의 effort별 과제당 비용은 max만 공개돼 있습니다. 대신 �
 | Fable 5.2 | 94.6% ($0.39) | 측정 없음 | 96.3% ($1.39) | 측정 없음 |
 | Haiku 5.5 | 측정 없음 | 측정 없음 | 측정 없음 | 측정 없음 |
 
-- Opus는 high에서 꺾입니다. medium에서 high는 +2.5점에 1.4배, high에서 xhigh는 +1.0~1.4점에 2.5배입니다.
+- Opus는 high에서 꺾입니다. medium에서 high는 +2.5점에 1.4배, high에서 xhigh는 +1.4점에 약 2.5배입니다.
 - Sonnet high와 Opus low가 같은 점수, 같은 비용입니다. Sonnet medium은 내부 에이전트 코딩에서 62.7%, high는 77.8%였습니다.
-- Opus xhigh(96.5%, $0.75)가 Fable high(96.3%, $1.39)와 같은 수준입니다. Fable은 Opus xhigh로 안 되는 일에만 근거가 있습니다.
+- Opus xhigh(96.7%, $0.74)가 Fable high(96.3%, $1.39)와 같은 수준입니다. Fable은 Opus xhigh로 안 되는 일에만 근거가 있습니다.
 - FrontierCode 2.0에서 Fable은 high 45.3%, xhigh 49.1%이고, Fable high가 Opus max(45.5%)와 같습니다.
 - Haiku는 effort별 코딩 점수가 없습니다. 벤더 안내: low는 검색이나 확인을 건너뛰고 일찍 멈춤, 에이전트 코딩은 medium부터,
   긴 작업은 high, xhigh와 max는 Sonnet과 비교한 뒤에 쓸 것.
@@ -115,8 +117,11 @@ DeepSWE v1.1 (벤더 측정, GPT-6 세대, 괄호는 과제당 비용):
   약하다고 읽는 것이 자료와 맞습니다.
 - Luna max는 도구가 고장 났을 때 알리지 않고 추측하는 비율이 28.7%입니다(Sol 4.9%, 벤더 측정). 보고를 그대로 믿으면 안 됩니다.
 - Terra는 effort에 가장 민감합니다. high부터 쓸 만하고 max에서 Sol max와 같은 점수(49)를 내지만 과제당 비용($1.53)과 시간
-  (28분)은 Sol max($1.22, 17.5분)보다 큽니다. xhigh($0.40, 46.5%)는 Sol medium($0.41, 53.5%)과 비용이 같고 점수가 낮습니다.
-- Sol은 high~xhigh에서 끝납니다. max는 xhigh보다 낮거나 같습니다. 6.1 Sol은 high가 최고점입니다.
+  (28분)은 Sol max($1.22, 17.5분)보다 큽니다. 2절 종합 지수의 과제당 비용으로 Terra xhigh($0.40)는 Sol medium($0.41)과
+  같고, Terminal-Bench 4.1 점수는 Terra xhigh 46.5%, Sol medium 53.5%로 낮습니다. 비용과 점수는 서로 다른 측정에서 왔습니다.
+- 6.2 Sol의 max는 지표마다 다릅니다. 코딩 에이전트 지수에서는 high~xhigh에서 끝나고 max가 xhigh보다 낮습니다(50 → 49).
+  Terminal-Bench에서는 max가 xhigh보다 5점 높고(55.1% → 60.1%), 종합 지수에서는 1점 높습니다(56 → 57). DeepSWE에서 6.1 Sol은
+  high가 최고점입니다.
 - Astra는 medium에서 대부분 나오고 high 위로 평평합니다. Sol xhigh(50, $0.90)가 Astra high(52, $2.37)에 근접합니다.
 
 ## 4. 등급별 가성비 지점과 라우팅 가설
@@ -136,13 +141,16 @@ DeepSWE v1.1 (벤더 측정, GPT-6 세대, 괄호는 과제당 비용):
 | 작고 명세가 분명한 구현(한두 파일, 테스트가 있는 수정) | micro, 검증 포함 | DeepSWE의 Luna max, 소유자 경험. **이 저장소 미측정** |
 | 한정된 일상 구현, 조사, 문서 | light | Sonnet high = Opus low. Opus+Sonnet 서브에이전트가 3분의 1 쌈 |
 | 리뷰, 넓은 구현, 깊은 추론이 필요한 한정 구현 | standard | Opus high 95.3%. Sol high~xhigh |
-| 불확실하거나 민감한 일 | standard 이상 | 안전 규칙 유지. 풀려면 측정이 먼저 |
+| 민감한 일 | standard 이상 | 지금 제품 규칙. 판정이 망설인 일은 `raiseOnUncertainty=true`일 때만 올림(기본 꺼짐). 기본 `keepNativeFrom=standard`에서는 standard 이상으로 판정된 첫 시도를 라우팅하지 않고 Main의 모델로 둠 |
 | 계획, 처음 보는 문제, 넓고 깊은 구현 | strategic | Fable/Astra는 그 위 등급이 없는 일에만 |
 | 터미널 조작이 많은 일, 여러 파일에 걸친 병합 | micro 금지 | Luna의 Terminal-Bench·FrontierCode 결과 |
 
 운영 규칙(가설):
 
-1. 모든 위임에 effort를 명시합니다. Claude 서브에이전트는 세션 effort를 물려받지 않고(기본 medium), Codex는 기본이 low입니다.
+1. 모든 위임의 effort가 정해져 있어야 합니다. Claude 서브에이전트는 세션 effort를 물려받지 않고(기본 medium), Codex는 기본이
+   low입니다. Jev 훅이 라우팅한 위임은 훅이 고른 프로필이 model·effort를 정하므로 Main은 적지 않습니다. 직접 적으면 그 위임은
+   라우팅되지 않습니다(`EXPLICIT_NATIVE_SETTINGS_PRESERVED`). 기본 `keepNativeFrom=standard`에서는 standard 이상으로 판정된
+   첫 시도를 라우팅하지 않습니다. 그 위임은 Main이 쓴 그대로 가고, effort도 Main이 적은 값이나 런타임 기본값입니다.
 2. Main(오케스트레이터)은 standard 등급으로 충분합니다. 최상 등급 오케스트레이터는 19% 비싸고 점수가 같았습니다.
 3. 한 컨텍스트에 들어가는 한 줄짜리 작업은 위임하지 않는 편이 쌉니다. 위임은 일상 작업의 묶음과 컨텍스트보다 큰 일에 씁니다.
 4. 실패하면 같은 모델에서 effort를 한 단계 올려 한 번 다시 하고, 그래도 실패하면 한 slot 올립니다.
@@ -155,7 +163,8 @@ DeepSWE v1.1 (벤더 측정, GPT-6 세대, 괄호는 과제당 비용):
 - 기본 모델(Fable medium)은 과제 세트 2의 후보 18개를 2회씩 모두 통과했습니다(36/36). Sonnet medium은 34/36, 비용은 약 3분의 1.
 - 첫 라우팅 실험: 제품이 12건 모두 Opus high/xhigh로 보냈고 기본 모델보다 1.33~1.44배 비쌌습니다. 통과 수는 같았습니다.
 - 비용 실험 1회차: judge 인증 실패로 라우팅 0건. 같은 모델 세 번의 합계가 1.14배까지 달랐고, 한 과제가 합계의 약 40%였습니다.
-- Haiku, 그리고 GPT 모델 넷은 이 저장소에서 한 번도 돌리지 않았습니다.
+- (2026-11-26 기준) Haiku와 GPT 모델 넷은 그때까지 이 저장소에서 돌리지 않았습니다. 2026-11-27에 6절의 1단계를 돌렸고 그
+  결과는 [`ROUTING_STRUCTURE.ko.md`](ROUTING_STRUCTURE.ko.md)에 있습니다.
 
 ## 6. 확인할 가설과 실험
 
@@ -170,7 +179,7 @@ DeepSWE v1.1 (벤더 측정, GPT-6 세대, 괄호는 과제당 비용):
 | H4. standard는 high로 충분하다 | Opus medium 대 high, Sol medium 대 high | medium의 통과가 낮지 않으면 medium, 아니면 high |
 | H5. Codex의 light는 Terra보다 Sol medium이 낫다 | Terra xhigh 대 Sol medium | Sol medium의 통과가 낮지 않고 비용이 1.2배 미만 |
 | H6. strategic은 이 과제들에 필요 없다 | Fable high, Astra high 대 Opus high, Sol high | 통과 수가 같으면 필요 없음(비용만 기록) |
-| H7. 272k 압축 조건이 큰 과제의 비용을 줄인다 | h15의 비용을 1회차(기본 압축)와 비교 | 참고만. 1회 실행이라 판정하지 않음 |
+| H7. 250k 자동 압축(272k 가격 구간 아래 유지)이 큰 과제의 비용을 줄인다 | h15의 비용을 1회차(기본 압축)와 비교 | 참고만. 1회 실행이라 판정하지 않음 |
 
 실행 순서:
 
@@ -225,8 +234,13 @@ DeepSWE v1.1 (벤더 측정, GPT-6 세대, 괄호는 과제당 비용):
 - **에이전트마다 모델과 effort를 줄 수 있습니다.** `agent(prompt, {model, effort})`. 생략하면 Main의 모델과 effort를 물려받고,
   생략이 기본 권장입니다. 그래서 아무것도 적지 않으면 하위 에이전트가 모두 Main과 같은 모델로 돕니다.
 - **한도.** 동시 16개(기본), 실행 한 번에 1,000개.
-- **훅.** 스크립트 안의 `agent()`가 Agent 도구의 PreToolUse 훅을 거치는지는 확인하지 못했습니다. 이 저장소의 훅은 Workflow 호출
-  자체만 기록하고 안쪽 에이전트는 보지 못한다는 전제로 쓰여 있습니다.
+- **훅.** 스크립트 안의 `agent()`가 Agent 도구의 PreToolUse 훅을 거치는지는 확인하지 못했습니다. 이 저장소의 훅은 안쪽 에이전트의
+  모델을 바꾸지 않습니다. 아래는 이 조사 뒤의 코드 기준입니다. 기본(`JEV_WORKFLOW_POLICY=warn`)은 Workflow 호출을 기록하고
+  알리기만 합니다. 2026-11-30에 더한 `route`(Claude `active` 모드, `JEV_ALLOW_EGRESS=true`일 때)에서는 실행 전에 스크립트를 읽어
+  `agent()` 호출을 검사합니다. 배정이 없는 호출(옵션 없음, `agentType`·`model` 없음, 내장 `agentType` 등)과 설치되지 않은 Jev
+  프로필 이름은 거부합니다. custom `agentType`, 계산식 `agentType`, `agentType` 없는 명시 `model`, `/* jev:native */`는
+  통과합니다. 실행된 에이전트가 배정대로 돌았는지는 `SubagentStart` 기록의 `agentType`으로 대조할 수 있지만, 코드가 자동으로
+  대조하지는 않습니다([`SETUP.ko.md`](SETUP.ko.md)).
 - **기록.** 에이전트별 토큰은 `/workflows`에, 모델별 합계는 SDK의 `modelUsage`에 있습니다. 에이전트별 비용 기록은 찾지 못했습니다.
 - **측정.** 공식 문서는 같은 작업을 대화로 할 때보다 토큰을 "의미 있게 더" 쓸 수 있다고만 적습니다. 단일 세션과 견준 정량
   측정은 찾지 못했습니다.

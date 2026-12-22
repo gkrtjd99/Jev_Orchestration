@@ -13,7 +13,7 @@
 | native 실행 연결 | PreToolUse에서 Agent/spawn 인자 변경 | UserPromptSubmit 권고 중심 | optimized 연결 채택. off/shadow/advisory/active로 분리 |
 | 생성모델 실행 엔진 | 기존 native worker | 기존 native worker | 새 CLI/Main/실행 루프 없음 |
 | 판단 경로 | 분류 후 실제 프로필 선택 | Python 정책/권고 | JS 단일 판단 코어에 통합; 같은 일을 하는 두 router 동시 설치 금지 |
-| effort 정책 | light 저/중 effort, 단계적 승급 | substantive light xhigh/max 중심 | 고-effort 초기 후보·구체 rubric·max/상위 모델 공동 비교. 기본 registry의 light는 xhigh·max만 선언(3.3.0) |
+| effort 정책 | light 저/중 effort, 단계적 승급 | substantive light xhigh/max 중심 | 고-effort 초기 후보·구체 rubric·max/상위 모델 공동 비교. 기본 registry의 light는 Sonnet `high`→`xhigh`→`max`, Terra `xhigh`→`max` 사다리(2026-11-29; 3.3.0에서는 xhigh·max만 선언) |
 | 외부 전송 | 키와 mode 중심 | 별도 명시적 egress 동의 | egress false 기본, endpoint 제한·secret guard |
 | 가용성 | declared 후보 허용 기본 | 확인한 capability만 후보 | requireConfirmedAvailability=true 기본 |
 | 사용자 설정 | generic call 모델 재작성 가능 | 권고로 Main 설정 보존 | 명시 모델·custom agent·resume·forced env·nested 호출 보존 |
@@ -48,7 +48,7 @@ selector가 defer를 반환해도 incumbent으로 바꿀 수 있던 경로를 �
 
 ### F. 저-effort 기준에 의존한 작은 모델 평가
 
-기본 registry의 Terra(light)는 xhigh 이상으로만 요청됩니다. Sonnet(light)은 3.3.0에서 light/high 프로필을 없앴다가, 2026-11-28 실제 세션 비교(Sonnet high로 12/12 통과, 비용 절감) 뒤 2026-11-29에 다시 `high`에서 시작하도록 바꿨습니다. 낮은 비용의 모델을 낮은 effort로 돌리면 훨씬 약한 다른 모델처럼 동작한다고 보고, 항상 가장 높은 effort들로만 쓰기로 한 결정입니다. 사용자가 직접 넣은 registry가 light에 high를 선언한 경우에만 이전 규칙이 남아, 그 프로필은 정형 기계 작업 후보로만 쓰이고 그 밖의 작업에서는 `light-work-requires-deep-effort`로 제외됩니다(native hook의 프로필 선택에 한함. ultracode 계획 보조는 그런 registry에서도 light를 xhigh·max로만 권고). max는 첫 시도부터 선택할 수 있습니다. 구현 실패 뒤의 retry는 effort가 아니라 모델을 올립니다: 바로 위 계층의 프로필만 후보가 되고, 위 계층이 없을 때만 같은 모델의 더 높은 effort를 봅니다. 원본의 model role·effort intent·실제 backend 구분은 유지했습니다.
+기본 registry에서는 모델마다 `effortByIntent`의 첫 값이 시작 effort이고, 실패한 뒤에만 같은 모델의 다음 effort로 올라갑니다(2026-11-27 effort 사다리). light는 Terra `xhigh`→`max`, Sonnet `high`→`xhigh`→`max`입니다. Sonnet(light)은 3.3.0에서 light/high 프로필을 없앴다가, 2026-11-28 실제 세션 비교(Sonnet high로 12/12 통과, 비용 절감) 뒤 2026-11-29에 다시 `high`에서 시작하도록 바꿨습니다. 낮은 비용의 모델을 낮은 effort로 돌리면 훨씬 약한 다른 모델처럼 동작한다고 보고, micro와 light에는 `low`·`medium`을 두지 않았습니다. light의 `high`를 작업 종류에 따라 제외하던 `light-work-requires-deep-effort` 규칙은 더 이상 없습니다. native hook의 프로필 선택은 사용자가 넣은 registry도 같은 사다리 규칙으로 읽습니다. ultracode 계획 보조는 light를 `xhigh`·`max`로만 권고하고, controller는 light를 `xhigh`로만 요청합니다. 설치기는 light가 기본보다 낮은 effort(Claude는 `high` 미만, Codex는 `xhigh` 미만)를 선언하면 `LIGHT_EFFORT_BELOW_XHIGH`로 알리기만 하고 바꾸지 않습니다. 첫 시도는 시작 effort만 씁니다. 기본 registry에서 `max`로 시작하는 것은 Codex micro(Luna)뿐이고, light의 `max`는 실패 뒤 사다리에서만 쓰입니다. `JEV_MAX_EFFORT_ALLOWED=false`이면 `max` 프로필은 후보에서 빠집니다. 구현 실패 뒤의 retry는 한 칸만 올라갑니다. 방금 실패한 모델의 사다리에 다음 effort가 있으면 그 effort(`more_effort_same_model`), 없으면 다음 계층 모델의 시작 effort(`escalate_to_next_tier`)입니다. effort가 하나뿐인 micro는 바로 다음 모델로 갑니다. 원본의 model role·effort intent·실제 backend 구분은 유지했습니다.
 
 ### G. 문맥·키·중복 설치
 
@@ -56,7 +56,7 @@ selector가 defer를 반환해도 incumbent으로 바꿀 수 있던 경로를 �
 
 ## 의도적으로 넣지 않은 것
 
-새 native worker 런처, 항상 최상위 planner 호출, 매 Read마다 Jev 호출, 매 Stop마다 끝없는 리뷰, 실패한 검증을 재시도해서 성공처럼 기록하는 기능, 미측정 가격/성공률을 활용하는 optimizer, max→상위 모델의 의무적인 실패 사다리, 전체 대화·KV cache 재작성은 넣지 않았습니다.
+새 native worker 런처, 항상 최상위 planner 호출, 매 Read마다 Jev 호출, 매 Stop마다 끝없는 리뷰, 실패한 검증을 재시도해서 성공처럼 기록하는 기능, 미측정 가격/성공률을 활용하는 optimizer, max→상위 모델의 의무적인 실패 사다리(2026-11-27의 effort 사다리는 실패 뒤 Main이 같은 작업을 다시 맡길 때만 한 칸 올리는 안내이고, hook이 재시도를 실행하지 않습니다. F절 참고), 전체 대화·KV cache 재작성은 넣지 않았습니다.
 
 독립 verifier를 runtime Stop hook에 직접 넣지 않았습니다. 릴리스 검증·비교 평가 도구로 유지해 token/비용 증가와 완료 루프를 피합니다. 실제 개발 task의 완료 근거 확인은 Main 책임이며 원한다는 가정만으로 모든 작업을 검증기 benchmark로 바꾸지 않습니다.
 
