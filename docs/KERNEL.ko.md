@@ -230,7 +230,7 @@ root를 따라간 뒤에도 그 안의 규칙은 같습니다. 심볼릭 링크�
 
 - judge 실패·timeout·잘못된 답이면 **아무 skill도 고르지 않습니다**(`status: unavailable`). 라우팅 자체는 계속됩니다. 요청이 여러 개로 나뉜 경우에는 실패한 요청에 든 skill만 빠지고, 모든 요청이 실패했을 때 `unavailable`입니다.
 - skill 작업은 `routeDeadlineMs`에서 강제로 끊깁니다(`SKILLS_DEADLINE`). 라우팅을 그 이상 늦추지 않습니다.
-- `maxTaskChars`를 넘는 작업은 분류도 하지 않으므로 skill 라우팅도 건너뜁니다.
+- `maxTaskChars`(기본 6,000자)를 넘는 작업은 앞부분만으로 분류하고, skill 라우팅은 건너뜁니다. 자세한 내용은 [SETUP](SETUP.ko.md)의 긴 지시 항목에 있습니다.
 - skill 설명과 본문은 신뢰하지 않는 데이터입니다. judge에게 상태로만 보내고 brief에는 넣지 않습니다.
 
 ### 후보 검색 방식

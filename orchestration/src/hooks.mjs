@@ -9,7 +9,7 @@ import { SessionStore, WORKFLOW_ROUTE_PREFIX, BRIEF_CHARS } from './state.mjs';
 import { inventory, revisionFingerprint, readDocumentMetadata } from './documents.mjs';
 import { routeQuestions, failureQuestions, readQuestions, QUESTION_VERSION } from './questions.mjs';
 import { routeContext, policyFingerprint, splitRoutingTail } from './policy.mjs';
-import { routeTask } from './router.mjs';
+import { routeTask, classificationBrief } from './router.mjs';
 import { assertInstalledProfile } from './profiles.mjs';
 import { profileCatalog, isModelId } from './catalog.mjs';
 import { createKernel } from './kernel/kernel.mjs';
@@ -635,13 +635,14 @@ export async function handleHook(raw,runtime,{config:cfg,apiKey='',client=null,r
         // Jev-only measurement of 2026-11-30 (qa/kernel/results/jev-only-eval-20261130).
         let openRetry=null;
         if(!retry&&!step){try{const open=await store.openFailure();if(open&&open.category==='implementation'&&open.label)openRetry=open;}catch{/* routing goes on without it */}}
-        const state={retry,...(openRetry?{unfinished:{attempts:openRetry.count,description:openRetry.label,...(openRetry.targets?.length?{targets:openRetry.targets}:{}),...(openRetry.brief?{brief:openRetry.brief}:{})},description:d.label}:{}),task:redact(d.text,cfg.maxTaskChars),native_role:d.kind,documents:docs,revision,
+        const state={retry,...(openRetry?{unfinished:{attempts:openRetry.count,description:openRetry.label,...(openRetry.targets?.length?{targets:openRetry.targets}:{}),...(openRetry.brief?{brief:openRetry.brief}:{})},description:d.label}:{}),task:classificationBrief(d.text,cfg.maxTaskChars).task,native_role:d.kind,documents:docs,revision,
           promptRevision:routeGoal,...(plan?{plan:plan.context,planRevision:plan.revision}:{}),
           ...(parentGoal?{parentGoal}:{})};
         const judges=kernel();
         const skillsMode=judges.point(SKILLS_POINT).mode;
-        // Every preservation guard above has already returned; an oversized task is never classified, so it is not skill-routed either.
-        const skillsWork=skillsMode!=='off'&&d.text.length<=cfg.maxTaskChars?routeSkills(judges,cfg,project,d.text,scope):null;
+        // Every preservation guard above has already returned. A brief over maxTaskChars is classified on its head,
+        // but skills are chosen only for a brief shown whole.
+        const skillsWork=skillsMode!=='off'&&!classificationBrief(d.text,cfg.maxTaskChars).truncated?routeSkills(judges,cfg,project,d.text,scope):null;
         const [decision,skills]=await Promise.all([routeTask({state,docs,delegation:d,config:cfg,runtime,project,client:judges,scope,step:step?.id??null,openRetry,explore:!String(e.tool_use_id).startsWith(WORKFLOW_ROUTE_PREFIX)}),skillsWork]);
         const selectedSkills=skills&&skillsMode==='active'&&skills.status==='selected'?skillContext(skills):'';
         // The step's completion goals travel in the same optional tail as the skills block (stored once, replayed identically).
