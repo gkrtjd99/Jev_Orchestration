@@ -49,7 +49,7 @@ export function rewrite(e,d,route,text,cfg,alreadyRewritten=false){
     delete input.model;
     input.subagent_type=route.profile;
     // Do not return allow: it would approve a call rather than only changing arguments.
-    return {hookSpecificOutput:{hookEventName:'PreToolUse',updatedInput:input,additionalContext:`Jev route: ${route.role} / ${route.tier} / effort=${route.effort??'not requested'}; native execution remains in this session.`}};
+    return {hookSpecificOutput:{hookEventName:'PreToolUse',updatedInput:input,additionalContext:`Jev route: ${route.role} / ${route.tier} / effort=${route.effort??'not requested'}${route.toolsKept?' / with command and file tools':''}; native execution remains in this session.`}};
   }
   // Preserve Codex's native role and message, which can carry encrypted content.
   assert(cfg.safety?.codexRewriteApproved===true,'CODEX_REWRITE_REQUIRES_EXPLICIT_APPROVAL');

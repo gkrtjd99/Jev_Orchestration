@@ -6,7 +6,7 @@ import { taskFeatures, eligibleProfiles } from './optimizer.mjs';
 import { finalizeRoute } from './router.mjs';
 import { mergeKernel } from './kernel/kernel.mjs';
 export function chooseRoute(result,d,docs,cfg,runtime){
-  const f=taskFeatures(result,d,cfg);const {candidates}=eligibleProfiles(cfg.registry,runtime,f,cfg);
+  const f=taskFeatures(result,d,cfg,runtime);const {candidates}=eligibleProfiles(cfg.registry,runtime,f,cfg);
   assert(candidates.length,'NO_ELIGIBLE_PROFILE');
   return finalizeRoute(candidates[0],f,docs,result,cfg,{optimizationBasis:'policy_prior_not_measured'});
 }

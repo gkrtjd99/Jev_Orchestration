@@ -155,7 +155,9 @@ test('a registry without the field keeps the fingerprints, profile ids and profi
   // those digests cannot be rebuilt from this tree; what stays checked is the formula and the profile count.
   const r = defaultRegistry();
   const all = ['claude', 'codex'].flatMap(runtime => profileCatalog(r, runtime));
-  assert.equal(all.length, 51); // the 2026-11-27 effort ladders, Sonnet from high and Terra without ultra since 2026-11-29
+  assert.equal(all.filter(p => !p.toolsOf).length, 51); // the 2026-11-27 effort ladders, Sonnet from high and Terra without ultra since 2026-11-29
+  // The tools twins of the read-only Claude profiles above micro (2026-12-22): research 5, plan 3, review 5.
+  assert.equal(all.filter(p => p.toolsOf).length, 13);
   assert.deepEqual(all.filter(p => p.slot === 'micro').map(p => [p.runtime, p.role, p.effort]), [['claude', 'research', 'xhigh'], ['codex', 'research', 'max']]);
   // The formula itself: the whole model entry, the role and the effort.
   for (const [registry, profiles] of [[r, all]]) for (const p of profiles) {

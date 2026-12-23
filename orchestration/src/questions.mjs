@@ -1,4 +1,4 @@
-export const QUESTION_VERSION='native-router-quality-10-yes-no';
+export const QUESTION_VERSION='native-router-quality-11-acts';
 const choice=(instructions,criteria)=>({type:'choice',instructions,criteria});
 const noul=instructions=>({type:'noul',instructions});
 export function routeQuestions(docs,{continuation=false}={}){
@@ -18,6 +18,12 @@ export function routeQuestions(docs,{continuation=false}={}){
     // acting on production or on secrets were missing something (jev-only-eval, 2026-11-30). Only an input the task
     // itself says is not available counts now.
     missing:noul('Does `task` depend on something essential that is named nowhere, so that a worker could not responsibly begin: a requirement or acceptance criterion that is not stated, a contract or decision referred to only as "as discussed" or "the spec" without saying where it is, or an input that `task` itself says is not available yet? The worker can read the repository: a file, document, branch or command that `task` or the optional goal-bound `plan` names counts as available, even though its contents are not shown here. Access and permissions are not judged here: a task that acts on production systems, credentials or external services is not missing anything for that reason. A task whose assigned outcome is finding sources is no. Do not invent missing facts.'),
+    // research, plan and review profiles are read-only (catalog.mjs readonly: tools Read/Grep/Glob/Web, Codex sandbox
+    // read-only). The role says what the outcome is, not which tools the work takes: a screenshot or measurement job
+    // that writes a temporary test and runs a build changes no deliverable, so it was classified as research and its
+    // read-only worker could do none of it (real session, 2026-12-22). optimizer.mjs taskFeatures and router.mjs use
+    // this answer so that a profile never takes away tools the work needs.
+    acts:noul('Does carrying out `task` require the worker to run commands (builds, tests, scripts, package managers, git, devices or emulators) or to create, edit or delete files, even temporary ones that are removed afterwards? Reading, searching and reporting do not count. Judge from what `task` asks the worker to do, not from what it might optionally do.'),
     reading:choice('Choose how a worker should read evidence needed for `task`.',{targeted:'Read relevant sections and symbol definitions.',exact:'Read exact specification and schema text; preserve constraints.',search_first:'Find the relevant source before broad reading.'})
   };
   // Asked only while a failed attempt of an earlier delegation is open and its record says in a few words what that

@@ -132,7 +132,7 @@ export function advisorCandidates(registry,task){
   const role=task.role==='integration'?'implement':task.role;
   const rank={high:0,xhigh:1,max:2},slots={light:0,standard:1,strategic:2};
   const profiles=profileCatalog(registry,'claude').filter(p=>{
-    if(p.availability!=='confirmed'||p.role!==role||!Object.hasOwn(rank,p.effort)||!Object.hasOwn(slots,p.slot))return false;
+    if(p.toolsOf||p.availability!=='confirmed'||p.role!==role||!Object.hasOwn(rank,p.effort)||!Object.hasOwn(slots,p.slot))return false;
     // light는 xhigh·max로만 권고한다. 계획 task에는 reasoning 깊이가 없어 '기계적 작업' 예외를 둘 수 없으므로
     // 사용자가 넣은 registry가 light/high를 선언해도 여기서는 후보로 내지 않는다.
     if(p.slot==='light'&&rank[p.effort]<1)return false;

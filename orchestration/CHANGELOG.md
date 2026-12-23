@@ -29,9 +29,11 @@
   - `JEV_CODEX_TRUSTED_PROJECTS`(`safety.codexTrustedProjects`): Codex 홈의 `config.toml`에서 `trust_level = "trusted"`인 project를 허용 목록 밖에서도 프로젝트로 인정합니다. `JEV_ALLOW_EGRESS=true`일 때만 씁니다. `config.toml`은 격리된 `python3 -I`의 `tomllib`로 읽고(`src/codex-projects.mjs`), 읽지 못하면 인정하지 않습니다. python 경로는 `safety.codexTrustPython`(절대 경로)으로 바꿀 수 있습니다.
   - `JEV_CODEX_SOL_ASTRA_ESCALATION`(`safety.codexSolAstraEscalation`): model ceiling이 켜져 있을 때만 씁니다. standard로 confirmed된 Sol Main이 strategic으로 confirmed된 Astra를 명시해 위임하면, Codex session 기록에서 같은 turn이 5분을 넘었고 실패한 명령 실행이나 파일 변경이 있을 때 허용합니다(`src/codex-escalation.mjs`). 조건을 못 채우면 거부합니다. 허용한 호출은 바꾸지 않고, `mode`가 `off`가 아니고 허용 목록 안 프로젝트면 session 기록에 `codex_astra_escalation`을 남깁니다.
 
+**명령이 필요한 위임은 읽기 전용 프로필을 받지 않습니다(2026-12-22).** research·plan·review 프로필은 읽기 전용입니다. 임시 테스트를 쓰고 gradle·adb를 돌려 화면을 찍는 위임이 research로 분류돼 읽기 전용 프로필을 받았고, worker는 아무것도 하지 못했습니다. 분류 요청에 예/아니오 질문 `acts`(명령 실행이나 파일 생성·수정·삭제가 필요한가)를 더하고(`QUESTION_VERSION` `native-router-quality-11-acts`), Claude의 읽기 전용 프로필(micro 제외)마다 도구 제한만 없는 쌍둥이 프로필(`_tools_`, 13개)을 함께 설치합니다. 모든 선택이 끝난 뒤 `acts`가 0.3 이상이면, 고른 프로필을 그 쌍둥이로 바꿉니다(route의 `toolsKept`). Main이 쌍둥이를 직접 골랐거나, 도구를 받은 시도의 재시도일 때도 바꿉니다. 모델·effort·역할·fingerprint·자격 필터·`keepNativeFrom`·사다리·근거는 원래 프로필의 것입니다. 도구가 필요한 일과 그 재시도는 micro로 시작하지 않고, 자동 조정도 이런 일을 micro로 내리지 않습니다. 가져온 평가는 쌍둥이를 원래 프로필과 같은 단위로 봅니다. Main이 고른 `jev4_*` 프로필을 프로젝트 정의가 가리면 호출을 그대로 둡니다(`shadowed_managed_identity_preserved`). 이전에는 다른 프로필로 바꿔 프로젝트가 뺀 도구를 줄 수 있었습니다. delegation 종류가 읽기 전용 역할을 정한 경우(`Explore`, `Plan`, 읽기 전용 관리 프로필)와 Codex(재작성이 `agent_type`을 바꾸지 않음)는 바꾸지 않습니다.
+
 **긴 지시는 비밀값을 가린 앞부분으로 판정합니다(2026-12-22).** `maxTaskChars`(기본 6,000자)를 넘는 지시는 이전에는 판정하지 않고 보류했습니다(`task_exceeds_safe_classification_budget`). 이제 가린 지시의 앞부분을 줄이나 단어 경계에서 자르고, 전체 몇 자 중 몇 자를 보냈는지 한 줄을 붙여 judge에게 보냅니다. 길이도 가린 뒤의 텍스트로 잽니다. 잘린 지시는 complexity가 `small`이면 `bounded`(reasoning `routine`)로 올리므로 micro 계층과 기계적 작업 경로를 열지 않습니다. 한 계층 낮은 adaptive 시작과 skill 라우팅도 쓰지 않습니다. route에는 `briefTruncated: {shown, total}`을 기록합니다.
 
-검증 범위: 2026-12-22 `npm test` 778/778, `npm run check` 93개 모듈이 통과했습니다. mock judge와 로컬 fixture로 돌린 계약 검사입니다.
+검증 범위: 2026-12-22 `npm test` 805/805, `npm run check` 94개 모듈이 통과했습니다. mock judge와 로컬 fixture로 돌린 계약 검사입니다.
 
 # 3.3.0 — light는 xhigh·max로만 요청, 2026-11-26
 

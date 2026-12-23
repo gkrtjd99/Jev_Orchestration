@@ -16,6 +16,9 @@ export const RESOLVED_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,79}$/;
 export const MAX_RESOLVED_IDS = 8;
 /** A model id as a host may report it (the registry's own id pattern). Used to keep free text out of state. */
 export const isModelId = x => typeof x === 'string' && idPattern.test(x);
+/** The roles whose profiles are read-only: a Claude profile gets the tools Read, Grep, Glob, WebSearch and WebFetch only,
+ * a Codex profile sandbox_mode "read-only" (profiles.mjs). */
+export const READONLY_ROLES = ['plan', 'research', 'review'];
 const roles = {micro:['research'], light:['research','documentation','implement'], standard:['research','documentation','implement','review'], strategic:['plan','implement','review']};
 
 export function defaultRegistry() {
@@ -110,19 +113,29 @@ export function profileCatalog(registry,runtime) {
       for(const {intents,effort} of variants.values()) {
         const signature=hash({runtime,model:m.model,backend:m.backend,role,effort}).slice(0,10);
         const profileId=`jev4_${role}_${m.slot}_${effort??'default'}_${signature}`;
-        profiles.push({profileId,runtime,role,slot:m.slot,model:m.model,backend:m.backend,
+        const readonly=READONLY_ROLES.includes(role);
+        // A read-only Claude profile has a twin with the tools (toolsTwin / toolsOf): the same model, effort, role and
+        // fingerprint, only without the tool restriction. router.mjs keepTools swaps to it when the work has to run
+        // commands or write files. The twin is never a candidate itself (optimizer.mjs eligibleProfiles), so ladders,
+        // tiers and statistics stay those of the read-only profile, and its evidence counts for that profile. The
+        // micro tier has none: it is for read-only research only. Codex has none: its rewrite keeps agent_type, so a
+        // profile's sandbox is never applied there (adapters.mjs rewrite).
+        const twin=runtime==='claude'&&readonly&&m.slot!=='micro'
+          ?`jev4_${role}_${m.slot}_${effort??'default'}_tools_${hash({runtime,model:m.model,backend:m.backend,role,effort,tools:true}).slice(0,10)}`:null;
+        const base={profileId,runtime,role,slot:m.slot,model:m.model,backend:m.backend,
           effort,intents,rung:Math.min(...intents.map(i=>INTENTS.indexOf(i))),modelKey:m.id,availability:m.availability,
-          capabilitySource:m.capabilitySource,contextTokens:m.contextTokens,
-          readonly:['plan','research','review'].includes(role),
+          capabilitySource:m.capabilitySource,contextTokens:m.contextTokens,readonly,
           ...(Object.hasOwn(m,'resolvesTo')?{resolvesTo:[...m.resolvesTo].sort()}:{}),
-          fingerprint:profileFingerprint(m,role,effort)});
+          fingerprint:profileFingerprint(m,role,effort),...(twin?{toolsTwin:twin}:{})};
+        profiles.push(base);
+        if(twin){const {toolsTwin,...rest}=base;profiles.push({...rest,profileId:twin,readonly:false,toolsOf:profileId});}
       }
     }
   }
   // The rung of a profile on its model's effort ladder: 0 is the effort every delegation starts at, the next
   // ones are what a failed attempt climbs to. Numbered per model and role, in the order of the intents.
   const ladders=new Map();
-  for(const p of profiles){const k=p.modelKey+'|'+p.role;ladders.set(k,[...(ladders.get(k)||[]),p]);}
+  for(const p of profiles){const k=p.modelKey+'|'+p.role+(p.toolsOf?'|tools':'');ladders.set(k,[...(ladders.get(k)||[]),p]);}
   for(const ladder of ladders.values())ladder.sort((a,b)=>a.rung-b.rung).forEach((p,i)=>{p.rung=i;});
   assert(new Set(profiles.map(p=>p.profileId)).size===profiles.length,'DUPLICATE_EXECUTION_PROFILE');
   return profiles;

@@ -11,7 +11,7 @@
 - 답은 공통 검증기(`answers.mjs`)를 통과해야 쓰입니다. 범위 밖 확률, 합이 1이 아닌 분포, 모르는 선택지는 거부합니다.
 - 그래서 judge 제공자를 바꾸거나 체인으로 묶어도 hook 로직은 그대로입니다.
 
-kernel을 넣은 3.2.0 당시에는 기본 설정에서 3.1.0과 같은 판단을 같은 횟수로 요청했습니다. 지금은 그렇지 않습니다. 라우팅 분류 질문 중 `role`·`reading`은 그대로 선택지 질문이고, 나머지 선택지 질문 네 개(`complexity`·`risk`·`reasoning`·`information`)는 예/아니오 질문 네 개(`hard`·`sensitive`·`trivial`·`missing`)로 바뀌었습니다(`questions.mjs`). 미완료 실패가 열려 있으면 이어하기 질문 두 개가 같은 요청에 더 붙고, `maxTaskChars`를 넘는 지시도 보류하지 않고 앞부분으로 분류합니다(`router.mjs`의 `classificationBrief`). [기본 동작 비교](#기본-동작-비교)는 위임의 judge 호출 차이를 의도된 차이로 고정합니다. 그 시나리오에는 열린 실패 뒤의 라우팅되는 위임도, `maxTaskChars`를 넘는 지시도 없어서 뒤의 두 변경은 이 비교가 다루지 않습니다. 새 기능(skill 라우팅, supervisor, OpenAI judge)은 지금도 모두 꺼진 채로 설치됩니다.
+kernel을 넣은 3.2.0 당시에는 기본 설정에서 3.1.0과 같은 판단을 같은 횟수로 요청했습니다. 지금은 그렇지 않습니다. 라우팅 분류 질문 중 `role`·`reading`은 그대로 선택지 질문이고, 나머지 선택지 질문 네 개(`complexity`·`risk`·`reasoning`·`information`)는 예/아니오 질문 네 개(`hard`·`sensitive`·`trivial`·`missing`)로 바뀌었습니다(`questions.mjs`). 2026-12-22부터는 작업이 명령 실행이나 파일 쓰기를 요구하는지 묻는 예/아니오 질문(`acts`)이 하나 더 붙습니다. 미완료 실패가 열려 있으면 이어하기 질문 두 개가 같은 요청에 더 붙고, `maxTaskChars`를 넘는 지시도 보류하지 않고 앞부분으로 분류합니다(`router.mjs`의 `classificationBrief`). [기본 동작 비교](#기본-동작-비교)는 위임의 judge 호출 차이를 의도된 차이로 고정합니다. 그 시나리오에는 열린 실패 뒤의 라우팅되는 위임도, `maxTaskChars`를 넘는 지시도 없어서 뒤의 두 변경은 이 비교가 다루지 않습니다. 새 기능(skill 라우팅, supervisor, OpenAI judge)은 지금도 모두 꺼진 채로 설치됩니다.
 
 ## 여섯 개의 결정 지점
 
